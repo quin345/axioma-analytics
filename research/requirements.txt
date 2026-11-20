@@ -6,3 +6,5 @@ pyarrow==26.0.0
 jupyter_client==8.10.0
 jupyter_core==5.9.1
 matplotlib==3.11.2   # studies/ charts
+statsmodels==0.15.0   # leadlag/ Johansen test and VECM (pulls patsy, formulaic)
+scipy==1.18.1         # leadlag/ rank IC, t distributions (statsmodels dependency)
