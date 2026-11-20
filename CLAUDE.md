@@ -24,6 +24,19 @@ Subagents live in `.claude/agents/`: **scout** (Haiku, read-only), **implementer
 - **Verify before done.** After children finish, review their outputs and run the
   tests before reporting the task as done.
 
+## System map and changelog (keep them current)
+
+- `docs/SYSTEM_MAP.md` is the **current state only**: services, scheduled jobs, data stores,
+  autotrade instances, workstreams, branches and merge order, open decisions, findings in
+  force. Rewrite the affected sections whenever a task changes any of these; never leave
+  history in it. Update the "Last updated" line.
+- `docs/CHANGELOG.md` is the **history**: append a dated entry (newest first) for every
+  change, decision or finding. Never rewrite old entries.
+- A task is not done until both are updated. Make the docs change in the task's own
+  branch/worktree when the task changes code; for status-only changes (a worker started or
+  finished, a decision made), update them on `chore/docs-system-map` until it is merged,
+  then on `main`.
+
 ## Git worktrees: one per feature or task
 
 Every feature, fix or task that changes files gets its own git worktree on its own
