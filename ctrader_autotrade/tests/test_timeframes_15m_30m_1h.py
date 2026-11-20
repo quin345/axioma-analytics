@@ -142,7 +142,7 @@ def test_shipped_config_and_unit(tf, make_env):
         assert getattr(s, f) == getattr(base, f), f
     assert s.warmup_hours * 60 == tf.history_minutes(tf.history_bars)
     assert s.max_trades_day >= tf.bars_per_hour() * 24 * 2            # never below the most entries possible
-    assert s.daily_loss_bps > base.daily_loss_bps
+    assert s.daily_loss_bps == base.daily_loss_bps == 0          # daily limits off (owner decision 2026-11-20)
     unit = (ROOT.parent / "deploy" / f"ctrader-autotrade-{k}.service").read_text()
     assert f"--config /root/axioma-analytics/ctrader_autotrade/config.{k}.toml run --mode demo --exec taker" in unit
     assert f"state/ax{k}" in unit and f"logs/ax{k}" in unit and "1m" not in unit.replace(k, "")

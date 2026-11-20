@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-20
 
+### Daily loss limits off (owner decision)
+- All five instances now run with no daily loss limit (`risk.daily_loss_pct`, `risk.daily_loss_bps` and `kill.daily_max_loss` are 0) while the bots are an information-discovery experiment.
+- In the risk gate, 0 now disables a daily limit, as it already did for the kill switch.
+- Still active: the cumulative kill (500 ccy per instance), the 15-loss pause, the reject breaker, the trade cap and the spread guard.
+- Branch `chore/unlimited-daily-loss`. Tests: 368 passed.
+
 ### Trade warehouse and execution analysis deployed
 - Merged `research/execution-analysis` as `tools/trade_warehouse/` (23 tests).
 - Installed a 5-minute sync of every journal into QuestDB `at_*` tables, a Monday 06:00 scorecard, and logrotate.
