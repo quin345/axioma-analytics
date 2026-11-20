@@ -1,0 +1,9 @@
+# Runtime
+websockets==17.4
+requests==2.32.3
+urllib3==2.8.0
+certifi==2026.10.23
+charset-normalizer==3.5.2
+idna==3.20
+# Tests
+pytest==9.2.0

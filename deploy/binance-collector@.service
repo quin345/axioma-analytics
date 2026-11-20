@@ -1,0 +1,39 @@
+# Binance USD-M futures collector (L2 depth, bookTicker, aggTrade, markPrice) -> local QuestDB.
+# One instance per symbol: %i = symbol, e.g.
+#   cp deploy/binance-collector@.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now binance-collector@XAUUSDT
+#   journalctl -u binance-collector@XAUUSDT -f
+# Optional non-secret overrides (QUESTDB_HTTP, BOOK_LEVELS, SNAPSHOT_INTERVAL_S) go in
+# /etc/binance-collector/%i.env. Fatal conditions exit 1 and Restart=always brings it back.
+
+[Unit]
+Description=Binance futures collector %i -> QuestDB
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/axioma-analytics
+Environment=BINANCE_SYMBOLS=%i PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/binance-collector/%i.env
+ExecStart=/root/axioma-analytics/venv/bin/python -m binance_collector
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+Nice=5
+MemoryMax=512M
+CPUQuota=50%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
