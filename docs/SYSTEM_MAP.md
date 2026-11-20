@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-20 22:45 UTC
+Last updated: 2026-11-20 23:00 UTC
 
 ---
 
@@ -39,7 +39,7 @@ flowchart LR
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
 | `ctrader-collector@acgmarkets-49208255-XAUUSD` | Live XAUUSD depth, 2nd broker | same | `agg_dom` (acgmarkets/136) | running |
-| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` | running (code uncommitted on main, see §7) |
+| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` | running |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
 | `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
@@ -83,43 +83,41 @@ All: DEMO account (icmarketssc, hedged), symbols XAUUSD + BTCUSD, `entry_z` 1.0,
 
 | Workstream | Question / goal | Branch (worktree) | Status | Next step |
 |---|---|---|---|---|
-| Binance collector | Keep live Binance L2 + trades | `feat/binance-collector` | done, deployed from uncommitted copy | merge |
-| Research timeframes | 15m/30m/1h screens (4 h feature windows) | `feat/research-timeframes` | done; no tradeable edge, 1h too thin | merge |
-| Lead-lag study | Does Binance lead the CFD? | `research/leadlag-orderflow` | done: **no tradeable lead** | rerun on live icmarketssc ~2026-12-04 |
-| 1m Binance factors | Binance factors for the 1m bot | `research/binance-1m-factors` | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
+| Binance collector | Keep live Binance L2 + trades | merged | done, deployed | — |
+| Research timeframes | 15m/30m/1h screens (4 h feature windows) | merged | done; no tradeable edge, 1h too thin | — |
+| Lead-lag study | Does Binance lead the CFD? | merged | done: **no tradeable lead** | rerun on live icmarketssc ~2026-12-04 |
+| 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
 | Wide Binance hypotheses | ≥40 hypotheses, 10 families | `research/binance-wide-hypotheses` | **running** | confirmation on data from 2026-11-21 |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | `feat/ctrader-tick-backfill` | **running** | feeds wide hypotheses |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | `feat/autotrade-timeframes` | **running** | merge + deploy before Sunday open |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | `feat/autotrade-exec-journal` | **running** | merge + restart bots |
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | `research/execution-analysis` | **running** | weekly scorecard |
-| Docs | This map + changelog | `chore/docs-system-map` | in review | merge |
+| Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order
 
-Nothing below is merged into `main` yet. `main`'s working copy holds **uncommitted duplicates** of the
-collector, research-timeframes and lead-lag requirements changes because production runs them; they
-disappear when the branches are merged.
+`main` = what is deployed; it has no uncommitted changes. Merged: docs + worktree rule, Binance
+collector, research timeframes, lead-lag, 1m Binance factors. Pending (all still being built, each
+merged and deployed after review and tests — owner approved 2026-11-20):
 
 ```mermaid
 flowchart LR
-  WR[chore/worktree-rule] --> DOC[chore/docs-system-map]
-  RT[feat/research-timeframes] --> AT[feat/autotrade-timeframes]
-  LL[research/leadlag-orderflow] --> B1[research/binance-1m-factors] --> BW[research/binance-wide-hypotheses]
-  BC[feat/binance-collector]
-  TB[feat/ctrader-tick-backfill]
-  EJ[feat/autotrade-exec-journal] -.optional.-> EA[research/execution-analysis]
+  M[main] --> AT[feat/autotrade-timeframes]
+  M --> EJ[feat/autotrade-exec-journal]
+  M --> EA[research/execution-analysis]
+  M --> TB[feat/ctrader-tick-backfill]
+  M --> BW[research/binance-wide-hypotheses]
+  EJ -.new journal fields.-> EA
+  TB -.ct_tick data.-> BW
 ```
 
-Merge order: `chore/docs-system-map` (includes worktree rule) → `feat/binance-collector` →
-`feat/research-timeframes` → `feat/autotrade-timeframes` → `feat/autotrade-exec-journal` →
-`research/leadlag-orderflow` → `research/binance-1m-factors` → the rest as they finish.
-Independent branches can merge in any order.
+Order: `feat/autotrade-timeframes` and `feat/autotrade-exec-journal` first (deploy before the Sunday
+22:00 UTC open), then `research/execution-analysis`, then the backfill and wide-hypotheses branches.
 
 ## 8. Open decisions
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
-| Merge pending branches into `main` | merge in the order of §7 | owner | now (needed before deploying new bots) |
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
 | Wire any Binance factor into a bot | none today; candidates B8 (sizing), B9a (filter) | live reruns | ~2026-12-12 |
 | QuestDB retention | e.g. keep `bn_depth_update` N days, others longer | owner | within ~3 weeks |

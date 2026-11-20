@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-20
 
+### Merges
+- Owner approved merging and deploying each pending branch after review and tests.
+- Merged into `main`: `chore/docs-system-map` (includes `chore/worktree-rule`), `feat/binance-collector`, `feat/research-timeframes`, `research/leadlag-orderflow`, `research/binance-1m-factors`.
+- `main` no longer carries uncommitted duplicates. A pre-merge backup is in `/root/axioma-premerge-backup-20261120`.
+- Tests on `main`: collector 16, lead-lag 19, binance1m 12, research 44, all passing.
+
 ### Execution and timeframe programme (started)
 - Started: bots for every screen timeframe (ax15m, ax30m, ax1h, demo), on branch `feat/autotrade-timeframes`.
 - Started: journal enrichment (broker timestamps, quotes at send and fill, latency legs, reject codes), on branch `feat/autotrade-exec-journal`.
