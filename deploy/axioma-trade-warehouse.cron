@@ -1,0 +1,15 @@
+# Trade warehouse sync (tools/trade_warehouse; docs/EXECUTION_PLAYBOOK.md): every 5 minutes, mirror every
+# autotrade instance journal (ctrader_autotrade/state/**/autotrade.db, discovered by glob) into the local QuestDB
+# tables at_run, at_signal, at_order, at_fill, at_trade, at_risk_event, at_transition, at_bar, at_schema_version.
+# Journals are opened read-only (mode=ro, query_only); reads are batched (2000 rows); re-runs are idempotent
+# (QuestDB DEDUP UPSERT), so a skipped or doubled run is harmless. Typical run < 3 s.
+# Weekly scorecard (Monday 06:00 UTC) appends the one-screen verdict table to a log for the weekly review.
+# Install (root:root, mode 644, no dot in the name) -- NOT installed by this branch:
+#   install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trade-warehouse.cron /etc/cron.d/axioma-trade-warehouse
+# Logs: /var/log/axioma/trade-warehouse.log, /var/log/axioma/execution-scorecard.log (add to a logrotate stanza).
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP=/root/axioma-analytics
+
+*/5 * * * * root cd $APP && flock -n /run/lock/axioma-trade-warehouse.lock nice -n 10 venv/bin/python -m tools.trade_warehouse sync >> /var/log/axioma/trade-warehouse.log 2>&1
+0 6 * * 1 root cd $APP && flock -n /run/lock/axioma-trade-warehouse.lock nice -n 10 venv/bin/python -m tools.trade_warehouse sync >/dev/null 2>&1; nice -n 10 venv/bin/python -m tools.trade_warehouse scorecard >> /var/log/axioma/execution-scorecard.log 2>&1
