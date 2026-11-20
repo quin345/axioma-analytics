@@ -12,7 +12,7 @@ from autotrade.config import Settings
 from autotrade.timeframe import TF_1M, TF_5M
 
 
-@pytest.mark.parametrize("key", ["5m", "1m"])
+@pytest.mark.parametrize("key", ["5m", "1m", "15m", "30m", "1h"])
 def test_mirror_equals_research_and_export(key):
     tf, r, e = timeframe.get(key), rtf.get(key), ef.TIMEFRAMES[key]
     assert tf.research is r and tf.export is e

@@ -288,7 +288,7 @@ def test_shipped_configs_are_two_separate_instances(make_env):
     ('state_dir = "s"\nlog_dir = "l"\n[instance]\nname = "ax1m"\nlegacy_labels = ["axq-poc4h-v1"]\n', "belong to"),
     ('state_dir = "s"\nlog_dir = "l"\n[instance]\nname = "ax1m"\nlegacy_labels = ["ax5m"]\n', "belong to"),
     ('label = "axq-poc4h-v1"\n', "replaced by \\[instance\\]"),
-    ('[instance]\ntimeframe = "15m"\n', "unknown timeframe"),
+    ('[instance]\ntimeframe = "2h"\n', "unknown timeframe"),
     ('[instance]\nname = "has space"\n', "instance.name"),
     ('state_dir = "s"\nlog_dir = "l"\n[instance]\nname = "ax1m"\ntimeframe = "1m"\n', "limit_ttl_s"),
     ('state_dir = "s"\nlog_dir = "l"\n[instance]\nname = "ax1m"\ntimeframe = "1m"\n[strategy]\nlimit_ttl_s = 45\n'

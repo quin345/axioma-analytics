@@ -1,0 +1,75 @@
+# The 15m instance "ax15m" (README "Adding a timeframe instance"): data collection on the 15m research screen
+# timeframe (research TF_15M: metrics_15m).
+# Run with:  autotrade --config config.15m.toml run --mode demo
+# Same .env (account, token) as the other bots; secrets never go here.
+#
+# Strategy: identical to ax5m / ax1m except the timeframe: z = rolling z (16 15m bars, min_periods 4) of
+# poc_reversion_4h = -poc_dist_240, enter when |z| > 1, hold ONE 15m bar, half size when events_z > 2,
+# range_reversal_3h journalled only. There is no research holdout for this timeframe yet; the instance
+# exists to collect forward trade data on DEMO.
+symbols = ["XAUUSD", "BTCUSD"]
+host = "demo.ctraderapi.com"
+port = 5035
+state_dir = "state/ax15m"   # own journal, KILL/PAUSE/PARITY_OK, kill baseline, risk counters
+log_dir = "logs/ax15m"
+
+[instance]
+name = "ax15m"              # cTrader label on every order (so on its positions) and clientOrderId prefix
+timeframe = "15m"           # 15-minute bars, 240 min POC window, z over 16 bars
+# never set claim_unlabelled or the 5-minute bot's labels here: config validation refuses them
+
+[aliases]
+XAUUSD = ["XAUUSD.pro", "GOLD"]
+BTCUSD = ["BTCUSD.pro", "BITCOIN"]
+
+[strategy]
+entry_z = 1.0
+vol_shrink_z = 2.0
+confirm_range = "off"
+exec = "taker"
+limit_ttl_s = 120          # maker shadow only (taker orders); same as ax5m, below two 15-minute slots
+rollover_same_side = true
+exit_mode = "taker"
+stop_k = 4.0               # stop = max(4 x per-15m sigma, 3 x spread, broker min), capped at 200 bp
+grace_s = 2
+warmup_hours = 16           # computed minimum: 48 bars x 15 min + 240 min VAP window = 16 h (history_bars 48)
+
+[risk]
+base_size_x_min = 2
+max_positions = 2          # this instance's own positions (one per symbol)
+max_trades_day = 200         # just above the most entries possible (96 bars x 2 symbols = 192): never starves data
+                           # collection, still a runaway-loop guard (|z| > 1 is ~64 entries a day)
+max_orders_min = 10
+daily_loss_pct = 1.0
+daily_loss_bps = 500          # sum of per-trade bp. The daily sum has a ~constant sd (~110 bp est.) on every timeframe;
+                           # ax5m's 150 latched by midday, so ~4.5 sd: stops a real blow-up, not a normal bad day
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10
+flat_before_close_min = 2
+spread_guard_x_median = 2.0  # x the median spread over one z-window (16 15m bars)
+stale_s = 30
+reject_breaker = [3, 10]
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"
+daily_reset_tz = "UTC"
+
+[data]                     # same decision budget as the 5-minute bot (DESIGN.md section 4)
+source = "kql"
+env_file = "../.env"
+grace_s = 3
+retry_s = 2
+retries = 3
+deadline_s = 10            # < strategy grace_s + 10 s backstop (12 s), far inside the 15-minute slot
+timeout_s = 10            # start-up history query reads 16 h of agg_dom (ax5m: 16.5 h at 10 s); slot-close queries are 2 slots
+freshness_s = 15
+gap_max_s = 60             # an open-session stretch without buckets longer than this in the 240 min window = "kql_gap"
+
+[kill]                     # this instance's own P&L only (its journal, its labelled positions)
+enabled = true
+max_loss = 500
+profit_target = 1000
+profit_action = "kill"
+daily_max_loss = 200
+check_interval_s = 5

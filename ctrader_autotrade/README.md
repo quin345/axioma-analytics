@@ -74,7 +74,7 @@ account not in the token's list), 3 SAFE mode (token expired without a refresh t
 
     [instance]
     name = "ax5m"            # cTrader label on every order, clientOrderId prefix; 1-16 chars [A-Za-z0-9_.-]
-    timeframe = "5m"         # "5m" or "1m" (autotrade/timeframe.py)
+    timeframe = "5m"         # "5m", "1m", "15m", "30m" or "1h" (autotrade/timeframe.py)
     claim_unlabelled = false # default instance only: also adopt/flatten positions WITHOUT a label
 
 | | `ax5m` (default) | `ax1m` |
@@ -325,3 +325,58 @@ Two units, one per instance. Installing or (re)starting them is a manual step:
 writes only to `state/` and `logs/`), `Restart=on-failure`, `MemoryMax=512M` and `CPUQuota=50%` because this
 host serves the production webapp. The KQL settings are read from `[data] env_file`, so the unit needs no
 `EnvironmentFile`.
+
+## Adding a timeframe instance
+
+`ax15m`, `ax30m` and `ax1h` are DEMO data-collection instances on the research screen timeframes
+(`autotrade/timeframe.py`: `TF_15M`, `TF_30M`, `TF_1H`, mirrors of the research presets). They run next to
+`ax5m` and `ax1m` on the same hedged demo account and differ from them only by timeframe: `entry_z` 1.0,
+taker entry and exit, `stop_k` 4.0, `grace_s` 2, XAUUSD + BTCUSD, same kill switch. All three trade
+`poc_reversion_4h` (POC window 240 min) and journal `range_reversal_3h` / `_6h` / `_12h`.
+
+| | `ax15m` | `ax30m` | `ax1h` |
+|---|---|---|---|
+| config / unit | `config.15m.toml`, `ctrader-autotrade-15m` | `config.30m.toml`, `ctrader-autotrade-30m` | `config.1h.toml`, `ctrader-autotrade-1h` |
+| z-window (min_periods) | 16 (4) | 12 (3) | 12 (3) |
+| `history_bars` | 48 (3 z-windows) | 36 (3 z-windows) | 30 (2.5 z-windows) |
+| warm-up (`warmup_hours`) | 16 h | 22 h | 34 h |
+| `max_trades_day` | 200 | 100 | 50 |
+| `daily_loss_bps` | 500 | 500 | 500 |
+| `[data] timeout_s` | 10 | 15 | 20 |
+
+`history_bars` = the longest feature window in bars (z-window, with 12-bar range/vol windows below it) plus
+margin for weekend / gold-break bars the z skips; the warm-up adds the 240 min VAP window every bar needs
+behind it (`BotTimeframe.history_minutes`). The history query returns at most 34 h x 360 buckets x 2 symbols
+(about 25k rows), far below Kusto's 500k-row limit; the start-up query timeout is raised for the longer scans.
+`max_trades_day` is just above the most entries possible (bars per day x 2 symbols), so it never starves data
+collection but still stops a runaway loop. `daily_loss_bps` is 500: the sd of the daily sum of per-trade bp is
+about the same on every timeframe (~110 bp, estimated), and ax5m's 150 latched by midday; 500 is ~4.5 sd.
+There is no research holdout for these timeframes: reports print no research reference.
+
+Install (manual, on the production host; none of this is done by the repo):
+
+    cd /root/axioma-analytics/ctrader_autotrade
+    for k in 15m 30m 1h; do .venv/bin/autotrade --config config.$k.toml probe; done        # config + broker symbols
+    for k in 15m 30m 1h; do .venv/bin/autotrade --config config.$k.toml kql-check --symbol-ids 41,10026 --minutes 120 --verify; done
+    for k in 15m 30m 1h; do cp /root/axioma-analytics/deploy/ctrader-autotrade-$k.service /etc/systemd/system/; done
+    systemctl daemon-reload
+    for k in 15m 30m 1h; do systemctl enable --now ctrader-autotrade-$k; done
+    install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report
+    for k in 15m 30m 1h; do journalctl -u ctrader-autotrade-$k -n 30 --no-pager; done      # "warm-up ... KQL buckets"
+    systemctl list-units 'ctrader-autotrade*' --no-pager                                    # also on the /status page
+
+`/var/log/axioma/` must exist (it does for ax5m / ax1m). New instances take part in the status page
+automatically (prefix `ctrader-autotrade`). The first report for an instance appears after its first UTC
+midnight run (00:20); `autotrade --config config.$k.toml trades-report --today` writes one at once.
+
+Rollback (per instance, nothing else is touched; journal and state stay for analysis):
+
+    k=15m   # or 30m, 1h
+    systemctl disable --now ctrader-autotrade-$k       # close_on_shutdown flattens its own labelled positions
+    rm /etc/systemd/system/ctrader-autotrade-$k.service && systemctl daemon-reload
+    # drop its line from /etc/cron.d/axioma-trades-report (re-install the repo file after editing it)
+    # optional: rm -r state/ax$k logs/ax$k reports/ax$k
+
+To add another timeframe: add its research preset (`research/pipeline/timeframe.py`, hypotheses, `export_flat`),
+a `BotTimeframe` in `autotrade/timeframe.py` (size `history_bars` as above), a `REFS` entry in
+`autotrade/report.py`, a config, a unit and a cron line, and extend `tests/test_timeframes_15m_30m_1h.py`.
