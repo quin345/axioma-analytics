@@ -1,0 +1,9 @@
+# Install: install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trade-warehouse.logrotate /etc/logrotate.d/axioma-trade-warehouse
+/var/log/axioma/trade-warehouse.log /var/log/axioma/execution-scorecard.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
