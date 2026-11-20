@@ -2168,6 +2168,29 @@ def test_export_flat_grid_and_slot_ends():
     assert export_flat.parse_time("2026-11-06").hour == 0
 
 
+def test_export_flat_longer_timeframes():
+    import export_flat
+    from datetime import datetime, timedelta, timezone
+    for key, minutes, table in (("15m", 15, "metrics_15m"), ("30m", 30, "metrics_30m"), ("1h", 60, "metrics_1h")):
+        tf = export_flat.TIMEFRAMES[key]
+        assert (tf.slot_minutes, tf.table, tf.vap_windows) == (minutes, table, (60, 120, 180, 240))
+        assert tf.vap_columns == export_flat.TIMEFRAMES["5m"].vap_columns
+        t = datetime(2026, 11, 6, 10, 47, 31, tzinfo=timezone.utc)
+        floor = export_flat.floor_slot(t, tf)
+        assert floor.minute % minutes == 0 if minutes < 60 else floor.minute == 0
+        assert floor <= t < floor + timedelta(minutes=minutes)
+        ends = export_flat.slot_ends(datetime(2026, 11, 6, 8, 0, tzinfo=timezone.utc), t, tf)
+        assert ends[0] == datetime(2026, 11, 6, 8, 0, tzinfo=timezone.utc) + timedelta(minutes=minutes)
+        assert ends[-1] == floor and all(b - a == timedelta(minutes=minutes) for a, b in zip(ends, ends[1:]))
+        # the CLI accepts the choice; --list reads an empty scratch table, no Kusto
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = types.SimpleNamespace(db_path=str(pathlib.Path(tmp) / "scratch.db"))
+            with mock.patch.object(export_flat, "load_config", return_value=cfg), \
+                    contextlib.redirect_stdout(__import__("io").StringIO()) as out:
+                assert export_flat.main(["--timeframe", key, "--list"]) == 0
+            assert out.getvalue().strip() == f"{table} is empty"
+
+
 def test_export_flat_range_queries_are_half_open_utc():
     from datetime import datetime, timezone
 

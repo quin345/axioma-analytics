@@ -22,9 +22,10 @@ measuring rounding noise. There is no traded volume either; `flow_imbalance` is
 the tick-rule proxy on mid changes. What carries information is the mid path,
 the spread, the update rate and the update timing.
 
-Timeframes. The same fourteen ideas run on two bar sizes (`pipeline/timeframe.py`):
-the original 5-minute screen (`hypotheses_for(TF_5M)`, names and wording frozen) and
-a 1-minute screen (`hypotheses_for(TF_1M)`).
+Timeframes. The same fourteen ideas run on five bar sizes (`pipeline/timeframe.py`):
+the original 5-minute screen (`hypotheses_for(TF_5M)`, names and wording frozen), a
+1-minute screen (`hypotheses_for(TF_1M)`) and 15-minute, 30-minute and 1-hour screens
+(`hypotheses_for(TF_15M / TF_30M / TF_1H)`).
 
 Pre-registration of the 1-minute set. Written before any
 `metrics_1m` row was read by the screen; it must not be edited after the first run.
@@ -50,6 +51,31 @@ Pre-registration of the 1-minute set. Written before any
 * Expectation, stated in advance: at one-minute bars the spread is a larger share
   of the move, so return hypotheses are less likely to cover costs; volatility
   hypotheses are the more likely survivors. The screen decides, not this note.
+
+Pre-registration of the 15m / 30m / 1h sets ("4h features, wider blocks"). Written before
+any `metrics_15m`, `metrics_30m` or `metrics_1h` row was read by the screen; it must not be
+edited after the first run.
+
+* Same ideas, formulas, directions, targets and controls as the 5-minute set. Nothing
+  was added, dropped or re-signed. Horizons stay 1, 3, 6, 12 bars, `ret_1/3/12`, the
+  12-bar range and the 3-bar flow average stay in bars, the embargo stays 12 bars
+  (3 h, 6 h, 12 h).
+* Every aggregation / feature window is 4 hours: the POC windows are 60, 120 and 240
+  minutes, so the two POC hypotheses are `poc_reversion_1h` and `poc_reversion_4h` on all
+  three. The rolling z-window is 4 hours in bars but never fewer than 12 bars
+  (min_periods 3): 16 bars (4 h) on 15m, 12 bars (6 h) on 30m, 12 bars (12 h) on 1h.
+* Only the IC scoring block widens, so that each block can hold the 12 bars that
+  `MIN_BLOCK_OBS` (unchanged) requires: 4 h on 15m, 6 h on 30m, 12 h on 1h.
+* Names derive from the windows, in bars x slot: 15m `reversal_15m`, `momentum_45m`,
+  `momentum_3h`, `range_reversal_3h`; 30m `reversal_30m`, `momentum_90m`, `momentum_6h`,
+  `range_reversal_6h`; 1h `reversal_1h`, `momentum_3h`, `momentum_12h`,
+  `range_reversal_12h`.
+* Thresholds, FDR (0.10), top N (3), split (0.6), the duplicate cut-off (0.7) and the
+  Bonferroni rule are unchanged.
+* Caveats, stated in advance: the five screens read the same feed and days, so they are
+  not independent evidence (an effect found on several is one observation, and a
+  fifth screen raises the chance that something passes by luck); on about 15 days the
+  30m and 1h screens have few blocks (and 1h few bars), so they have little power.
 """
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -87,7 +113,9 @@ def _where(mask, value):
 
 
 def _last(minutes):
-    return "The last hour's" if minutes == 60 else f"The last {minutes} minutes'"
+    if minutes == 60:
+        return "The last hour's"
+    return f"The last {minutes // 60} hours'" if minutes % 60 == 0 else f"The last {minutes} minutes'"
 
 
 def hypotheses_for(tf):
@@ -95,7 +123,7 @@ def hypotheses_for(tf):
     slot, short, long_ = tf.slot_minutes, tf.minutes(3), tf.minutes(12)
     poc_s, poc_l = tf.poc_short, tf.poc_long
     col_s, col_l = f"poc_dist_{poc_s}", f"poc_dist_{poc_l}"
-    trend_why = ("Intraday trends (macro flow, session drift) persist past an hour." if long_ == 60
+    trend_why = ("Intraday trends (macro flow, session drift) persist past an hour." if long_ >= 60
                  else "Short bursts of directional flow keep going for a few more bars.")
     return [
         # --- Direction: does the signal predict the sign of the next move? -------

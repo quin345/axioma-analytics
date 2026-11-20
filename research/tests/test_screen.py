@@ -14,15 +14,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from pipeline import clean, features, screen  # noqa: E402
 from pipeline.hypotheses import BY_KEY, HYPOTHESES, hypotheses_for  # noqa: E402
-from pipeline.timeframe import TF_1M, TF_5M  # noqa: E402
+from pipeline.timeframe import TF_15M, TF_1H, TF_1M, TF_30M, TF_5M, TIMEFRAMES  # noqa: E402
 import run_screen  # noqa: E402
 
 GOLDEN = pathlib.Path(__file__).resolve().parent / "golden"
 
 
 def vap_columns(tf):
-    """The VAP columns of the table: 5m has 60/120/180/240 minute windows, 1m has 15/30/60."""
-    windows = (60, 120, 180, 240) if tf.key == "5m" else (15, 30, 60)
+    """The VAP columns of the table: 5m/15m/30m/1h have 60/120/180/240 minute windows, 1m has 15/30/60."""
+    windows = (15, 30, 60) if tf.key == "1m" else (60, 120, 180, 240)
     return [f"vap_{w}m_{k}" for w in windows for k in ("poc", "va_low", "va_high")]
 
 
@@ -192,6 +192,65 @@ class FiveMinuteRegressionTest(unittest.TestCase):
             "reversal_5m", "momentum_15m", "momentum_1h", "tick_flow", "range_reversal_1h", "poc_reversion_1h",
             "poc_reversion_4h", "wide_spread_reversal", "micro_trend_continuation", "cross_asset_lead",
             "vol_clustering", "spread_predicts_vol", "activity_predicts_vol", "tick_speed_predicts_vol"])
+
+
+class LongerTimeframesTest(unittest.TestCase):
+    """15m / 30m / 1h: 4-hour feature windows, z-window floored at 12 bars, block widened to >= 12 bars."""
+
+    def test_preset_values(self):
+        got = {t.key: (t.slot_minutes, t.table, t.poc_windows, t.zwindow, t.block_hours, t.horizons, t.embargo_bars)
+               for t in (TF_15M, TF_30M, TF_1H)}
+        self.assertEqual(got, {
+            "15m": (15, "metrics_15m", (60, 120, 240), 16, 4, (1, 3, 6, 12), 12),
+            "30m": (30, "metrics_30m", (60, 120, 240), 12, 6, (1, 3, 6, 12), 12),
+            "1h": (60, "metrics_1h", (60, 120, 240), 12, 12, (1, 3, 6, 12), 12)})
+        self.assertEqual(sorted(TIMEFRAMES), ["15m", "1h", "1m", "30m", "5m"])
+        for t in (TF_15M, TF_30M, TF_1H):
+            self.assertGreaterEqual(t.block_hours * 60 // t.slot_minutes, screen.MIN_BLOCK_OBS)
+            self.assertGreaterEqual(t.zwindow, 12)
+            self.assertGreaterEqual(t.zwindow * t.slot_minutes, 240)
+
+    def test_bars_per_year_and_labels(self):
+        self.assertEqual([t.bars_per_year for t in (TF_15M, TF_30M, TF_1H)], [252 * 24 * 4, 252 * 24 * 2, 252 * 24])
+        self.assertEqual(TF_1H.slot_label, "1-hour")
+        self.assertEqual(TF_30M.slot_label, "30-minute")
+        self.assertEqual(TF_30M.window_label, "6-hour")
+        self.assertEqual(run_screen.default_out(TF_1H).name, "screen_1h")
+        self.assertEqual(run_screen.default_out(TF_15M).name, "screen_15m")
+
+    def test_hypothesis_names(self):
+        want = {
+            TF_15M: ["reversal_15m", "momentum_45m", "momentum_3h", "tick_flow", "range_reversal_3h",
+                     "poc_reversion_1h", "poc_reversion_4h"],
+            TF_30M: ["reversal_30m", "momentum_90m", "momentum_6h", "tick_flow", "range_reversal_6h",
+                     "poc_reversion_1h", "poc_reversion_4h"],
+            TF_1H: ["reversal_1h", "momentum_3h", "momentum_12h", "tick_flow", "range_reversal_12h",
+                    "poc_reversion_1h", "poc_reversion_4h"]}
+        for tf, names in want.items():
+            hs = hypotheses_for(tf)
+            self.assertEqual([h.key for h in hs][:7], names)
+            self.assertEqual([h.key for h in hs][7:], [h.key for h in HYPOTHESES][7:])
+            self.assertEqual(len({h.key for h in hs}), 14)
+        by = {h.key: h for h in hypotheses_for(TF_1H)}
+        self.assertIn("1-hour move", by["reversal_1h"].statement)
+        self.assertIn("12-hour range", by["range_reversal_12h"].statement)
+        self.assertIn("The last 12 hours'", by["momentum_12h"].statement)
+        self.assertIn("4-hour point of control", by["poc_reversion_4h"].statement)
+
+    def test_5m_wording_is_unchanged(self):
+        by = {h.key: h for h in HYPOTHESES}
+        self.assertTrue(by["momentum_1h"].statement.startswith("The last hour's"))
+        self.assertTrue(by["momentum_15m"].statement.startswith("The last 15 minutes'"))
+
+    def test_end_to_end_on_1h_bars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "t.db"
+            write_db(db, synthetic_bars(n=1500, tf=TF_1H), "metrics_1h")
+            result = run_screen.run(db, pathlib.Path(tmp) / "out", log=lambda *a: None, tf=TF_1H)
+            self.assertEqual(result["timeframe"]["key"], "1h")
+            self.assertEqual(result["split"]["block_hours"], 12)
+            ranking = pd.read_csv(pathlib.Path(tmp) / "out" / "ranking.csv")
+            self.assertIn("reversal_1h", set(ranking["hypothesis"]))
 
 
 class OneMinuteTest(unittest.TestCase):
