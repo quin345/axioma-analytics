@@ -5,6 +5,19 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-20
 
+### Trade warehouse and execution analysis deployed
+- Merged `research/execution-analysis` as `tools/trade_warehouse/` (23 tests).
+- Installed a 5-minute sync of every journal into QuestDB `at_*` tables, a Monday 06:00 scorecard, and logrotate.
+- Added `docs/EXECUTION_PLAYBOOK.md`: execution levers, the timeframe keep/drop rule, and the experiment log.
+- Finding: on day one, controllable costs are about −1.4 bp per trade against a per-trade sd of 25–50 bp. Each lever is worth at most about 1 bp and needs a paired test.
+- Finding: replay ranks stop_k 3 (versus 4) and holding one more slot as the top candidates. Maker entry and maker exit lose.
+- Finding: the ax5m daily-loss latch sums bp per trade regardless of position size. It fired at −195 bp while the actual loss was −16.7 ccy.
+- Finding: the `agg_dom` icmarketssc feed comes from the same demo account the bots trade.
+- **Defect found:** ax1m BTCUSD entries at about 17:19 and 17:28 UTC were reported CANCELLED, then FILLED. The fills were ignored, leaving untracked positions.
+  - One was adopted and closed at the 22:52 restart; the other was closed by its server-side stop.
+  - At 23:00 UTC the account held only one tracked ax1m position.
+  - Fix started on branch `fix/late-fill-after-cancel`. It also covers reconcile adopting only one own position per symbol, and adds a periodic untracked-position safety net.
+
 ### Deploy: bots for every timeframe, and execution journal
 - Merged `feat/autotrade-timeframes` and `feat/autotrade-exec-journal`. The autotrade suite passes on `main`: 367 passed, 1 skipped.
 - Restarted ax5m and ax1m at 22:52 UTC, both flat at the time. Their journals migrated to schema v2 and runs are labelled by instance. Pre-v2 backups are in `/root/axioma-premerge-backup-20261120/journals`.
