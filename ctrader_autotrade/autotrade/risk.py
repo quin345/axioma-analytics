@@ -220,9 +220,10 @@ class RiskManager:
 
     def _daily_breach(self, ctx: RiskContext) -> str:
         s = self.s
-        if ctx.pnl_today_pct <= -s.daily_loss_pct:
+        # 0 (or less) disables a limit, like kill.daily_max_loss
+        if s.daily_loss_pct > 0 and ctx.pnl_today_pct <= -s.daily_loss_pct:
             return "daily_loss_pct"
-        if ctx.pnl_today_bps <= -s.daily_loss_bps:
+        if s.daily_loss_bps > 0 and ctx.pnl_today_bps <= -s.daily_loss_bps:
             return "daily_loss_bps"
         return ""
 

@@ -67,7 +67,8 @@ def test_toml_defaults(make_env):
     assert (s.entry_z, s.vol_shrink_z, s.confirm_range, s.exec) == (1.0, 2.0, "off", "taker")
     assert (s.reject_breaker_count, s.reject_breaker_window_min) == (3, 10)
     assert s.order_label == "ax5m" and s.own_labels == {"ax5m", "axq-poc4h-v1"} and s.instance_timeframe == "5m"
-    assert s.warmup_hours == 9 and s.daily_loss_bps == 150 and not s.instance_claim_unlabelled
+    assert s.warmup_hours == 9 and not s.instance_claim_unlabelled
+    assert (s.daily_loss_pct, s.daily_loss_bps, s.kill_daily_max_loss) == (0, 0, 0)   # daily limits off (2026-11-20)
     d = Settings()
     for f in ("entry_z", "stop_k", "max_positions", "stale_s", "close_on_shutdown", "grace_s"):
         assert getattr(s, f) == getattr(d, f)

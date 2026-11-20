@@ -74,15 +74,15 @@ Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; n
 
 ## 5. Autotrade instances
 
-All: one DEMO account (icmarketssc, hedged), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
+All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (information discovery; still on: cumulative kill 500 ccy per instance, 15-loss pause, reject breaker, trade cap, spread guard), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
 
-| Instance | Timeframe | Signal | Daily loss / max trades per day | Experiment question | State |
+| Instance | Timeframe | Signal | Max trades per day | Experiment question | State |
 |---|---|---|---|---|---|
-| ax1m | 1m | `poc_reversion_1h` | 1000 bp / 1000 | baseline (fast) | running |
-| ax5m | 5m | `poc_reversion_4h` | 150 bp / 200 | baseline (reference) | running |
-| ax15m | 15m | `poc_reversion_4h` | 500 bp / 200 | is 15m worth running? | running since 2026-11-20 22:54 |
-| ax30m | 30m | `poc_reversion_4h` | 500 bp / 100 | is 30m worth running? | running since 2026-11-20 22:54 |
-| ax1h | 1h | `poc_reversion_4h` | 500 bp / 50 | is 1h worth running? | running since 2026-11-20 22:54 |
+| ax1m | 1m | `poc_reversion_1h` | 1000 | baseline (fast) | running |
+| ax5m | 5m | `poc_reversion_4h` | 200 | baseline (reference) | running |
+| ax15m | 15m | `poc_reversion_4h` | 200 | is 15m worth running? | running since 2026-11-20 22:54 |
+| ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
+| ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
@@ -131,7 +131,6 @@ branches. They are independent of each other except backfill data → wide hypot
 |---|---|---|---|
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | after the late-fill fix |
-| Daily-loss gate in money instead of summed bp | config change; today's ax5m latch fired at −195 bp summed while the loss was −16.7 ccy | owner | open |
 | Wire any Binance factor into a bot | none today; candidates B8 (sizing), B9a (filter) | live reruns | ~2026-12-12 |
 | QuestDB retention | e.g. keep `bn_depth_update` N days, others longer | owner | within ~3 weeks |
 | Local receive time in cTrader collector | add `recv_ts` (changes `agg_dom` contract) | owner | open |

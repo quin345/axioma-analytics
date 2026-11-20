@@ -40,8 +40,8 @@ max_positions = 2          # this instance's own positions (one per symbol)
 max_trades_day = 50         # just above the most entries possible (24 bars x 2 symbols = 48): never starves data
                            # collection, still a runaway-loop guard (|z| > 1 is ~16 entries a day)
 max_orders_min = 10
-daily_loss_pct = 1.0
-daily_loss_bps = 500          # sum of per-trade bp. The daily sum has a ~constant sd (~110 bp est.) on every timeframe;
+daily_loss_pct = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+daily_loss_bps = 0            # 0 = off (information discovery, owner decision 2026-11-20)
                            # ax5m's 150 latched by midday, so ~4.5 sd: stops a real blow-up, not a normal bad day
 max_consec_losses = 15
 pause_after_losses_min = 60
@@ -71,5 +71,5 @@ enabled = true
 max_loss = 500
 profit_target = 1000
 profit_action = "kill"
-daily_max_loss = 200
+daily_max_loss = 0            # 0 = off (information discovery, owner decision 2026-11-20)
 check_interval_s = 5

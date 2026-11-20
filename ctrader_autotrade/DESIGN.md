@@ -378,3 +378,9 @@ Every signal journals `approx_share` (0 with `kql`).
   instance `ax5m` and labels new orders `ax5m` (it still owns `axq-poc4h-v1`). Unlabelled positions are not
   claimed by default. The 1-minute risk limits scale with the bar count (`max_trades_day = 1000`,
   `daily_loss_bps = 1000`); the account-currency kill limits are the 5-minute ones.
+- 2026-11-20 (owner): the daily loss limits are OFF on all five instances while the bots are an information-discovery
+  experiment on the demo account: `daily_loss_pct = 0`, `daily_loss_bps = 0` (0 now disables the risk-gate limit, as
+  it already did for `kill.daily_max_loss`) and `kill.daily_max_loss = 0`. Still active: the cumulative kill
+  `max_loss` (500 account currency per instance), `max_consec_losses` 15 → 60-min pause, the reject breaker,
+  `max_trades_day`, the spread guard and every other gate. Reason: the summed-bp latch blocked ax5m at -195 bp
+  while the account loss was 16.7, starving the timeframe experiment of data.

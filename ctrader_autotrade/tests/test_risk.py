@@ -337,3 +337,12 @@ def test_open_predicate_matches_is_open():
     f = cal.open_predicate(t0 + 86_400_000 * 10)
     for ms in range(t0, t0 + 86_400_000 * 20, 1_234_567):
         assert f(ms) == cal.is_open(ms)
+
+
+
+def test_daily_loss_limits_zero_means_off():
+    """daily_loss_pct / daily_loss_bps = 0 disable the gate (owner decision 2026-11-20: information discovery)."""
+    c = ctx(pnl_today_pct=-50.0, pnl_today_bps=-100000.0)
+    assert chk(c, daily_loss_pct=0, daily_loss_bps=0)[1] not in ("daily_loss_pct", "daily_loss_bps")
+    assert chk(c, daily_loss_pct=0, daily_loss_bps=150)[1] == "daily_loss_bps"
+    assert chk(c, daily_loss_pct=1.0, daily_loss_bps=0)[1] == "daily_loss_pct"
