@@ -89,30 +89,40 @@ cd webapp && ../venv/bin/python export_flat.py --start 2026-11-05T08:00 --chunk-
 # 2. Screen
 venv/bin/python research/run_screen.py            # 5-minute bars; --split 0.6 --top 3 --fdr 0.10 --block-hours 4
 venv/bin/python research/run_screen.py --timeframe 1m   # 1-minute bars from metrics_1m -> output/screen_1m
+venv/bin/python research/run_screen.py --timeframe 15m   # also 30m, 1h -> output/screen_15m, ...
 ```
 
 ### Timeframes
 
-`--timeframe {5m,1m}` (default `5m`) selects a preset from `pipeline/timeframe.py`. The `5m` preset is
+`--timeframe {5m,1m,15m,30m,1h}` (default `5m`) selects a preset from `pipeline/timeframe.py`. The `5m` preset is
 the original screen and reproduces its outputs exactly (a regression test pins them). Per-bar counts stay
-the same *in bars*; every 4-hour aggregation window becomes 1 hour on `1m`:
+the same *in bars*; every 4-hour aggregation window becomes 1 hour on `1m`. The `15m`, `30m` and `1h`
+presets follow one rule, "4h features, wider blocks", fixed before any of their data was screened: every
+aggregation window stays 4 hours (POC 60 / 120 / 240 min); the z-window is 4 hours in bars but at least 12
+bars (min_periods 3); only the IC block widens so that it holds at least 12 bars (`MIN_BLOCK_OBS`, unchanged).
+So the `30m` and `1h` z-windows and blocks are 6 h and 12 h, not 4 h.
 
-| Setting | `5m` | `1m` |
-| --- | --- | --- |
-| Source table | `metrics_5m` | `metrics_1m` |
-| Bar size | 5 min | 1 min |
-| Forward horizons (bars) | 1, 3, 6, 12 (5 / 15 / 30 / 60 min) | 1, 3, 6, 12 (1 / 3 / 6 / 12 min) |
-| `ret_1/3/12`, `flow_imbalance_3`, range window, embargo | 1, 3, 12; 3; 12 bars; 12 bars | same bars |
-| Rolling z-window (`*_z` features, economics signal) | 48 bars = 4 h (min_periods 12) | 60 bars = 1 h (min_periods 15) |
-| IC block | 4 h | 1 h |
-| POC windows (`poc_dist_*`) | 60 / 120 / 240 min | 15 / 30 / 60 min |
-| `BARS_PER_YEAR` | 252 x 24 x 12 | 252 x 24 x 60 |
-| Hypothesis names | `reversal_5m`, `momentum_15m`, `momentum_1h`, `range_reversal_1h`, `poc_reversion_1h`, `poc_reversion_4h` | `reversal_1m`, `momentum_3m`, `momentum_12m`, `range_reversal_12m`, `poc_reversion_15m`, `poc_reversion_1h` |
+| Setting | `5m` | `1m` | `15m` | `30m` | `1h` |
+| --- | --- | --- | --- | --- | --- |
+| Source table | `metrics_5m` | `metrics_1m` | `metrics_15m` | `metrics_30m` | `metrics_1h` |
+| Bar size | 5 min | 1 min | 15 min | 30 min | 60 min |
+| Forward horizons (bars) | 1, 3, 6, 12 (5 / 15 / 30 / 60 min) | 1, 3, 6, 12 (1 / 3 / 6 / 12 min) | 1, 3, 6, 12 (15 min .. 3 h) | 1, 3, 6, 12 (30 min .. 6 h) | 1, 3, 6, 12 (1 h .. 12 h) |
+| `ret_1/3/12`, `flow_imbalance_3`, range window | 1, 3, 12; 3; 12 bars | same bars | same bars | same bars | same bars |
+| Embargo (`max(horizons)` bars) | 12 bars = 1 h | 12 bars = 12 min | 12 bars = 3 h | 12 bars = 6 h | 12 bars = 12 h |
+| Rolling z-window (`*_z` features, economics signal) | 48 bars = 4 h (min_periods 12) | 60 bars = 1 h (min_periods 15) | 16 bars = 4 h (min_periods 4) | 12 bars = 6 h (min_periods 3) | 12 bars = 12 h (min_periods 3) |
+| IC block | 4 h | 1 h | 4 h (16 bars) | 6 h (12 bars) | 12 h (12 bars) |
+| POC windows (`poc_dist_*`) | 60 / 120 / 240 min | 15 / 30 / 60 min | 60 / 120 / 240 min | 60 / 120 / 240 min | 60 / 120 / 240 min |
+| `BARS_PER_YEAR` | 252 x 24 x 12 | 252 x 24 x 60 | 252 x 24 x 4 | 252 x 24 x 2 | 252 x 24 x 1 |
+| Hypothesis names | `reversal_5m`, `momentum_15m`, `momentum_1h`, `range_reversal_1h`, `poc_reversion_1h`, `poc_reversion_4h` | `reversal_1m`, `momentum_3m`, `momentum_12m`, `range_reversal_12m`, `poc_reversion_15m`, `poc_reversion_1h` | `reversal_15m`, `momentum_45m`, `momentum_3h`, `range_reversal_3h`, `poc_reversion_1h`, `poc_reversion_4h` | `reversal_30m`, `momentum_90m`, `momentum_6h`, `range_reversal_6h`, `poc_reversion_1h`, `poc_reversion_4h` | `reversal_1h`, `momentum_3h`, `momentum_12h`, `range_reversal_12h`, `poc_reversion_1h`, `poc_reversion_4h` |
+| Output dir | `output/screen` | `output/screen_1m` | `output/screen_15m` | `output/screen_30m` | `output/screen_1h` |
 
 Unchanged: the other eight hypotheses, `MIN_BLOCK_OBS` 12, `MIN_BLOCKS` 3, duplicate cut-off 0.7, FDR 0.10,
-top 3, split 0.6, Bonferroni. The 1-minute set was fixed before any 1-minute data was screened (rationale in the
-`pipeline/hypotheses.py` docstring). `metrics_1m` has the 5-minute schema except the VAP columns, which are
-`vap_{15,30,60}m_*`. The two screens use the same feed and days, so they are not independent evidence.
+top 3, split 0.6, Bonferroni. The embargo stays `max(horizons)` bars, so it grows with the bar size (12 h on
+`1h`). The 1-minute set, and later the 15m / 30m / 1h sets, were fixed before any of their data was screened
+(rationale in the `pipeline/hypotheses.py` docstring). `metrics_1m` has the 5-minute schema except the VAP
+columns, which are `vap_{15,30,60}m_*`; `metrics_15m`, `metrics_30m` and `metrics_1h` have the `metrics_5m`
+schema (`vap_{60,120,180,240}m_*`). All screens use the same feed and days, so they are not independent
+evidence, and `30m` / `1h` have few blocks on about 15 days of data.
 Add a timeframe by adding a preset to `TIMEFRAMES`; every window is derived from it.
 
 Outputs: `report.md` (the top N with discovery vs holdout evidence, then the full ranking),

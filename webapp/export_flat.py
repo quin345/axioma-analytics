@@ -1,5 +1,7 @@
 """Record every metric the terminal computes in a 5-minute research table
-(`--timeframe 1m`: a 1-minute `metrics_1m` with VAP lookbacks 15/30/60 min).
+(`--timeframe 1m`: a 1-minute `metrics_1m` with VAP lookbacks 15/30/60 min;
+`--timeframe 15m|30m|1h`: `metrics_15m` / `metrics_30m` / `metrics_1h` with the 5-minute
+VAP lookbacks 60/120/180/240 min).
 
 One row per instrument per 5-minute slot. Each row carries the instrument's
 identity, the slot's microstructure (the same `analytics` functions behind
@@ -24,6 +26,7 @@ Usage (see docs/flat-export.md):
     python export_flat.py --list               # what is on record, no Kusto
     python export_flat.py --coverage           # how much history the feed holds
     python export_flat.py --timeframe 1m --start 2026-11-10   # 1-minute bars -> metrics_1m
+    python export_flat.py --timeframe 1h --start 2026-11-05   # 1-hour bars -> metrics_1h (15m, 30m likewise)
 """
 import argparse
 import math
@@ -56,10 +59,13 @@ class Timeframe:
         return IDENTITY_COLUMNS + SLOT_COLUMNS + self.vap_columns
 
 
-# The VAP card's lookbacks (app.WINDOWS) for 5m; 1m keeps the 1/4, 1/2, 1 ratios of the longest.
+# The VAP card's lookbacks (app.WINDOWS) for 5m, 15m, 30m and 1h; 1m keeps the 1/4, 1/2, 1 ratios of the longest.
 TIMEFRAMES = {
     "5m": Timeframe("5m", 5, (60, 120, 180, 240), "metrics_5m"),
     "1m": Timeframe("1m", 1, (15, 30, 60), "metrics_1m"),
+    "15m": Timeframe("15m", 15, (60, 120, 180, 240), "metrics_15m"),
+    "30m": Timeframe("30m", 30, (60, 120, 180, 240), "metrics_30m"),
+    "1h": Timeframe("1h", 60, (60, 120, 180, 240), "metrics_1h"),
 }
 DEFAULT_TIMEFRAME = TIMEFRAMES["5m"]
 SLOT_MINUTES = DEFAULT_TIMEFRAME.slot_minutes
@@ -346,7 +352,8 @@ def main(argv=None, reader=None):
     parser.add_argument("--recent", type=int, default=DEFAULT_RECENT_SLOTS,
                         help="without --start: the last N completed slots (default 2)")
     parser.add_argument("--timeframe", choices=sorted(TIMEFRAMES), default="5m",
-                        help="slot width: 5m -> metrics_5m (default), 1m -> metrics_1m")
+                        help="slot width: 5m -> metrics_5m (default), 1m -> metrics_1m, "
+                             "15m / 30m / 1h -> metrics_15m / metrics_30m / metrics_1h")
     parser.add_argument("--symbol", help="only this symbol id")
     parser.add_argument("--account", help="only this trader account")
     parser.add_argument("--list", action="store_true",

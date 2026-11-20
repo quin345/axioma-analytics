@@ -1,15 +1,16 @@
-"""Hypothesis screen over metrics_5m or metrics_1m: score every pre-registered
+"""Hypothesis screen over metrics_5m, metrics_1m, metrics_15m, metrics_30m or metrics_1h: score every pre-registered
 hypothesis on a discovery sample, pick the top N, then test only those once on
 held-out data.
 
-    venv/bin/python research/run_screen.py [--timeframe {5m,1m}] [--db PATH] [--out DIR]
+    venv/bin/python research/run_screen.py [--timeframe {5m,1m,15m,30m,1h}] [--db PATH] [--out DIR]
                                            [--split 0.6] [--top 3] [--fdr 0.10] [--block-hours H]
 
 --timeframe 5m (default) reads metrics_5m and writes research/output/screen; 1m reads
-metrics_1m and writes research/output/screen_1m. --block-hours defaults to the
-timeframe's aggregation window (4 h on 5m, 1 h on 1m); see pipeline/timeframe.py.
+metrics_1m and writes research/output/screen_1m (likewise screen_15m, screen_30m, screen_1h).
+--block-hours defaults to the timeframe's IC block (4 h on 5m, 1 h on 1m, 4 h on 15m,
+6 h on 30m, 12 h on 1h); see pipeline/timeframe.py.
 
-The data comes from KQL via webapp/export_flat.py (metrics_5m / metrics_1m in axioma.db);
+The data comes from KQL via webapp/export_flat.py (metrics_<timeframe> in axioma.db);
 this script only reads the local database, read-only. See pipeline/screen.py
 for the protocol and pipeline/hypotheses.py for the hypotheses.
 """
@@ -175,11 +176,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--timeframe", choices=sorted(timeframe.TIMEFRAMES), default="5m")
     p.add_argument("--db", default=str(config.db_path()))
-    p.add_argument("--out", default=None, help="default: output/screen (5m) or output/screen_1m (1m)")
+    p.add_argument("--out", default=None, help="default: output/screen (5m) or output/screen_<timeframe>")
     p.add_argument("--split", type=float, default=0.6, help="fraction of bars in discovery")
     p.add_argument("--top", type=int, default=3)
     p.add_argument("--fdr", type=float, default=0.10)
-    p.add_argument("--block-hours", type=float, default=None, help="default: the timeframe's window (5m: 4, 1m: 1)")
+    p.add_argument("--block-hours", type=float, default=None, help="default: the timeframe's block (5m: 4, 1m: 1, 15m: 4, 30m: 6, 1h: 12)")
     a = p.parse_args(argv)
     tf = timeframe.get(a.timeframe)
     run(a.db, a.out or default_out(tf), a.split, a.top, a.fdr, a.block_hours, tf=tf)

@@ -111,6 +111,13 @@ With `--start` the VAP `coverage` is measured against the table-wide first tick,
 so for an instrument whose own stream starts later than the feed's first tick
 the early windows read `coverage = 1` although they hold less history.
 
+## 15-minute, 30-minute and 1-hour bars (`metrics_15m`, `metrics_30m`, `metrics_1h`)
+
+`--timeframe 15m|30m|1h` writes the `metrics_5m` schema at that resolution to
+`metrics_15m` / `metrics_30m` / `metrics_1h` (same key and upsert semantics). The VAP
+lookbacks are the 5m ones (`vap_{60,120,180,240}m_*`), ending at the slot's close. For a
+backfill use a larger `--chunk-minutes` (e.g. 360) so that a 1h export is not one Kusto query per slot.
+
 ## Schedule (cron, every 5 minutes)
 
 The 5-minute export runs from cron on the server; the files are kept in the repo as
@@ -121,6 +128,7 @@ The 5-minute export runs from cron on the server; the files are kept in the repo
 - 1m: `* * * * *`, `export_flat.py --timeframe 1m --recent 5` (stopped on 2026-11-20 after the
   1-minute screen, resumed the same day for the 1-minute forward-test bot; see
   `docs/findings-1m-screen.md`)
+- 15m: `*/15 * * * *`, `export_flat.py --timeframe 15m --recent 3` (30m: `*/30`, 1h: `0 * * * *`, same flags)
 
 Each job runs as root only to read the root-only `.env`, then drops to the
 `axioma` user (owner of `axioma.db`) with `runuser`, so the database and its WAL
