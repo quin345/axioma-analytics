@@ -23,3 +23,31 @@ Subagents live in `.claude/agents/`: **scout** (Haiku, read-only), **implementer
   it does not do bulk work itself.
 - **Verify before done.** After children finish, review their outputs and run the
   tests before reporting the task as done.
+
+## Git worktrees: one per feature or task
+
+Every feature, fix or task that changes files gets its own git worktree on its own
+branch. Never edit the main checkout (`/root/axioma-analytics`, branch `main`) directly.
+
+- **Main session:** at the start of a task that will change files, call `EnterWorktree`
+  (or `git worktree add .claude/worktrees/<slug> -b <type>/<slug> main`) and work there.
+  Branch names: `feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `research/<slug>`.
+- **Children:** spawn every child that edits files (`implementer`, `architect` when told to
+  edit) with `isolation: "worktree"`. Parallel editing children each get their own
+  worktree, so they never share a working tree. Read-only children (`scout`, read-only
+  `architect`) need no worktree.
+- **Integrate:** review the child's diff in its worktree, run the tests there, then merge
+  its branch into `main` (only when the user asks for commits/merges).
+- **Clean up:** after a branch is merged or abandoned, `git worktree remove <path>` and
+  delete the branch.
+- **Gitignored runtime files are not in a worktree.** Use absolute paths to the main
+  checkout's copies, and treat them as shared, live state:
+  - Python: `/root/axioma-analytics/venv/bin/python`
+  - Secrets: `/root/axioma-analytics/.env` (read-only; never copy into a worktree)
+  - SQLite: `DB_PATH=/root/axioma-analytics/webapp/data/axioma.db` (live; the webapp,
+    cron exports and research read it)
+- **Deployment runs from the main checkout.** systemd units (`axioma`,
+  `ctrader-autotrade*`, `binance-collector@`), `/etc/cron.d/axioma-*` and the webapp all
+  point at `/root/axioma-analytics`. A change takes effect in production only after it is
+  merged into `main` and the service is restarted. Never point a unit or cron job at a
+  worktree path.
