@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-20
 
+### Deploy: bots for every timeframe, and execution journal
+- Merged `feat/autotrade-timeframes` and `feat/autotrade-exec-journal`. The autotrade suite passes on `main`: 367 passed, 1 skipped.
+- Restarted ax5m and ax1m at 22:52 UTC, both flat at the time. Their journals migrated to schema v2 and runs are labelled by instance. Pre-v2 backups are in `/root/axioma-premerge-backup-20261120/journals`.
+- Installed and started ax15m, ax30m and ax1h at 22:54 UTC, after broker probes and KQL checks passed.
+- Their limits: daily loss 500 bp each; max trades per day 200 (ax15m), 100 (ax30m) and 50 (ax1h).
+- The trades-report cron now covers all five instances.
+- Warm-up was limited by icmarketssc history, which starts 2026-11-20 05:29. For example, ax1h started with 17 bars.
+
 ### Merges
 - Owner approved merging and deploying each pending branch after review and tests.
 - Merged into `main`: `chore/docs-system-map` (includes `chore/worktree-rule`), `feat/binance-collector`, `feat/research-timeframes`, `research/leadlag-orderflow`, `research/binance-1m-factors`.

@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-20 23:00 UTC
+Last updated: 2026-11-20 23:00 UTC (five bots deployed)
 
 ---
 
@@ -23,7 +23,7 @@ flowchart LR
   ICM & ACG -->|ctrader-collector@| EH[Azure Event Hub] --> KQL[(Kusto dom_ctrader<br/>agg_dom)]
   BN -->|binance-collector@| QDB[(QuestDB local<br/>bn_* tables)]
   KQL -->|export_flat cron| SQL[(SQLite axioma.db<br/>metrics_1m…1h)]
-  KQL -->|10 s buckets| BOT[autotrade instances<br/>ax5m · ax1m]
+  KQL -->|10 s buckets| BOT[autotrade instances<br/>ax1m · ax5m · ax15m · ax30m · ax1h]
   BOT -->|orders| DEMO
   BOT --> JRN[(journals<br/>state/*/autotrade.db)]
   JRN -->|trades-report cron| REP[reports/*.json] --> WEB[webapp /analytics /status]
@@ -43,6 +43,9 @@ flowchart LR
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
 | `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
+| `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
+| `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
+| `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
 | `axioma` | Flask webapp (terminal, /analytics, /status) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
@@ -53,7 +56,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Schedule (UTC) | Job | File |
 |---|---|---|
 | every 1 / 5 / 15 / 30 / 60 min | `export_flat.py --timeframe {1m,5m,15m,30m,1h}` KQL → SQLite | `/etc/cron.d/axioma-flat` = `deploy/axioma-flat.cron` |
-| 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
+| 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m, ax15m, ax30m, ax1h | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 
 ## 4. Data stores
 
@@ -62,22 +65,24 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Kusto `dom_ctrader` | Fabric Eventhouse (URI in `.env`) | `agg_dom` (top of book + depth per event), `dom_book_snapshot`, `metrics_5m` | Event Hub → Eventstream | bots, export_flat, research, webapp |
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
 | QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_depth_update`, `bn_depth_snapshot`, `bn_book_l2`, `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); `ct_tick`, `ct_backfill_log` (being filled, §6) | binance collectors, tick backfill | research |
-| Autotrade journals | `ctrader_autotrade/state/<instance>/autotrade.db` | runs, signals, orders, fills, trades, risk events, transitions | each bot | trades-report, analysis |
+| Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
 | Research cache | `research/leadlag/cache` (gitignored) | Binance archive downloads, Kusto pulls | research | research |
 
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 
 ## 5. Autotrade instances
 
-All: DEMO account (icmarketssc, hedged), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`.
+All: one DEMO account (icmarketssc, hedged), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
 
-| Instance | Timeframe | Signal | Risk limits (daily loss / trades per day) | State |
-|---|---|---|---|---|
-| ax5m | 5m | `poc_reversion_4h` | 150 bp / 200 | running |
-| ax1m | 1m | `poc_reversion_1h` | 1000 bp / 1000 | running |
-| ax15m | 15m | `poc_reversion_4h` | tbd | **planned** — code in progress (§6) |
-| ax30m | 30m | `poc_reversion_4h` | tbd | **planned** |
-| ax1h | 1h | `poc_reversion_4h` | tbd | **planned** |
+| Instance | Timeframe | Signal | Daily loss / max trades per day | Experiment question | State |
+|---|---|---|---|---|---|
+| ax1m | 1m | `poc_reversion_1h` | 1000 bp / 1000 | baseline (fast) | running |
+| ax5m | 5m | `poc_reversion_4h` | 150 bp / 200 | baseline (reference) | running |
+| ax15m | 15m | `poc_reversion_4h` | 500 bp / 200 | is 15m worth running? | running since 2026-11-20 22:54 |
+| ax30m | 30m | `poc_reversion_4h` | 500 bp / 100 | is 30m worth running? | running since 2026-11-20 22:54 |
+| ax1h | 1h | `poc_reversion_4h` | 500 bp / 50 | is 1h worth running? | running since 2026-11-20 22:54 |
+
+Keep/drop rule and minimum sample: `EXECUTION_PLAYBOOK.md` (from the execution-analysis branch, pending).
 
 ## 6. Workstreams
 
@@ -89,30 +94,26 @@ All: DEMO account (icmarketssc, hedged), symbols XAUUSD + BTCUSD, `entry_z` 1.0,
 | 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
 | Wide Binance hypotheses | ≥40 hypotheses, 10 families | `research/binance-wide-hypotheses` | **running** | confirmation on data from 2026-11-21 |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | `feat/ctrader-tick-backfill` | **running** | feeds wide hypotheses |
-| Bot timeframes | ax15m / ax30m / ax1h demo instances | `feat/autotrade-timeframes` | **running** | merge + deploy before Sunday open |
-| Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | `feat/autotrade-exec-journal` | **running** | merge + restart bots |
+| Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
+| Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | `research/execution-analysis` | **running** | weekly scorecard |
 | Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed; it has no uncommitted changes. Merged: docs + worktree rule, Binance
-collector, research timeframes, lead-lag, 1m Binance factors. Pending (all still being built, each
-merged and deployed after review and tests — owner approved 2026-11-20):
+`main` = what is deployed; it has no uncommitted changes. Pending branches (each merged and deployed
+after review and tests — owner approved 2026-11-20):
 
 ```mermaid
 flowchart LR
-  M[main] --> AT[feat/autotrade-timeframes]
-  M --> EJ[feat/autotrade-exec-journal]
-  M --> EA[research/execution-analysis]
+  M[main] --> EA[research/execution-analysis]
   M --> TB[feat/ctrader-tick-backfill]
   M --> BW[research/binance-wide-hypotheses]
-  EJ -.new journal fields.-> EA
   TB -.ct_tick data.-> BW
 ```
 
-Order: `feat/autotrade-timeframes` and `feat/autotrade-exec-journal` first (deploy before the Sunday
-22:00 UTC open), then `research/execution-analysis`, then the backfill and wide-hypotheses branches.
+Order: `research/execution-analysis` (then install its 5-min sync cron), then the backfill and
+wide-hypotheses branches. They are independent of each other except backfill data → wide hypotheses.
 
 ## 8. Open decisions
 
