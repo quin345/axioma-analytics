@@ -317,6 +317,80 @@ def _execution_quality(conn, rows, d0, d1) -> dict:
         "orders": n_orders, "order_status": orders, "rejects_or_errors": rejects, "error_codes": errors}
 
 
+def _cols(conn, table: str) -> set:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _pct(v, q: float):
+    v = sorted(x for x in v if x is not None)
+    if not v:
+        return None
+    k = (len(v) - 1) * q
+    lo = int(math.floor(k))
+    hi = min(lo + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
+
+
+def _dist(v, nd: int = 3) -> dict:
+    v = [x for x in v if x is not None]
+    return {"n": len(v), "median": _clean(_pct(v, 0.5), nd), "p90": _clean(_pct(v, 0.9), nd)}
+
+
+def _diff(a, b):
+    return None if a is None or b is None else a - b
+
+
+def _execution_section(conn, d0, d1) -> dict:
+    """Execution quality from the extra journal columns (journal.MIGRATIONS). Older databases lack them: the
+    section is then {"available": false}. Latency legs are in ms (local clock unless named broker_*)."""
+    need = {"orders": {"send_ms", "ack_recv_ms", "first_fill_recv_ms", "dec_ask"},
+            "fills": {"recv_ms", "broker_ts_ms"}, "trades": {"entry_slip_bps"}}
+    if any(not cols <= _cols(conn, t) for t, cols in need.items()):
+        return {"available": False, "reason": "journal predates the execution columns"}
+    legs: dict[str, dict] = {}
+    q = ("SELECT o.* FROM orders o JOIN runs r ON r.run_id=o.run_id AND UPPER(r.mode)='DEMO' "
+         "WHERE o.ts_ms>=? AND o.ts_ms<?")
+    orders = conn.execute(q, (d0, d1)).fetchall()
+    for kind in ("ENTRY", "EXIT"):
+        rs = [o for o in orders if o["kind"] == kind]
+        legs[kind.lower()] = {
+            "orders": len(rs),
+            "slot_end_to_decision": _dist([_diff(o["decision_ms"], o["slot_end_ms"]) for o in rs], 0),
+            "decision_to_send": _dist([_diff(o["send_ms"], o["decision_ms"]) for o in rs], 0),
+            "send_to_ack": _dist([_diff(o["ack_recv_ms"], o["send_ms"]) for o in rs], 0),
+            "send_to_first_fill": _dist([_diff(o["first_fill_recv_ms"], o["send_ms"]) for o in rs], 0),
+            "first_to_last_fill": _dist([_diff(o["last_fill_recv_ms"], o["first_fill_recv_ms"]) for o in rs
+                                        if (o["fill_count"] or 0) > 1], 0),
+            "broker_create_to_first_fill": _dist([_diff(o["first_fill_broker_ms"], o["order_create_ms"])
+                                                  for o in rs], 0),
+            "broker_ack_to_first_fill": _dist([_diff(o["first_fill_broker_ms"], o["ack_broker_ms"]) for o in rs], 0),
+            "broker_first_to_last_fill": _dist([_diff(o["last_fill_broker_ms"], o["first_fill_broker_ms"])
+                                                for o in rs if (o["fill_count"] or 0) > 1], 0),
+            "quote_age_at_send": _dist([o["send_quote_age_ms"] for o in rs], 0)}
+    filled = [o for o in orders if (o["filled_volume"] or 0) > 0]
+    fq = ("SELECT f.recv_ms, f.broker_ts_ms, f.quote_age_ms FROM fills f JOIN runs r ON r.run_id=f.run_id "
+          "AND UPPER(r.mode)='DEMO' WHERE f.recv_ms>=? AND f.recv_ms<?")
+    fills = conn.execute(fq, (d0, d1)).fetchall()
+    tq = ("SELECT t.entry_slip_bps, t.exit_slip_bps, t.entry_spread_bps, t.exit_spread_bps FROM trades t "
+          "JOIN runs r ON r.run_id=t.run_id AND UPPER(r.mode)='DEMO' WHERE t.exit_ms>=? AND t.exit_ms<?")
+    tr = conn.execute(tq, (d0, d1)).fetchall()
+    return {
+        "available": True, "unit_latency": "ms",
+        "latency": legs,
+        "slippage_vs_send_quote_bp": {"entry": _dist([t["entry_slip_bps"] for t in tr], 3),
+                                      "exit": _dist([t["exit_slip_bps"] for t in tr], 3),
+                                      "note": "fill price vs the touch (ask for buys, bid for sells) at order send; "
+                                              "positive = worse than the quote"},
+        "spread_paid_bp": {"entry": _dist([t["entry_spread_bps"] for t in tr], 3),
+                           "exit": _dist([t["exit_spread_bps"] for t in tr], 3)},
+        "clock_offset_ms": dict(_dist([_diff(f["recv_ms"], f["broker_ts_ms"]) for f in fills], 0),
+                                note="local receipt minus broker deal timestamp per fill (offset plus delivery "
+                                     "delay; negative = local clock behind)"),
+        "fills": {"n": len(fills), "orders_filled": len(filled),
+                  "multi_fill_orders": sum(1 for o in filled if (o["fill_count"] or 0) > 1),
+                  "partial_orders": sum(1 for o in filled if o["filled_volume"] < (o["volume"] or 0))}}
+
+
 def _funnel(conn, d0, d1, entry_z: float) -> dict:
     """The day's signal rows (one per bar and symbol) from DEMO runs, by what became of them."""
     q = ("SELECT s.z_poc, s.decision, s.reason FROM signals s JOIN runs r ON r.run_id=s.run_id "
@@ -440,6 +514,7 @@ def compute_day(conn, settings, day: date, now_ms: Optional[int] = None, kill: O
             "by_abs_z": _group(rows, lambda r: _z_bucket(r["z"]), order=[b[0] for b in Z_BUCKETS] + ["unlinked"]),
             "by_size": _group(rows, lambda r: r["size"], order=["full", "half"])},
         "execution_quality": _execution_quality(conn, rows, d0, upto),
+        "execution": _execution_section(conn, d0, upto),
         "funnel": _funnel(conn, d0, upto, entry_z),
         "cumulative": dict(cum, research_taker_net_bp=res_net,
                            research_source="DESIGN.md section 1 / docs/findings-1m-screen.md (report.REFS)",
@@ -613,6 +688,21 @@ def render(r: dict) -> str:
     add(f"  adverse {_n(e['avg_adverse_bp'])} bp, markout {_n(e['avg_markout_bp'])} bp, entry spread "
         f"{_n(e['avg_spread_entry_bp'], '{:.2f}')} bp")
     add(f"  orders {e['orders']}, rejects/errors {e['rejects_or_errors']} {e['error_codes'] or ''}")
+    x = r.get("execution") or {}
+    if x.get("available"):
+        def med(d):
+            return f"{_n(d['median'], '{:.0f}')}/{_n(d['p90'], '{:.0f}')} ms (n {d['n']})"
+        en = x["latency"]["entry"]
+        add("  entry latency median/p90: slot_end->decision " + med(en["slot_end_to_decision"]) +
+            ", send->ack " + med(en["send_to_ack"]) + ", send->fill " + med(en["send_to_first_fill"]))
+        add("  exit latency median/p90: send->ack " + med(x["latency"]["exit"]["send_to_ack"]) +
+            ", send->fill " + med(x["latency"]["exit"]["send_to_first_fill"]))
+        sl, sp, co = x["slippage_vs_send_quote_bp"], x["spread_paid_bp"], x["clock_offset_ms"]
+        add(f"  slippage vs quote at send (bp) median/p90: entry {_n(sl['entry']['median'])}/{_n(sl['entry']['p90'])}"
+            f", exit {_n(sl['exit']['median'])}/{_n(sl['exit']['p90'])}; spread paid entry "
+            f"{_n(sp['entry']['median'], '{:.2f}')} exit {_n(sp['exit']['median'], '{:.2f}')} bp")
+        add(f"  clock offset local-broker {med(co)}, fills {x['fills']['n']} "
+            f"(multi-fill orders {x['fills']['multi_fill_orders']}, partial {x['fills']['partial_orders']})")
     f = r["funnel"]
     add("")
     add(f"funnel: {f['signal_rows']} signal rows, {f['above_entry_z']} above |z| {f['entry_z']:g}, entered "

@@ -173,6 +173,13 @@ class ExecReport:
     swap: Optional[int]
     money_digits: Optional[int]
     ts_ms: int
+    # execution-quality extras (broker clock and ids); all optional so simulated reports need not set them
+    order_create_ms: Optional[int] = None     # order.tradeData.openTimestamp
+    order_update_ms: Optional[int] = None     # order.utcLastUpdateTimestamp
+    deal_id: Optional[int] = None
+    deal_create_ms: Optional[int] = None
+    deal_volume: Optional[int] = None         # deal.volume (requested by the deal; filled_volume is filledVolume)
+    error_desc: Optional[str] = None
 
 
 @dataclass(frozen=True)

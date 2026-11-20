@@ -147,7 +147,12 @@ def to_exec_report(raw: Any, money_digits: Optional[int] = None) -> ExecReport:
         commission=(cpd.commission if cpd is not None else (deal.commission if deal is not None else None)),
         swap=(cpd.swap if cpd is not None else None),
         money_digits=md if md is not None else money_digits,
-        ts_ms=int(ts or 0))
+        ts_ms=int(ts or 0),
+        order_create_ms=((otd.openTimestamp or None) if otd is not None else None),
+        order_update_ms=((order.utcLastUpdateTimestamp or None) if order is not None else None),
+        deal_id=((deal.dealId or None) if deal is not None else None),
+        deal_create_ms=((deal.createTimestamp or None) if deal is not None else None),
+        deal_volume=((deal.volume or None) if deal is not None else None))
 
 
 def to_error_report(raw: Any, now_ms: int) -> ExecReport:
@@ -155,7 +160,8 @@ def to_error_report(raw: Any, now_ms: int) -> ExecReport:
     return ExecReport(execution_type="ORDER_ERROR", order_id=raw.orderId or None,
                       position_id=raw.positionId or None, client_order_id=None, label=None, symbol_id=None,
                       side=None, filled_volume=0, price=None, status=None, error_code=raw.errorCode or None,
-                      gross_profit=None, commission=None, swap=None, money_digits=None, ts_ms=now_ms)
+                      gross_profit=None, commission=None, swap=None, money_digits=None, ts_ms=now_ms,
+                      error_desc=(raw.description or None))
 
 
 # --- broker interface -----------------------------------------------------------------------------
@@ -357,6 +363,14 @@ class _Sym:
     want_exit: Optional[str] = None         # exit as soon as the entry settles
     cancel_rejected: bool = False
     adverse_bps: Optional[float] = None
+    last_dec: Optional[tuple] = None        # (now_ms, Quote) of the latest handle() call: the decision quote
+    entry_send: Optional[dict] = None       # quote snapshot + local ms when the entry / exit was sent
+    exit_send: Optional[dict] = None
+    entry_recv_ms: Optional[int] = None     # local / broker clock of the last entry / exit fill
+    entry_broker_ms: Optional[int] = None
+    exit_recv_ms: Optional[int] = None
+    exit_broker_ms: Optional[int] = None
+    ostats: dict = field(default_factory=dict)   # per clientOrderId: fills, volume, value, acked, created
     # exit
     exit_reason: Optional[str] = None
     exit_coid: Optional[str] = None
@@ -433,10 +447,49 @@ class OrderManager:
         """Symbols that are not IDLE (working orders count: they will become positions)."""
         return sum(1 for s in self._syms.values() if s.state is not State.IDLE)
 
+    def _snap(self, symbol_id: int, now_ms: int, q: Optional[Quote] = None) -> dict:
+        """Quote snapshot (bid/ask/spread in price units, the quote's own ts and its age on the local clock)."""
+        q = q if q is not None else self._quotes.get(symbol_id)
+        if q is None:
+            return {}
+        return {"bid": q.bid / PRICE_SCALE, "ask": q.ask / PRICE_SCALE, "quote_ms": q.ts_ms,
+                "quote_age_ms": now_ms - q.ts_ms, "spread": (q.ask - q.bid) / PRICE_SCALE}
+
+    def _order_timing(self, st: _Sym, coid: str, r: ExecReport, fill: bool) -> dict:
+        """Order-row columns derived from one report: ack, broker create/update, first/last fill, vwap."""
+        recv = self.clock.now_ms()
+        o = st.ostats.setdefault(coid, {"n": 0, "vol": 0, "val": 0.0, "ack": False})
+        upd: dict = {}
+        if r.order_create_ms and "create" not in o:
+            o["create"] = True
+            upd["order_create_ms"] = r.order_create_ms
+        if r.order_update_ms:
+            upd["order_update_ms"] = r.order_update_ms
+        if r.execution_type == "ORDER_ACCEPTED" and not o["ack"]:
+            o["ack"] = True
+            upd.update(ack_recv_ms=recv, ack_broker_ms=r.ts_ms or None)
+        if fill:
+            o["n"] += 1
+            o["vol"] += r.filled_volume
+            o["val"] += (r.price or 0.0) * r.filled_volume
+            if o["n"] == 1:
+                upd.update(first_fill_recv_ms=recv, first_fill_broker_ms=r.ts_ms or None)
+            upd.update(last_fill_recv_ms=recv, last_fill_broker_ms=r.ts_ms or None, fill_count=o["n"],
+                       filled_volume=o["vol"], vwap=o["val"] / o["vol"] if o["vol"] else None)
+        return upd
+
+    def _fill_extra(self, st: _Sym, r: ExecReport, recv: int) -> dict:
+        return dict(recv_ms=recv, broker_ts_ms=r.ts_ms or None, broker_create_ms=r.deal_create_ms,
+                    deal_id=r.deal_id, deal_volume=r.deal_volume, **self._snap(st.symbol_id, recv))
+
+    def _order_error(self, coid: Optional[str], r: ExecReport) -> dict:
+        return {"error_code": r.error_code, "error_desc": r.error_desc} if coid and r.error_code else {}
+
     def handle(self, intent: Intent, spec: SymbolSpec, quote: Optional[Quote], now_ms: int) -> None:
         st = self._sym(intent.symbol_id, spec)
         if quote is not None:
             self._quotes[intent.symbol_id] = quote
+        st.last_dec = (now_ms, quote if quote is not None else self._quotes.get(intent.symbol_id))
         k = intent.kind
         if k is IntentKind.NONE:
             return
@@ -588,10 +641,17 @@ class OrderManager:
         st.want_exit = st.exit_reason = st.exit_coid = st.exit_order_id = None
         st.closed, st.exit_value, st.exit_gross, st.exit_comm, st.exit_swap = 0, 0.0, None, 0, 0
         st.exit_attempts, st.cancel_rejected, st.entry_ms = 0, False, now_ms
+        st.ostats, st.exit_send, st.entry_recv_ms, st.entry_broker_ms = {}, None, None, None
+        st.exit_recv_ms = st.exit_broker_ms = None
+        send_ms = self.clock.now_ms()
+        st.entry_send = dict(self._snap(st.symbol_id, send_ms), send_ms=send_ms)
+        dec = st.last_dec[1] if st.last_dec and st.last_dec[0] == now_ms else None
         self.journal.record_order(coid, ts_ms=now_ms, symbol_id=st.symbol_id, side=intent.side, volume=vol,
                                   kind="ENTRY", order_type="LIMIT" if limit else "MARKET", limit_price=limit,
                                   expiry_ms=expiry, stop_rel=stop, signal_id=intent.signal_id,
-                                  label=self._label, status="SENT")
+                                  label=self._label, status="SENT", slot_end_ms=slot_s * 1000, decision_ms=now_ms,
+                                  send_ms=send_ms, **self._pfx("dec", self._snap(st.symbol_id, now_ms, dec)),
+                                  **self._pfx("send", st.entry_send))
         log.info("order %s %s %s %s vol=%s limit=%s (%s)", st.spec.name if st.spec else st.symbol_id,
                  intent.side.name, "LIMIT" if limit else "MARKET", mode.value, vol, limit, coid)
         self._set(st, State.PENDING_NEW, f"send {mode.value} {intent.side.name} {vol}", now_ms)
@@ -599,6 +659,10 @@ class OrderManager:
         comment = self.entry_comment(intent)
         self._send(st, State.PENDING_NEW, lambda: self.broker.place_entry(
             spec, intent.side, vol, mode, limit, expiry, stop, coid, self._label, comment))
+
+    @staticmethod
+    def _pfx(prefix: str, snap: dict) -> dict:
+        return {f"{prefix}_{k}": v for k, v in snap.items() if k != "send_ms"}
 
     def _note(self, st: _Sym, now_ms: int, text: str) -> None:
         self.journal.record_transition(st.symbol_id, st.state.value, st.state.value, st.coid, text, now_ms)
@@ -621,7 +685,14 @@ class OrderManager:
         if st.state is not expected or marker != (st.coid, st.exit_coid):
             return
         self.journal.record_risk_event("send_failed" if not refused else "send_refused",
-                                       f"{type(err).__name__}: {err}", st.symbol_id, now)
+                                       f"{type(err).__name__}: {err}", st.symbol_id, now,
+                                       error_code="LOCAL_REFUSED" if refused else "SEND_FAILED",
+                                       error_desc=f"{type(err).__name__}: {err}"[:500],
+                                       client_order_id=marker[1] if expected is State.EXIT_PENDING else marker[0])
+        coid = marker[1] if expected is State.EXIT_PENDING else marker[0]
+        if coid:
+            self.journal.update_order(coid, error_code="LOCAL_REFUSED" if refused else "SEND_FAILED",
+                                      error_desc=f"{type(err).__name__}: {err}"[:500])
         if not refused:
             return                                   # the reply timer reconciles
         self._cancel_timer(st, "reply")
@@ -647,7 +718,9 @@ class OrderManager:
     def _on_entry_report(self, st: _Sym, r: ExecReport, now: int) -> None:
         et = r.execution_type
         if st.coid:
-            self.journal.update_order(st.coid, status=et, **({"order_id": r.order_id} if r.order_id else {}))
+            self.journal.update_order(st.coid, status=et, **({"order_id": r.order_id} if r.order_id else {}),
+                                      **self._order_timing(st, st.coid, r, et in ("ORDER_PARTIAL_FILL", "ORDER_FILLED")),
+                                      **(self._order_error(st.coid, r) if et == "ORDER_REJECTED" else {}))
         if r.order_id and st.order_id is None:
             st.order_id = r.order_id
         if r.position_id and st.position_id is None:
@@ -680,7 +753,9 @@ class OrderManager:
                 self._entry_dead(st, et.lower(), now)
         elif et == "ORDER_REJECTED":
             self._cancel_timer(st, "reply")
-            self.journal.record_risk_event("order_reject", r.error_code or "", st.symbol_id, now)
+            self.journal.record_risk_event("order_reject", r.error_code or "", st.symbol_id, now,
+                                           error_code=r.error_code, error_desc=r.error_desc,
+                                           client_order_id=st.coid, order_id=r.order_id)
             if st.filled > 0:
                 self._go_open(st, now)
             else:
@@ -701,11 +776,14 @@ class OrderManager:
         st.entry_value += (r.price or 0.0) * vol
         st.entry_comm += r.commission or 0
         st.fill_mid = _mid(self._quotes.get(st.symbol_id)) or st.fill_mid
+        recv = self.clock.now_ms()
+        st.entry_recv_ms, st.entry_broker_ms = recv, r.ts_ms or None
         log.info("fill entry sym=%s %s px=%s vol=%s (%s)", st.symbol_id, r.execution_type, r.price, vol, st.coid)
         self.journal.record_fill(ts_ms=now, symbol_id=st.symbol_id, client_order_id=st.coid,
                                  order_id=r.order_id, position_id=r.position_id, deal=r.execution_type,
                                  side=r.side or st.side, price=r.price, volume=vol, commission=r.commission,
-                                 gross=r.gross_profit, swap=r.swap, money_digits=r.money_digits)
+                                 gross=r.gross_profit, swap=r.swap, money_digits=r.money_digits,
+                                 **self._fill_extra(st, r, recv))
 
     def _go_open(self, st: _Sym, now: int) -> None:
         self._cancel_timer(st, "reply")
@@ -774,10 +852,17 @@ class OrderManager:
         st.exit_order_id, st.exit_attempts = None, st.exit_attempts + 1
         self._cancel_timer(st, "exit")
         netted = self.broker.account_type == "NETTED"
+        send_ms = self.clock.now_ms()
+        st.exit_send = dict(self._snap(st.symbol_id, send_ms), send_ms=send_ms)
+        dec = st.last_dec[1] if st.last_dec and st.last_dec[0] == now_ms else None
         self.journal.record_order(st.exit_coid, ts_ms=now_ms, symbol_id=st.symbol_id,
                                   side=Side.SELL if st.side is Side.BUY else Side.BUY, volume=vol, kind="EXIT",
                                   order_type="MARKET" if netted else "CLOSE", signal_id=st.signal_id,
-                                  label=self._label, position_id=st.position_id, status="SENT")
+                                  label=self._label, position_id=st.position_id, status="SENT",
+                                  slot_end_ms=now_ms // 1000 // self.tf.slot_s * self.tf.slot_s * 1000,
+                                  decision_ms=now_ms, send_ms=send_ms,
+                                  **self._pfx("dec", self._snap(st.symbol_id, now_ms, dec)),
+                                  **self._pfx("send", st.exit_send))
         log.info("exit order sym=%s vol=%s reason=%s (%s)", st.symbol_id, vol, reason, st.exit_coid)
         self._set(st, State.EXIT_PENDING, f"close {vol} ({reason}, {'netted' if netted else 'hedged'})", now_ms)
         self._arm(st, "reply", REPLY_TIMEOUT_S, self._reply_timeout, State.EXIT_PENDING)
@@ -803,7 +888,9 @@ class OrderManager:
             self._cancel_timer(st, "exit")
             self._set(st, State.EXIT_PENDING, "closed by server (stop)", now)
         if st.exit_coid:
-            self.journal.update_order(st.exit_coid, status=et)
+            self.journal.update_order(
+                st.exit_coid, status=et, **self._order_timing(st, st.exit_coid, r, et in ("ORDER_PARTIAL_FILL", "ORDER_FILLED")),
+                **(self._order_error(st.exit_coid, r) if et in ("ORDER_REJECTED", "ORDER_CANCELLED", "ORDER_EXPIRED") else {}))
         if r.order_id and st.exit_order_id is None:
             st.exit_order_id = r.order_id
         if et == "ORDER_ACCEPTED":
@@ -820,6 +907,8 @@ class OrderManager:
             st.closed += vol
             st.exit_value += (r.price or 0.0) * vol
             st.exit_ms = now
+            recv = self.clock.now_ms()
+            st.exit_recv_ms, st.exit_broker_ms = recv, r.ts_ms or None
             if r.gross_profit is not None:
                 st.exit_gross = (st.exit_gross or 0) + r.gross_profit
             st.exit_comm += r.commission or 0
@@ -829,12 +918,15 @@ class OrderManager:
             self.journal.record_fill(ts_ms=now, symbol_id=st.symbol_id, client_order_id=st.exit_coid,
                                      order_id=r.order_id, position_id=r.position_id, deal=et,
                                      side=r.side, price=r.price, volume=vol, commission=r.commission,
-                                     gross=r.gross_profit, swap=r.swap, money_digits=r.money_digits)
+                                     gross=r.gross_profit, swap=r.swap, money_digits=r.money_digits,
+                                     **self._fill_extra(st, r, recv))
             if et == "ORDER_FILLED" or st.closed >= st.filled:
                 self._finalize(st, now)
         elif et in ("ORDER_REJECTED", "ORDER_CANCELLED", "ORDER_EXPIRED"):
             self._cancel_timer(st, "reply")
-            self.journal.record_risk_event("order_reject", f"exit {et} {r.error_code or ''}", st.symbol_id, now)
+            self.journal.record_risk_event("order_reject", f"exit {et} {r.error_code or ''}", st.symbol_id, now,
+                                           error_code=r.error_code, error_desc=r.error_desc,
+                                           client_order_id=st.exit_coid, order_id=r.order_id)
             if st.closed >= st.filled > 0:
                 self._finalize(st, now)
             else:
@@ -866,7 +958,19 @@ class OrderManager:
         scale = 10 ** md
         net = ((st.exit_gross or 0) + st.entry_comm + st.exit_comm + st.exit_swap) / scale \
             if st.exit_gross is not None else None
+        sign_ = st.side.value
+        es, xs = st.entry_send or {}, st.exit_send or {}
+        e_px = (es.get("ask") if st.side is Side.BUY else es.get("bid"))
+        x_px = (xs.get("bid") if st.side is Side.BUY else xs.get("ask"))
+        e_slip = sign_ * (entry - e_px) / e_px * 1e4 if entry and e_px else None     # > 0: paid worse than the quote
+        x_slip = sign_ * (x_px - exit_p) / x_px * 1e4 if exit_p and x_px else None
+        e_spr = es["spread"] / ((es["ask"] + es["bid"]) / 2) * 1e4 if es.get("spread") is not None else None
+        x_spr = xs["spread"] / ((xs["ask"] + xs["bid"]) / 2) * 1e4 if xs.get("spread") is not None else None
         self.journal.record_trade(
+            exit_client_order_id=st.exit_coid, entry_send_ms=es.get("send_ms"), exit_send_ms=xs.get("send_ms"),
+            entry_recv_ms=st.entry_recv_ms, exit_recv_ms=st.exit_recv_ms, entry_broker_ms=st.entry_broker_ms,
+            exit_broker_ms=st.exit_broker_ms, entry_slip_bps=e_slip, exit_slip_bps=x_slip,
+            entry_spread_bps=e_spr, exit_spread_bps=x_spr,
             symbol_id=st.symbol_id, side=st.side, volume=st.filled, signal_id=st.signal_id,
             client_order_id=st.coid, position_id=st.position_id, entry_ms=st.entry_ms, exit_ms=now,
             entry_price=entry, exit_price=exit_p, reason=st.exit_reason or "time", pnl_bps_mid=pnl_mid,
@@ -953,8 +1057,14 @@ class OrderManager:
                                  (s.state is State.PENDING_NEW and s.order_id is None) or
                                  (s.state is State.EXIT_PENDING and s.exit_order_id is None) or
                                  s.state is State.CANCEL_PENDING]
+        ecoid = None
+        if len(cands) == 1:
+            ecoid = cands[0].exit_coid if cands[0].state is State.EXIT_PENDING else cands[0].coid
         self.journal.record_risk_event("order_reject", f"order_error {r.error_code}", cands[0].symbol_id
-                                       if len(cands) == 1 else None, now)
+                                       if len(cands) == 1 else None, now, error_code=r.error_code,
+                                       error_desc=r.error_desc, client_order_id=ecoid, order_id=r.order_id)
+        if ecoid and r.error_code:
+            self.journal.update_order(ecoid, error_code=r.error_code, error_desc=r.error_desc)
         if not cands:
             return
         if len(cands) > 1:
