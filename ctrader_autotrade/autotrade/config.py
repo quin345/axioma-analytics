@@ -145,7 +145,7 @@ class Settings:
     # [instance] (keys get an instance_ prefix): which bot this is. The name is the cTrader `label` of every
     # order the instance sends (so of its positions) and the prefix of its clientOrderIds.
     instance_name: str = DEFAULT_INSTANCE
-    instance_timeframe: str = "5m"   # "5m" | "1m" (autotrade/timeframe.py)
+    instance_timeframe: str = "5m"   # "5m" | "1m" | "15m" | "30m" | "1h" (autotrade/timeframe.py)
     # extra labels whose positions/orders also belong to this instance; None = the pre-instance label
     # "axq-poc4h-v1" for the default instance, none for any other
     instance_legacy_labels: Optional[list] = None

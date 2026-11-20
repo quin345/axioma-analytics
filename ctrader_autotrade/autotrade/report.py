@@ -39,6 +39,11 @@ REFS = {
     "1m": {"ic": 0.138, "taker_gross_bps": -0.16, "taker_net_bps": -0.84, "maker_bps_per_fill": None,
            "maker_fill_rate": None, "blocks_note": ""},
 }
+# 15m / 30m / 1h: data-collection instances with no research holdout yet (nothing is screened on them
+# before the first forward data), so the report prints "no research reference" instead of a 5m number.
+for _k in ("15m", "30m", "1h"):
+    REFS[_k] = {"ic": None, "taker_gross_bps": None, "taker_net_bps": None, "maker_bps_per_fill": None,
+                "maker_fill_rate": None, "blocks_note": ""}
 REF = REFS["5m"]
 
 
@@ -255,6 +260,10 @@ def _n(x, fmt="{:+.2f}") -> str:
     return "n/a" if x is None else fmt.format(x)
 
 
+def _ref(x) -> str:
+    return "" if x is None else f"research {x:+.2f}"
+
+
 def render(r: dict) -> str:
     """Plain-text report."""
     L = []
@@ -271,8 +280,11 @@ def render(r: dict) -> str:
         add(f"own orders/positions: label {' / '.join(r['labels'])} (this instance's journal only)")
     runs = r["runs"]
     add(f"runs: {runs['n']}   bars: {r['bars']}   entry |z| > {r['entry_z']}")
-    add(f"expected P&L is negative (research taker net {REF_['taker_net_bps']:+.2f} bp/trade; DESIGN.md): "
-        "this tests the signal, not a money-maker")
+    if REF_["taker_net_bps"] is None:
+        add("no research holdout reference for this timeframe: this instance collects forward data")
+    else:
+        add(f"expected P&L is negative (research taker net {REF_['taker_net_bps']:+.2f} bp/trade; DESIGN.md): "
+            "this tests the signal, not a money-maker")
     sg = r["signals"]
     add("")
     add("signals")
@@ -287,7 +299,7 @@ def render(r: dict) -> str:
     add("")
     add(f"forward IC: sig_poc vs next-bar mid return, rank IC per {r.get('block_hours', 4)} h block")
     row("blocks", ic["blocks"], REF_.get("blocks_note") or "")
-    row("mean IC", _n(ic["ic"], "{:+.3f}"), f"research holdout {REF_['ic']:+.3f}")
+    row("mean IC", _n(ic["ic"], "{:+.3f}"), f"research holdout {REF_['ic']:+.3f}" if REF_["ic"] is not None else "")
     row("t / one-sided p", f"{_n(ic['t'], '{:+.2f}')} / {_n(ic['p'], '{:.3f}')}")
     row("bars with approximated history", f"{ic['approx_bars']} of {ic['bars']}",
         "approx_share > 0")
@@ -297,9 +309,9 @@ def render(r: dict) -> str:
     add("")
     add("taker shadow: enter at the touch at t, exit at the touch at t+1 (bp per signal)")
     row("signals", tk["net"]["n"])
-    row("gross (mid to mid)", _n(tk["gross"]["mean"]), f"research {REF_['taker_gross_bps']:+.2f}")
+    row("gross (mid to mid)", _n(tk["gross"]["mean"]), _ref(REF_["taker_gross_bps"]))
     row("net (touch to touch)", _n(tk["net"]["mean"]),
-        f"research {REF_['taker_net_bps']:+.2f}   t={_n(tk['net']['t'])}")
+        f"{_ref(REF_['taker_net_bps'])}   t={_n(tk['net']['t'])}".lstrip())
     mk = r["maker"]
     add("")
     add("maker sim: limit at our touch, filled when a later quote crosses it within the ttl")
