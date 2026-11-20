@@ -68,16 +68,55 @@ CREATE TABLE IF NOT EXISTS transitions (
     from_state TEXT, to_state TEXT, client_order_id TEXT, detail TEXT);
 """
 
+SCHEMA_VERSION = 2   # 1 = the original schema, 2 = execution-quality columns, instance, views (additive only)
+
+# Additive migration: (table, column, type). Applied at startup by Journal._migrate; never drop or rename.
+# Times are epoch ms; *_recv_ms / send_ms / decision_ms are the LOCAL clock, *_broker_ms / broker_* the broker's.
+# Quote snapshots: bid/ask/spread in price units, quote_ms = Quote.ts_ms, quote_age_ms = local now - quote_ms.
+_QSNAP = (("bid", "REAL"), ("ask", "REAL"), ("quote_ms", "INTEGER"), ("quote_age_ms", "INTEGER"),
+          ("spread", "REAL"))
+MIGRATIONS = (
+    [("runs", "instance", "TEXT")]
+    + [("signals", c, t) for c, t in _QSNAP]
+    + [("orders", c, t) for c, t in (
+        ("slot_end_ms", "INTEGER"), ("decision_ms", "INTEGER"), ("send_ms", "INTEGER"),
+        ("ack_recv_ms", "INTEGER"), ("ack_broker_ms", "INTEGER"),
+        ("order_create_ms", "INTEGER"), ("order_update_ms", "INTEGER"),
+        ("first_fill_recv_ms", "INTEGER"), ("first_fill_broker_ms", "INTEGER"),
+        ("last_fill_recv_ms", "INTEGER"), ("last_fill_broker_ms", "INTEGER"),
+        ("filled_volume", "INTEGER"), ("fill_count", "INTEGER"), ("vwap", "REAL"), ("error_desc", "TEXT"))]
+    + [("orders", f"{p}_{c}", t) for p in ("dec", "send") for c, t in _QSNAP]
+    + [("fills", c, t) for c, t in (
+        ("recv_ms", "INTEGER"), ("broker_ts_ms", "INTEGER"), ("broker_create_ms", "INTEGER"),
+        ("deal_id", "INTEGER"), ("deal_volume", "INTEGER"), *_QSNAP)]
+    + [("trades", c, t) for c, t in (
+        ("exit_client_order_id", "TEXT"), ("entry_send_ms", "INTEGER"), ("exit_send_ms", "INTEGER"),
+        ("entry_recv_ms", "INTEGER"), ("exit_recv_ms", "INTEGER"),
+        ("entry_broker_ms", "INTEGER"), ("exit_broker_ms", "INTEGER"),
+        ("entry_slip_bps", "REAL"), ("exit_slip_bps", "REAL"),
+        ("entry_spread_bps", "REAL"), ("exit_spread_bps", "REAL"))]
+    + [("risk_events", c, t) for c, t in (
+        ("error_code", "TEXT"), ("error_desc", "TEXT"), ("client_order_id", "TEXT"), ("order_id", "INTEGER"))]
+)
+EXTRA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY, applied_ms INTEGER, note TEXT);
+"""
+LABELLED_TABLES = ("signals", "orders", "fills", "trades", "risk_events", "transitions")
+
 SIGNAL_COLS = ("ts_ms", "symbol_id", "slot_end_ms", "z_poc", "z_range", "events_z", "spread", "approx_share",
                "decision", "reason", "taker_entry", "taker_exit", "taker_pnl_bps", "maker_outcome",
-               "maker_fill_price", "cf_return_bps")
+               "maker_fill_price", "cf_return_bps", "bid", "ask", "quote_ms", "quote_age_ms")
 ORDER_COLS = ("ts_ms", "symbol_id", "side", "volume", "kind", "order_type", "limit_price", "expiry_ms",
-              "stop_rel", "signal_id", "label", "order_id", "position_id", "status", "error_code")
+              "stop_rel", "signal_id", "label", "order_id", "position_id", "status", "error_code",
+              *(c for t, c, _ in MIGRATIONS if t == "orders"))
 TRADE_COLS = ("symbol_id", "side", "volume", "signal_id", "client_order_id", "position_id", "entry_ms",
               "exit_ms", "entry_price", "exit_price", "reason", "pnl_bps_mid", "pnl_bps_price", "pnl_net",
-              "gross", "commission", "swap", "money_digits", "adverse_bps", "markout_bps")
+              "gross", "commission", "swap", "money_digits", "adverse_bps", "markout_bps",
+              *(c for t, c, _ in MIGRATIONS if t == "trades"))
 FILL_COLS = ("ts_ms", "symbol_id", "client_order_id", "order_id", "position_id", "deal", "side", "price",
-             "volume", "commission", "gross", "swap", "money_digits")
+             "volume", "commission", "gross", "swap", "money_digits",
+             *(c for t, c, _ in MIGRATIONS if t == "fills"))
 
 
 def utc_day_bounds(now_ms: int) -> tuple[int, int]:
@@ -148,6 +187,7 @@ class Journal:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
         Path(jsonl_path).parent.mkdir(parents=True, exist_ok=True)
         self._log = logging.getLogger(f"autotrade.journal.{id(self)}")
         self._log.setLevel(logging.INFO)
@@ -156,6 +196,33 @@ class Journal:
                                                              backupCount=backups, encoding="utf-8")
         self._handler.setFormatter(logging.Formatter("%(message)s"))
         self._log.addHandler(self._handler)
+
+    def _migrate(self) -> None:
+        """Idempotent additive migration (ALTER TABLE ADD COLUMN, new table, views); safe on any existing DB
+        and on a DB another (older) process has open: old code names its columns and ignores the new ones."""
+        db = self.db
+        had_runs_data = db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] > 0
+        db.executescript(EXTRA_SCHEMA)
+        have: dict[str, set] = {}
+        for table, col, typ in MIGRATIONS:
+            if table not in have:
+                have[table] = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+            if col in have[table]:
+                continue
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError as e:    # another process added it between the check and now
+                if "duplicate column" not in str(e).lower():
+                    raise
+            have[table].add(col)
+        for t in LABELLED_TABLES:
+            db.execute(f"CREATE VIEW IF NOT EXISTS v_{t} AS SELECT r.instance AS instance, x.* FROM {t} x "
+                       f"LEFT JOIN runs r ON r.run_id = x.run_id")
+        if had_runs_data and not db.execute("SELECT 1 FROM schema_version WHERE version=1").fetchone():
+            db.execute("INSERT INTO schema_version VALUES (1, NULL, 'original schema (pre-existing database)')")
+        db.execute("INSERT OR IGNORE INTO schema_version VALUES (?,?,?)",
+                   (SCHEMA_VERSION, self._now(), "execution-quality columns, runs.instance, v_* views"))
+        db.commit()
 
     @classmethod
     def from_settings(cls, settings, **kw) -> "Journal":
@@ -206,13 +273,15 @@ class Journal:
 
     # --- runs ---
     def start_run(self, mode, settings=None, account_id: Optional[int] = None, is_live: Optional[bool] = None,
-                  broker: str = "", config_json: Optional[str] = None, sha: Optional[str] = None) -> int:
+                  broker: str = "", config_json: Optional[str] = None, sha: Optional[str] = None,
+                  instance: Optional[str] = None) -> int:
         cfg = config_json if config_json is not None else (settings_to_json(settings) if settings else "{}")
         cur = self.db.execute(
-            "INSERT INTO runs (mode, git_sha, config_json, account_id, is_live, broker, started_ms) "
-            "VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO runs (mode, git_sha, config_json, account_id, is_live, broker, started_ms, instance) "
+            "VALUES (?,?,?,?,?,?,?,?)",
             (_plain(mode), sha or git_sha(), cfg, account_id,
-             None if is_live is None else int(is_live), broker, self._now()))
+             None if is_live is None else int(is_live), broker, self._now(),
+             instance or getattr(settings, "instance_name", None)))
         self.db.commit()
         self.run_id = cur.lastrowid
         self.log("run_start", mode=mode, broker=broker, is_live=is_live)
@@ -291,13 +360,17 @@ class Journal:
         self.log("trade", **fields)
 
     def record_risk_event(self, kind: str, detail: Any = "", symbol_id: Optional[int] = None,
-                          ts_ms: Optional[int] = None) -> None:
+                          ts_ms: Optional[int] = None, error_code: Optional[str] = None,
+                          error_desc: Optional[str] = None, client_order_id: Optional[str] = None,
+                          order_id: Optional[int] = None) -> None:
         ts = ts_ms or self._now()
         text = detail if isinstance(detail, str) else json.dumps(_scrub(detail), default=str, sort_keys=True)
-        self.db.execute("INSERT INTO risk_events (run_id, ts_ms, symbol_id, kind, detail) VALUES (?,?,?,?,?)",
-                        (self.run_id, ts, symbol_id, kind, text))
+        self.db.execute("INSERT INTO risk_events (run_id, ts_ms, symbol_id, kind, detail, error_code, error_desc, "
+                        "client_order_id, order_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (self.run_id, ts, symbol_id, kind, text, error_code, error_desc, client_order_id, order_id))
         self.db.commit()
-        self.log("risk_event", ts_ms=ts, kind=kind, symbol_id=symbol_id, detail=text)
+        self.log("risk_event", ts_ms=ts, kind=kind, symbol_id=symbol_id, detail=text, error_code=error_code,
+                 error_desc=error_desc, client_order_id=client_order_id, order_id=order_id)
 
     def record_transition(self, symbol_id: int, from_state: str, to_state: str,
                           client_order_id: Optional[str] = None, detail: str = "",

@@ -796,7 +796,9 @@ class Bot:
         self.journal.record_signal(
             sig, ts_ms=now, symbol_id=sid, slot_end_ms=slot_end_ms, z_poc=row.z_poc, z_range=row.z_range,
             events_z=row.events_z, spread=None if q is None else (q.ask - q.bid) / PRICE_SCALE,
-            approx_share=row.approx_share, decision=decision, reason=reason, taker_entry=taker_entry)
+            approx_share=row.approx_share, decision=decision, reason=reason, taker_entry=taker_entry,
+            **({} if q is None else {"bid": q.bid / PRICE_SCALE, "ask": q.ask / PRICE_SCALE, "quote_ms": q.ts_ms,
+                                     "quote_age_ms": now - q.ts_ms}))
         spread_bp = NAN if q is None else (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 1e4
         log.info("slot %s %s mid=%.5g z_poc=%.2f z_range=%.2f events_z=%.2f spread_bp=%.2f approx=%.2f "
                  "data=%s -> %s (%s)", slot_dt.strftime("%H:%M"), spec.name, bar.mid_close, row.z_poc, row.z_range,
