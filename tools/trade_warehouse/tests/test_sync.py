@@ -130,11 +130,14 @@ def test_ilp_escaping_roundtrip():
 # ---- against the local QuestDB (skipped when it is not reachable) ----
 
 def _live():
+    # opt-in: the test creates and drops zz_test_* tables in the QuestDB at AT_QUESTDB (production by default)
+    if os.environ.get("AT_LIVE_QDB_TEST") != "1":
+        return None
     db = QuestDB(os.environ.get("AT_QUESTDB", "http://127.0.0.1:9000"), timeout_s=5)
     return db if db.ping() else None
 
 
-@pytest.mark.skipif(_live() is None, reason="QuestDB not reachable")
+@pytest.mark.skipif(_live() is None, reason="opt-in: set AT_LIVE_QDB_TEST=1 (and AT_QUESTDB) to run against a reachable QuestDB")
 def test_live_questdb_idempotent_and_schema_tolerant(state):
     root, _, b = state
     db = _live()

@@ -617,6 +617,9 @@ DEDUP keys; only the PARTITION clause changes), keeping the hours the TTL keeps 
   fails) and checks T is HOUR TTL 23 WAL.
 - `all` = copy + swap with the writer stopped from the start (small tables, at_*, tables without DEDUP: dp_visibility,
   dp_writer_event).
+- Rehearsal against a scratch QuestDB (never production): `QUESTDB_HTTP` (or `--questdb`) points every P9 tool at it,
+  `--no-writer-check` skips the `systemctl is-active` check (the real writer keeps running), `--lock-file PATH`
+  (at_*) holds that flock file instead of the trade-warehouse cron's, so a rehearsal cannot make production skip a run.
 - Re-running a finished table prints "already ... nothing to do" (exit 0). The rows older than 23 h stay in `T_old`
   until `qdb_retention --drop-table T_old`.
 

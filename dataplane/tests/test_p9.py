@@ -227,6 +227,23 @@ def test_retention_main_refuses_keep_below_23h(capsys):
 
 # --- qdb_recreate -------------------------------------------------------------------------------------------------
 
+def test_recreate_main_honours_QUESTDB_HTTP(monkeypatch):
+    """Found in the P9 rehearsal: --questdb ignored QUESTDB_HTTP, so a scratch run hit the default (production) URL."""
+    seen = []
+
+    class Boom(Exception):
+        pass
+
+    def fake_admin(url, **kw):
+        seen.append(url)
+        raise Boom
+
+    monkeypatch.setattr(p9, "Admin", fake_admin)
+    monkeypatch.setenv("QUESTDB_HTTP", "http://127.0.0.1:19000")
+    with pytest.raises(Boom):
+        qdb_recreate.main(["--table", "bn_agg_trade", "--dry-run"])
+    assert seen == ["http://127.0.0.1:19000"]
+
 SHOW_DAY = ("CREATE TABLE 'bn_book_ticker' ( \n\tts TIMESTAMP,\n\tsymbol SYMBOL CAPACITY 256 CACHE,\n\tupdate_id LONG\n) "
             "timestamp(ts) PARTITION BY DAY\nDEDUP UPSERT KEYS(ts,symbol,update_id);")
 
@@ -328,6 +345,19 @@ def test_at_tables_hold_the_cron_lock_instead_of_a_unit_check():
         raise AssertionError("no unit check for at_*")
     qdb_recreate.Recreate(db, "at_fill", out=quiet, now=lambda: NOW, unit_active=no_unit, lock=lock).run("all")
     assert held == [p9.TW_LOCK] and db.t["at_fill"].partition == "HOUR"
+
+
+def test_lock_file_override_replaces_the_cron_lock_for_rehearsals():
+    t = Table("at_fill", "MONTH", 0, True, hourly_rows(datetime(2026, 11, 20), 24 * 5 + 12))
+    db = FakeQdb([t])
+    held = []
+
+    @contextmanager
+    def lock(path, wait_s):
+        held.append(path)
+        yield
+    qdb_recreate.Recreate(db, "at_fill", out=quiet, now=lambda: NOW, lock=lock, lock_file="/tmp/rehearsal.lock").run("all")
+    assert held == ["/tmp/rehearsal.lock"]
 
 
 def test_recreate_dry_run_executes_nothing_but_lists_the_statements():
