@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 04:10 UTC
+Last updated: 2026-11-21 04:20 UTC
 
 ---
 
@@ -110,19 +110,20 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
-| Fabric research dump | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day | `feat/fabric-research-dump` | **running** | verify, then incremental shipping |
-| Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | owner decisions D1–D10 (§8), then P2 |
+| Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day | `feat/fabric-research-dump` | **running** | verify |
+| Platform P0 verify | Eventstream destinations/tier, capacity SKU, OneLake mirroring of CCI/PK tables, QuestDB TTL semantics | `docs/platform-verify` | **running** | findings into `docs/DATA_PLATFORM.md` §9 |
+| Platform P2 bus | NATS JetStream container (127.0.0.1) + `dataplane/` envelope v1, streams, publisher/consumer, row builders; soak 10 k msg/s | `feat/dataplane-bus` | **running** | gate: soak + restart test; then P3 (Binance via bus) |
+| Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | D1–D10 approved 2026-11-21; P0 verify + P2 bus running |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/fabric-research-dump` (phase P1 of `docs/DATA_PLATFORM.md`). The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: `feat/fabric-research-dump` (P1), `docs/platform-verify` (P0), `feat/dataplane-bus` (P2). Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
-| Data platform D1–D10 (`docs/DATA_PLATFORM.md` §11) | D1 local bus NATS JetStream; D2 Fabric shipping every 60 s; D3 columnstore vs rowstore for heavy tables; D4 keep Eventhouse for now; D5 cTrader receive time; D6 live cTrader spot stream; D7 Eventstream tier as is; D8 QuestDB 23 h TTL + hourly sweep; D9 keep journal sync; D10 freeze the sealed study's window | owner | before P2 |
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
 | Wire any Binance factor into a bot | no entry signal; candidates for sizing / stops / spread guard: Binance activity → next-minute CFD vol and quote rate (H46/H48, B8), OI change → vol (H30); filter B9a/H54 weak | sealed confirmation | 2027-01-08 |

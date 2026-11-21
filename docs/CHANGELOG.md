@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Data platform decisions approved
+- The owner approved D1–D10 as recommended: local NATS JetStream bus; Fabric shipping every 60 s; columnstore if it mirrors to OneLake, else rowstore; keep Eventhouse for now; cTrader receive time and live spot stream; Eventstream tier unchanged; QuestDB 23 h TTL plus an hourly sweep; keep the journal sync; freeze the sealed study's window.
+- Started P0 (verify unknowns, `docs/platform-verify`) and P2 (bus and `dataplane/` library, `feat/dataplane-bus`). P1 (history dump) continues.
+
 ### Data platform design delivered
 - `docs/DATA_PLATFORM.md`: a local NATS JetStream bus is the single write, with three consumers: QuestDB (hot, 24 h), Fabric SQL `axioma-research` (permanent, 60 s batches), and the existing Eventstream (so `agg_dom` keeps working unchanged).
 - Measured: Kusto ingest lag p50 0.76–0.93 s, p99 2.3 s; Binance → QuestDB p50 ~120 ms; Fabric bulk copy 50–62 k rows/s; columnstore ~21 B per row.
