@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 18:20 UTC
+Last updated: 2026-11-21 19:05 UTC
 
 ---
 
@@ -35,19 +35,19 @@ flowchart LR
 
 | Service | What it does | Code | Writes to | Status |
 |---|---|---|---|---|
-| `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
-| `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
+| `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub **and** the bus (`SINK=both` since 2026-11-21 18:19, P5 parallel run) | `/root/data-mining-project/collector/` (`bus_sink.py`) | Kusto `agg_dom` (icmarketssc/41); QuestDB `ct_depth`/`ct_spot`; Fabric `market.ct_depth` | running |
+| `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth, same as XAUUSD (`SINK=both` since 18:19) | same | `agg_dom` (icmarketssc/10026); `ct_depth`/`ct_spot` | running |
 | `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | the bus only (`SINK=bus`, since 2026-11-21 18:13) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running |
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
-| `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
+| `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS, MD_CTRADER via `SHIP_STREAMS` in `/etc/dataplane/fabric-shipper.env`) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
 | `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
 | `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
 | `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
 | `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
-| `axioma` | Flask webapp (terminal, /analytics, /status) | `webapp/` | — | running |
+| `axioma` | Flask webapp (terminal, /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
 All services run from the **main checkout** `/root/axioma-analytics` (never from a worktree).
@@ -125,17 +125,18 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | — |
 | Platform P3 Binance via bus | Collectors publish to the bus only; `dataplane-qdb-writer` writes `bn_*` | merged, **cut over 2026-11-21 18:13** | gate passed 17:52–18:11 (counts and keys equal on 6 tables, p99 320 ms, 0 gaps; restart tests 13:48 equal); shadow `bn_*_v2` tables unused, to be dropped in P9 | — |
 | Platform P4 Fabric shipper | `dataplane-fabric-shipper` | merged, running | backlog shipped; legacy depth/L2 replay (`dataplane.tools.replay_legacy`) running for 08:00–13:15 | gate: `python -m dataplane.check_p4 --hours 72` (3 days of equal hourly counts) + 2 h forced-stop catch-up |
-| Platform P5 cTrader via bus | collector `BusSink` (other repo), es-forwarder, `ct_depth`/`ct_spot`, agg_dom history → Fabric | building (`feat/ctrader-via-bus`) | deploy `SINK=both` while the market is closed (reopens Sun ~22:00 UTC) | 48 h equal counts vs `agg_dom` |
+| Platform P5 cTrader via bus | collector `BusSink` (`SINK=both`), qdb-writer → `ct_depth`/`ct_spot` (HOUR TTL 23), shipper → `market.ct_depth`; `dataplane-es-forwarder` built, **not installed** (only at cutover with `ES_FROM_SEQ`) | merged both repos, **SINK=both since 2026-11-21 18:19** | agg_dom history 2026-11-05…11-20 in Fabric `market.ct_depth` (16 days, 0 mismatch); 2026-11-21 pre-bus rows load on 11-22 (`ct_depth_history --since 2026-11-21 --days 1`) | gate: `check_p5` ≥ every 20 h over 48 h of open market (XAUUSD from Sun ~22:00 UTC), then cutover (d) |
 | Platform P7a/b trading + backfill | trade_warehouse dual-writes Fabric `trading.*`; backfill writes Fabric `market.ct_tick` | merged, live | gates passed: scorecard W47 identical from both sources; 7-day backfill re-run 1,726,390 fetched / 0 inserted | — |
 | Platform P7c research loaders | `research/common/fabric.py`; leadlag, binance_wide, binance1m read Fabric for data > 20 h old (`AXIOMA_RESEARCH_SOURCE`, `--live-source`) | merged | gate: 49/49 loader windows identical; D10 frozen extract (349 MB, manifest `research/binance_wide/FROZEN_MANIFEST.json`), `DEVIATION_fabric.md` | rerun `research/common/equiv_check.py` once Fabric has `bn_book_l5` and icmarketssc agg_dom history |
 | Platform P7d bars + webapp | export_flat dual sink SQLite + Fabric `bars.*`; optional QuestDB/Fabric depth sources (`EXPORT_FLAT_SOURCE`, `WEBAPP_RAW_SOURCE`, default Kusto) | merged, dual sink live | gate: re-export of 2026-11-12 and 11-19 equal to SQLite (0 cells differ) | switch sources to QuestDB after P5 |
-| Platform P8 status | data-platform sections in `webapp/status.py` | building | | |
-| Platform P9 QuestDB 24 h | backstop job, table recreate HOUR TTL 23, drop `ct_tick`/shadows | building | deploy only after the P4 check shows Fabric holds every hour | |
+| Platform P6 bots on QuestDB | `qdb_source.py`, `[data] source = kql|questdb|auto`, `shadow = "questdb"` → journal table `data_parity`, `autotrade qdb-check` | merged; shadow on ax1m, ax5m, ax15m, ax30m, ax1h (restarted when flat, 2026-11-21 ~19:05) | BTCUSD parity 149/149 buckets equal (18:19–18:44) | gate: 100 % parity ≥ 3 trading days incl. a full XAUUSD session; then `source = "auto"` ax1m → ax5m → rest |
+| Platform P8 status | data-platform sections in `webapp/status.py` | merged, live | builder's read-only run mostly green | flip `RETENTION_ENFORCED = True` after P9 |
+| Platform P9 QuestDB 24 h | `dataplane.qdb_retention` (backstop, timer every 10 min), `qdb_recreate` (HOUR TTL 23 swap), `check_p9`; new tables already created in P9 shape; trade_warehouse sends QuestDB 24 h only, scorecard reads Fabric | merged, rehearsed in a scratch container (copy, swap, rollback, backstop OK); **not run on production** | 3 stray staging tables `bn_{book_ticker,agg_trade,collector_event}_p9new` in prod QuestDB (rehearsal bug, fixed) await owner drop | owner: drop stray tables, then runbook `dataplane/README.md` DEPLOY (P9) |
 | Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | D1–D10 approved 2026-11-21; P0 verify + P2 bus running |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/ctrader-via-bus` (P5), `feat/p8-status`, `feat/p9-qdb-retention`. Next: P5 → P6, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: none. Next: P5 gate + cutover, P6 gate + switch to auto, P9 production run, P10 (keep Eventhouse, D4) (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
