@@ -35,7 +35,7 @@ from ..types import LEGACY, TYPES
 log = logging.getLogger("dataplane.replay_legacy")
 
 STREAM = "MD_BINANCE"
-INACTIVE_S = 60.0
+INACTIVE_S = 1800.0   # a Fabric copy round can take minutes with no pull in between
 
 
 def parse_iso(text):
