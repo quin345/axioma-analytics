@@ -1,0 +1,44 @@
+# fabric-shipper: durable NATS JetStream consumers (MD_BINANCE, OPS) -> Fabric SQL market.* (docs/DATA_PLATFORM.md, phase P4).
+#   cp deploy/dataplane-fabric-shipper.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now dataplane-fabric-shipper
+#   journalctl -u dataplane-fabric-shipper -f
+# Fabric credentials: the shipper parses /root/axioma-analytics/.env itself (tools/fabric_sink/config.py); no
+# EnvironmentFile for secrets. Optional overrides (NATS_URL, SHIP_STREAMS, SHIP_INTERVAL_S, SHIP_MAX_MSGS, BATCH,
+# SHIP_RETRIES, SHIP_BACKFILL_FROM, METRICS_INTERVAL_S) go in /etc/dataplane/fabric-shipper.env.
+# A Fabric or WAN outage only delays the shipper: nothing is acked, JetStream keeps the messages (72 h) and
+# redelivers them; the primary keys of the market.* tables make the replay idempotent. The consumers must exist
+# (python -m dataplane provision). On the first start the durable (deliver ALL) works through everything the
+# streams retain, which also covers the gap after the P1 dump.
+
+[Unit]
+Description=Data platform fabric-shipper (NATS JetStream -> Fabric SQL)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/axioma-analytics
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/dataplane/fabric-shipper.env
+ExecStart=/root/axioma-analytics/venv/bin/python -m dataplane.fabric_shipper
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+# the batch in flight is written and acked on SIGTERM; with Fabric down it is not acked and is redelivered
+TimeoutStopSec=90
+
+Nice=10
+MemoryMax=2G
+CPUQuota=100%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
