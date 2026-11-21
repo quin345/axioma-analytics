@@ -29,7 +29,8 @@ class BusSink:
             publisher_cls = Publisher
         src = "binance-collector@" + ",".join(cfg.symbols)
         self.md = publisher_cls(src, cfg.nats_url, max_buffer_msgs=cfg.bus_buffer_msgs,
-                                max_buffer_bytes=cfg.bus_buffer_mb * 1024 * 1024)
+                                max_buffer_bytes=cfg.bus_buffer_mb * 1024 * 1024,
+                                inflight_batches=getattr(cfg, "bus_inflight_batches", None))
         self.ops = publisher_cls(src, cfg.nats_url, max_buffer_msgs=20_000,
                                  max_buffer_bytes=16 * 1024 * 1024)
         self.errors = 0

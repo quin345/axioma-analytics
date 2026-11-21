@@ -199,9 +199,14 @@ buffer (`BUS_BUFFER_MSGS` 300 k / `BUS_BUFFER_MB` 160; the oldest is dropped bey
 the QuestDB path. `src` = `binance-collector@<SYM>`. Market data and events use two publishers (own `run`, own
 `pseq`), so the sequence inside each stream is contiguous. Counters (`md_published`, `md_acked`, `md_buffered`,
 `md_dropped`, `md_retried`, `ops_*`, `bus_errors`, `qdb_*`) are logged every 60 s as `sink stats` and at exit
-(`stopped`). Both copies of a collector event carry the same `ts`. About 45 us of CPU per message (measured).
+(`stopped`). The publisher keeps up to `BUS_INFLIGHT_BATCHES` (4) batches of 1000 in flight: messages go on the wire strictly in
+order, only the ack wait overlaps; after a failure no new batch starts, the in-flight ones settle and every failed message is
+re-sent in pseq order (a late retry shows as `gap` then `late`, never a false loss). Both copies of a collector event carry the same `ts`. About 45 us of CPU per message (measured).
 
-**Writer** (`python -m dataplane.qdb_writer`, unit `deploy/dataplane-qdb-writer.service`):
+**Writer** (`python -m dataplane.qdb_writer`, unit `deploy/dataplane-qdb-writer.service`). Linger batching: the consumer
+collects fetches for `QDB_LINGER_MS`, the sink sorts each table by `ts` and POSTs one request (one WAL commit) per table, and
+only after every POST succeeded are the JetStream messages acked; a failure naks them all (replays are idempotent through the
+dedup keys). Metrics: `commits.<table>` counters, `batches`, `write_ms_last`, `visible_ms_last` (now includes the linger).
 
 | env | default | |
 |---|---|---|
@@ -210,6 +215,8 @@ the QuestDB path. `src` = `binance-collector@<SYM>`. Market data and events use 
 | `NATS_URL`, `QUESTDB_HTTP` | `nats://127.0.0.1:4222`, `http://127.0.0.1:9000` | |
 | `WRITER_CONSUMERS` | `MD_BINANCE:qdb_writer,OPS:qdb_writer` | `stream:durable` pairs |
 | `GAP_GRACE_S` | 30 | a pseq hole is confirmed (logged, `dp_gap`) only if still open after this |
+| `QDB_LINGER_MS` | 150 | fetches are collected for this long (from the first buffered message) and written as one ILP request per table, sorted by `ts`, then acked; 0 = write and ack per fetch (about 90 commits/s on BTC bursts) |
+| `QDB_BATCH_ROWS` | 20000 | rows per ILP request; also the message cap that flushes early (at most 15 000, below the durable's `max_ack_pending` 20 000) |
 | `PROBE_INTERVAL_S` | 2 | visibility probe (0 = off) |
 | `QDB_SKIP` | empty | comma list of `<SYMBOL>:<table>` (e.g. `BTCUSDT:bn_agg_trade`; the retired `bn_depth_update` / `bn_book_l2` are still accepted and ignored): those rows are not written, the message is still acked (counted as `skipped_rows`) |
 

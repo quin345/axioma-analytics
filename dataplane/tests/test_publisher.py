@@ -238,3 +238,126 @@ def test_api_error_acks_are_retried_then_dropped_after_max_attempts():
         assert p.metrics.get("rejected") == 3 and p.buffered == 0
         await p.close(0.1)
     asyncio.run(go())
+
+
+# -- pipelined acks (BUS_INFLIGHT_BATCHES) ------------------------------------------------------------
+class WireNC(FakeNC):
+    """FakeNC that logs the wire order and can hold (never answer) the acks of chosen message ids once."""
+
+    def __init__(self):
+        super().__init__()
+        self.wire = []
+        self.hold = set()           # msg ids whose first ack is swallowed (stored, no ack)
+        self.hold_all = False       # buffer every ack until release()
+        self.held = []
+
+    async def publish(self, subject, payload=b"", reply="", headers=None):
+        mid = headers["Nats-Msg-Id"]
+        self.wire.append(mid)
+        if mid in self.hold:
+            self.hold.discard(mid)
+            self.stored.setdefault(mid, payload)
+            self.order.append(mid)
+            return
+        await super().publish(subject, payload, reply, headers)
+
+    def _ack(self, reply, data):
+        if self.hold_all:
+            self.held.append((reply, data))
+        else:
+            super()._ack(reply, data)
+
+    def release(self):
+        self.hold_all = False
+        for reply, data in self.held:
+            super()._ack(reply, data)
+        self.held = []
+
+
+def make2(nc, **kw):
+    async def connector():
+        acks = AckTracker(nc)
+        await acks.start()
+        return _Conn(nc, acks)
+    return Publisher("test@1", run="run1", connector=connector, **kw)
+
+
+def ids(a, b):
+    return [f"binance.agg_trade:X:{i}" for i in range(a, b + 1)]
+
+
+def test_inflight_window_limits_unacked_batches_and_keeps_wire_order():
+    async def go():
+        nc = WireNC()
+        nc.hold_all = True
+        p = make2(nc, batch=10, ack_timeout=5.0, inflight_batches=3)
+        await p.start()
+        pub_n(p, 100)
+        await asyncio.sleep(0.3)
+        assert nc.sent == 30 and p.buffered == 70          # three batches published, none acked: window full
+        assert p.metrics.get("inflight_batches") == 3
+        nc.release()
+        assert await p.flush(5)
+        assert nc.wire == ids(1, 100) and p.metrics.get("acked") == 100 and p.metrics.get("retried", 0) == 0
+        await p.close(1)
+    asyncio.run(go())
+
+
+def test_inflight_default_and_env(monkeypatch):
+    async def go():
+        monkeypatch.delenv("BUS_INFLIGHT_BATCHES", raising=False)
+        assert make2(WireNC()).inflight_batches == 4
+        monkeypatch.setenv("BUS_INFLIGHT_BATCHES", "7")
+        assert make2(WireNC()).inflight_batches == 7
+        assert make2(WireNC(), inflight_batches=0).inflight_batches == 1
+    asyncio.run(go())
+
+
+def test_failed_batch_is_retried_in_pseq_order_before_anything_new_starts():
+    async def go():
+        nc = WireNC()
+        nc.hold = set(ids(1, 10))              # the ack of the first batch is lost
+        p = make2(nc, batch=10, ack_timeout=0.3, inflight_batches=3)
+        await p.start()
+        pub_n(p, 100)
+        assert await p.flush(10)
+        assert len(nc.stored) == 100 and p.metrics.get("dropped") == 0
+        assert p.metrics.get("retried") == 10 and p.metrics.get("dup_acks") == 10
+        # new batches keep flowing while the lost ack times out; the failed batch is then re-sent as one
+        # contiguous, ordered block, and nothing else is out of order
+        first = [m for i, m in enumerate(nc.wire) if m not in nc.wire[:i]]
+        assert first == ids(1, 100)
+        retry = [i for i, m in enumerate(nc.wire) if m in set(ids(1, 10))][10:]
+        assert [nc.wire[i] for i in retry] == ids(1, 10) and retry == list(range(retry[0], retry[0] + 10))
+        await p.close(1)
+    asyncio.run(go())
+
+
+def test_failures_in_two_inflight_batches_requeue_sorted_by_pseq():
+    async def go():
+        nc = WireNC()
+        nc.hold = set(ids(1, 5)) | set(ids(11, 15))
+        p = make2(nc, batch=10, ack_timeout=0.3, inflight_batches=2)
+        await p.start()
+        pub_n(p, 30)
+        assert await p.flush(10)
+        assert nc.wire[:20] == ids(1, 20)
+        assert nc.wire[20:30] == ids(1, 5) + ids(11, 15)
+        assert len(nc.stored) == 30 and p.metrics.get("retried") == 10
+        await p.close(1)
+    asyncio.run(go())
+
+
+def test_buffer_bounds_still_drop_oldest_with_a_full_window():
+    async def go():
+        nc = WireNC()
+        nc.hold_all = True
+        p = make2(nc, batch=10, ack_timeout=5.0, inflight_batches=2, max_buffer_msgs=50)
+        await p.start()
+        pub_n(p, 20)
+        await asyncio.sleep(0.2)              # 20 on the wire, unacked
+        pub_n(p, 100, 21)
+        assert p.buffered == 50 and p.metrics.get("dropped") == 50
+        nc.release()
+        await p.close(5)
+    asyncio.run(go())

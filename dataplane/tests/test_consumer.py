@@ -1,5 +1,6 @@
 """Consumer base class with fake pull subscription / messages."""
 import asyncio
+import time
 from types import SimpleNamespace
 
 from nats.errors import TimeoutError as NatsTimeout
@@ -176,3 +177,105 @@ def test_lag_metrics_from_consumer_info():
     c.metrics_from_info(info)
     assert c.metrics.get("num_pending") == 11 and 41 <= c.metrics.get("ack_floor_age_s") <= 44
     assert ack_floor_age(SimpleNamespace(ack_floor=SimpleNamespace(last_active=None))) is None
+
+
+# -- linger batching -------------------------------------------------------------------------------------
+class LingerSub:
+    """Hands out the scripted fetches at once, then times out like an idle stream (honouring the timeout)."""
+
+    def __init__(self, batches):
+        self.batches, self.timeouts = list(batches), []
+
+    async def fetch(self, n, timeout=None):
+        self.timeouts.append(timeout)
+        if self.batches:
+            return self.batches.pop(0)
+        await asyncio.sleep(timeout)
+        raise NatsTimeout()
+
+    async def unsubscribe(self):
+        pass
+
+
+def run_linger(batches, sink, **kw):
+    js = FakeJS([])
+    sub = LingerSub(batches)
+
+    async def factory():
+        return sub
+    c = Consumer(js, "MD_BINANCE", "qdb_writer", sink, sub_factory=factory, nak_delay=0.01, max_nak_delay=0.01,
+                 fetch_timeout=0.02, validate_fn=lambda e: e, **kw)
+    sink.cons = c
+    asyncio.run(asyncio.wait_for(c.run(), 5))
+    return c, sub
+
+
+class StopSink(ListSink):
+    """Records when and with what ack state each write happened, then stops the consumer."""
+
+    def __init__(self, stop_after=1, **kw):
+        super().__init__(**kw)
+        self.stop_after, self.log = stop_after, []
+
+    async def write(self, envs):
+        self.log.append((time.monotonic(), len(envs)))
+        await super().write(envs)
+        if len(self.batches) >= self.stop_after:
+            self.cons.stop()
+
+
+def test_linger_collects_fetches_into_one_write_after_linger_and_acks_after_it():
+    a, b = msgs([1, 2]), msgs([3, 4])
+    sink = StopSink()
+    acked_at_write = []
+    orig = sink.write
+
+    async def write(envs):
+        acked_at_write.append([m.acked for m in a + b])
+        await orig(envs)
+    sink.write = write
+    t0 = time.monotonic()
+    c, sub = run_linger([a, b], sink, linger_s=0.15)
+    assert [[e.pseq for e in x] for x in sink.batches] == [[1, 2, 3, 4]]       # one write for both fetches
+    assert sink.log[0][0] - t0 >= 0.14                                           # ... only after the linger
+    assert acked_at_write == [[False] * 4] and all(m.acked for m in a + b)
+    assert max(sub.timeouts[2:]) <= 0.02 and c.metrics.get("processed") == 4
+
+
+def test_linger_flushes_early_at_the_message_cap():
+    batches = [msgs([1, 2]), msgs([3, 4]), msgs([5, 6])]
+    sink = StopSink(stop_after=1)
+    t0 = time.monotonic()
+    run_linger(batches, sink, linger_s=30.0, max_batch_msgs=3)
+    assert [[e.pseq for e in x] for x in sink.batches] == [[1, 2, 3, 4]]
+    assert time.monotonic() - t0 < 5                                            # not the 30 s linger
+    assert all(m.acked for m in batches[0] + batches[1])
+
+
+def test_linger_failure_acks_nothing_and_naks_every_collected_message():
+    a, b = msgs([1, 2]), msgs([3])
+    sink = StopSink(fail_times=1)
+
+    async def write(envs):
+        sink.cons.stop()
+        raise RuntimeError("sink down")
+    sink.write = write
+    run_linger([a, b], sink, linger_s=0.05, max_batch_msgs=3)
+    assert all(m.naked and not m.acked for m in a + b)
+
+
+def test_stop_flushes_what_is_collected():
+    a = msgs([1, 2])
+    sink = ListSink()
+    js = FakeJS([a])
+    c = Consumer(js, "MD_BINANCE", "qdb_writer", sink, sub_factory=js.sub_factory, nak_delay=0.01,
+                 fetch_timeout=0.01, validate_fn=lambda e: e, linger_s=60.0)
+    js.cons = c                                                                   # stops at the first empty fetch
+    asyncio.run(asyncio.wait_for(c.run(), 5))
+    assert [e.pseq for e in sink.batches[0]] == [1, 2] and all(m.acked for m in a)
+
+
+def test_linger_gap_detection_still_runs_per_message():
+    sink = StopSink()
+    c, _ = run_linger([msgs([1, 2]), msgs([5, 6])], sink, linger_s=0.1)
+    assert c.metrics.get("gaps") == 1 and c.metrics.get("gap_msgs") == 2
