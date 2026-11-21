@@ -15,7 +15,8 @@ async def amain():
     bus = BusSink(cfg) if cfg.sink in ("bus", "both") else None
     sink = Outputs(qdb, bus)
     log.info("starting", symbols=cfg.symbols, sink=cfg.sink, questdb=cfg.questdb_http,
-             nats=cfg.nats_url if bus else None, levels=cfg.book_levels)
+             nats=cfg.nats_url if bus else None, levels=cfg.book_levels,
+             qdb_skip_tables=list(cfg.qdb_skip_tables) if qdb else None)
     if qdb:     # with SINK=bus the qdb-writer owns the tables
         await asyncio.to_thread(ensure_schema, cfg)
     if bus:

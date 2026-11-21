@@ -23,6 +23,7 @@ down rows queue (max 2M, then oldest are dropped and counted). Failing for more 
 | SNAPSHOT_INTERVAL_S | 900 | drift check / re-snapshot |
 | SINK | questdb | `questdb` (direct, today) \| `both` (also publish to the NATS bus: P3 parallel run) \| `bus` (bus only, `dataplane.qdb_writer` writes QuestDB) |
 | NATS_URL | nats://127.0.0.1:4222 | bus (SINK both/bus) |
+| QDB_SKIP_TABLES | empty | comma list of tables the direct QuestDB sink does not write (bus publishing unaffected); logged at start, skipped rows counted as `qdb_skipped` in `sink stats`. BTCUSDT runs `bn_depth_update` here (owner decision 2026-11-21, host capacity; see `dataplane/README.md` P3). Rollback: unset and restart |
 | BUS_BUFFER_MSGS / BUS_BUFFER_MB | 300000 / 160 | bounded publish buffer, oldest dropped beyond it |
 
 Bus mode: see `dataplane/README.md` (P3 and DEPLOY). `bn_book_l2` is published as its own type

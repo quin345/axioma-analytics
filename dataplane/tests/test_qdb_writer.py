@@ -237,6 +237,34 @@ def test_load_config():
     assert d.suffix == "" and d.consumers == (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"))
 
 
+def test_qdb_skip_acks_without_writing_only_the_named_symbol_and_table():
+    skip = w.parse_skip("btcusdt:bn_depth_update")
+    assert skip == frozenset({("BTCUSDT", "bn_depth_update")})
+    assert w.load_config({"QDB_SKIP": "BTCUSDT:bn_depth_update, XAUUSDT:bn_book_l2"}).skip == \
+        frozenset({("BTCUSDT", "bn_depth_update"), ("XAUUSDT", "bn_book_l2")})
+    assert w.load_config({}).skip == frozenset()
+    for bad in ("bn_depth_update", "BTCUSDT:nope", ":bn_book_l2"):
+        with pytest.raises(SystemExit):
+            w.parse_skip(bad)
+    es = envs()
+    sym = qdb_rows(es[1], w.Config(suffix="_v2").names)[0].symbols["symbol"]
+    # matching symbol: depth_update not written, everything else is
+    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_depth_update"))
+    asyncio.run(sink.write(es))
+    assert q.count("bn_depth_update_v2") == 0
+    assert sorted(q.tables) == sorted(t + "_v2" for t in TABLES if t != "bn_depth_update")
+    assert sink.metrics.get("skipped_rows") == 3 and sink.metrics.get("msgs") == len(es)
+    # other symbol / other table in the skip list: nothing is dropped
+    for spec in ("ZZZUSDT:bn_depth_update", f"{sym}:bn_book_l2"):
+        cfg, q, sink = make(skip=w.parse_skip(spec))
+        asyncio.run(sink.write(es))
+        assert q.count("bn_depth_update_v2") == 3
+    # a batch of only skipped messages makes no QuestDB write at all (the consumer then acks it)
+    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_depth_update"))
+    asyncio.run(sink.write([es[1]]))
+    assert q.calls == 0 and sink.metrics.get("skipped_rows") == 3
+
+
 def test_visibility_probe_records_latency_row():
     cfg = w.Config(suffix="_v2", probe_interval_s=0.001)
     q = FakeQuest(cfg)

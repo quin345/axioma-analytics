@@ -44,7 +44,7 @@ def test_questdb_mode_does_not_import_the_bus_libraries():
 class FakeQdb:
     def __init__(self):
         self.rows, self.events = [], []
-        self.q, self.written, self.dropped = [], 0, 0
+        self.q, self.written, self.dropped, self.skipped = [], 0, 0, 0
 
     def put(self, r):
         self.rows.append(r)
@@ -180,3 +180,29 @@ def test_collector_book_path_publishes_l2_and_depth():
     col.on_public(nxt, g.RECV_NS)
     assert [c[0] for c in bus.calls] == ["l2", "market", "l2"]
     assert [r.table for r in qdb.rows] == ["bn_book_l2", "bn_depth_update", "bn_book_l2"]
+
+
+# -- QDB_SKIP_TABLES: direct sink skips a table, the bus still gets it -----------------------------------
+def test_qdb_skip_tables_config_default_and_parsing():
+    assert load({}).qdb_skip_tables == ()
+    assert load({"QDB_SKIP_TABLES": " bn_depth_update, ,bn_book_l2 "}).qdb_skip_tables == ("bn_depth_update", "bn_book_l2")
+
+
+def test_qdb_skip_tables_drops_rows_counts_them_and_leaves_the_bus_alone():
+    from ..sink import Sink
+    raw = g.WS["binance.depth_update"]
+    rows = parse_message(raw, g.RECV_NS).rows
+    assert any(r.table == "bn_depth_update" for r in rows)
+    qdb = Sink(load({"QDB_SKIP_TABLES": "bn_depth_update"}))
+    bus = FakeBus()
+    o = Outputs(qdb, bus)
+    o.market(raw, g.RECV_NS, rows)
+    o.snapshot("XAUUSDT", g.SNAPSHOT, g.RECV_US)
+    skipped = sum(r.table == "bn_depth_update" for r in rows)
+    assert "bn_depth_update" not in {r.table for r in qdb.q}
+    assert [r.table for r in qdb.q if r.table != "bn_depth_update"].count("bn_depth_snapshot") == 4
+    assert qdb.skipped == skipped and o.stats()["qdb_skipped"] == skipped
+    assert bus.calls[0] == ("market", raw, g.RECV_NS)           # bus publishing unaffected
+    plain = Sink(load({}))
+    plain.put_many(rows)
+    assert len(plain.q) == len(rows) and plain.skipped == 0

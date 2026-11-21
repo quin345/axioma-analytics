@@ -53,7 +53,7 @@ sudo rm -rf /var/lib/nats /etc/nats          # only if the data is not needed
 The image is a scratch image (no shell): inspect with `docker logs nats`, `docker stats nats` and the
 monitoring port. After P3 the collectors depend on it, so rollback becomes "set `SINK=questdb` and restart".
 
-Limits (conf): `max_file_store` 80 GB (streams reserve 63 GB; the rest is headroom for the temporary
+Limits (conf): `max_file_store` 200 GB (streams reserve 163 GB, MD_BINANCE 150 GB logical since 2026-11-21 for BTCUSDT; the rest is headroom for the temporary
 4 GB `SOAK` stream), `max_memory_store` 128 MB (unused), `sync_interval` 10 s.
 
 ## Streams and consumers (section 3.1)
@@ -206,6 +206,7 @@ the QuestDB path. `src` = `binance-collector@<SYM>`. Market data and events use 
 | `WRITER_CONSUMERS` | `MD_BINANCE:qdb_writer,OPS:qdb_writer` | `stream:durable` pairs |
 | `GAP_GRACE_S` | 30 | a pseq hole is confirmed (logged, `dp_gap`) only if still open after this |
 | `PROBE_INTERVAL_S` | 2 | visibility probe (0 = off) |
+| `QDB_SKIP` | empty | comma list of `<SYMBOL>:<table>` (e.g. `BTCUSDT:bn_depth_update`): those rows are not written, the message is still acked (counted as `skipped_rows`) |
 
 - Creates its tables at start (`CREATE TABLE IF NOT EXISTS`, the DDL of `binance_collector/schema.py`; the shadow
   tables only differ by name). `bn_collector_event` is created WITH `DEDUP UPSERT KEYS(ts, symbol, kind)` (the
@@ -236,6 +237,19 @@ exit 0 = pass, 1 = a check failed, 2 = could not run:
 - `gaps`: no `dp_gap` row in the window;
 - `restarts`: collector and writer starts in the window (the gate needs one of each; `--require-restarts` makes it
   a failure when there is none).
+
+`--skip SYMBOL:table,...` (default: env `QDB_SKIP`) leaves those symbol/table pairs out of `counts` and `keys` on
+both sides (`AND symbol NOT IN (...)`), other symbols of the same table are still compared; `--skip-tables` drops
+a whole table. Run the gate with the same value as the writer and the collector.
+
+**BTCUSDT raw depth is not stored in QuestDB (owner decision 2026-11-21).** To free host capacity,
+`bn_depth_update` rows of BTCUSDT are neither written by the collector (`QDB_SKIP_TABLES=bn_depth_update` in
+`/etc/binance-collector/BTCUSDT.env`, direct sink) nor by the writer (`QDB_SKIP=BTCUSDT:bn_depth_update` in
+`/etc/dataplane/qdb-writer.env`). They are still published to `MD_BINANCE`, so Fabric gets them later through the
+P4 shipper. Every other table of BTCUSDT (`bn_book_ticker`, `bn_book_l2`, `bn_agg_trade`, `bn_mark_price`,
+`bn_depth_snapshot`, `bn_collector_event`) and all other symbols are unchanged. History written before the
+change stays in `bn_depth_update` / `_v2`; the gate window should start after the change (`--since`) or use
+`--skip BTCUSDT:bn_depth_update`, which excludes the symbol for the whole window.
 
 The window is `[end - hours, end)`, `end = now - 120 s` rounded to the minute. Rows before the SINK=both restart
 are not in the shadow tables, so use `--since` = that restart (rounded up to a minute) when the run is shorter

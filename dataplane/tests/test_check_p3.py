@@ -43,6 +43,35 @@ def cfg(**kw):
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
 
 
+def test_skip_excludes_symbol_on_both_sides_and_keeps_other_symbols():
+    m = {"2026-11-21T11:00:00.000000Z": 5}
+    skip = c.parse_skip("BTCUSDT:bn_depth_update")
+    db = FakeDb(m, dict(m))
+    r = c.run_checks(cfg(skip=skip), db, now=NOW, out=lambda *_: None)
+    assert r["ok"] and r["skip"] == ["BTCUSDT:bn_depth_update"]
+    for s in db.sqls:
+        if "bn_depth_update" in s and ("SAMPLE BY" in s or "EXCEPT" in s):
+            assert "AND symbol NOT IN ('BTCUSDT')" in s, s
+        elif ("SAMPLE BY" in s or "EXCEPT" in s):
+            assert "symbol NOT IN" not in s, s
+    # an EXCEPT query per side carries the filter on both FROMs
+    exc = [s for s in db.sqls if "EXCEPT" in s and "bn_depth_update" in s]
+    assert exc and all(s.count("symbol NOT IN") == 2 for s in exc)
+    db = FakeDb(m, dict(m))
+    c.run_checks(cfg(), db, now=NOW, out=lambda *_: None)
+    assert not any("symbol NOT IN" in s for s in db.sqls)
+
+
+def test_skip_argument_and_env_default(monkeypatch):
+    assert c.parse_skip("") == frozenset()
+    monkeypatch.setenv("QDB_SKIP", "BTCUSDT:bn_depth_update")
+    seen = {}
+    monkeypatch.setattr(c, "run_checks", lambda cf, out=None: seen.update(skip=cf.skip) or {"ok": True})
+    assert c.main([]) == 0 and seen["skip"] == {("BTCUSDT", "bn_depth_update")}
+    assert c.main(["--skip", "XAUUSDT:bn_book_l2"]) == 0 and seen["skip"] == {("XAUUSDT", "bn_book_l2")}
+    assert c.main(["--skip", ""]) == 0 and seen["skip"] == frozenset()
+
+
 def test_equal_tables_pass():
     m = {"2026-11-21T11:00:00.000000Z": 5, "2026-11-21T11:01:00.000000Z": 7}
     r = c.run_checks(cfg(), FakeDb(m, dict(m)), now=NOW, out=lambda *_: None)

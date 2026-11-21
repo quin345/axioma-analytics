@@ -1,7 +1,7 @@
 """Gate checker of phase P3 (docs/DATA_PLATFORM.md section 10): bn_* (collector -> QuestDB directly)
 against bn_*_v2 (collector -> bus -> qdb-writer) over a window.
 
-    python -m dataplane.check_p3 --hours 48 [--suffix _v2] [--require-restarts]
+    python -m dataplane.check_p3 --hours 48 [--suffix _v2] [--require-restarts] [--skip BTCUSDT:bn_depth_update]
 
 Checks (all on by default, --checks counts,keys,visibility,gaps,restarts to select):
   counts      per table and per minute, count(bn_x) == count(bn_x_v2)
@@ -13,11 +13,16 @@ Checks (all on by default, --checks counts,keys,visibility,gaps,restarts to sele
               (dp_writer_event) in the window; with --require-restarts at least one of each is needed
               (the gate wants a collector restart and a writer restart inside the compared window)
 
+--skip SYMBOL:table,... (default: env QDB_SKIP, the writer's setting) leaves those rows out of counts and
+keys on BOTH sides, for symbols/tables the collector (QDB_SKIP_TABLES) and the writer (QDB_SKIP) do not
+write to QuestDB; every other symbol of that table is still compared. --skip-tables drops a whole table.
+
 The window is [end - hours, end) with end = now - --margin-s (rounded down to a minute), so rows still
 in flight do not count. Exit code 0 all checks pass, 1 a check failed, 2 the check itself failed.
 """
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -25,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from binance_collector.schema import TABLES
+from .qdb_writer import parse_skip
 from .rows import KEYS
 
 # key columns per logical table; the collector-event table has no dedup keys, its natural key is the row
@@ -60,8 +66,14 @@ class Qdb:
         return bool(self.q(f"SELECT table_name FROM tables() WHERE table_name = '{table}'"))
 
 
-def minute_counts(db, table, a, b):
-    rows = db.q(f"SELECT ts, count() FROM {table} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}' SAMPLE BY 1m")
+def skip_filter(cfg, logical):
+    """' AND symbol NOT IN (...)' for the symbols skipped in this table (cfg.skip), else ''."""
+    syms = sorted(s for s, t in getattr(cfg, "skip", ()) if t == logical)
+    return " AND symbol NOT IN (" + ", ".join(f"'{s}'" for s in syms) + ")" if syms else ""
+
+
+def minute_counts(db, table, a, b, extra=""):
+    rows = db.q(f"SELECT ts, count() FROM {table} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}'{extra} SAMPLE BY 1m")
     return {r[0]: r[1] for r in rows}
 
 
@@ -72,12 +84,13 @@ def check_counts_and_keys(db, cfg, tables, start, end, do_counts, do_keys, progr
         res = {"v1": v1, "v2": v2, "rows_v1": 0, "rows_v2": 0, "minutes": 0, "minute_mismatches": [], "bad_minutes": 0,
                "keys_only_v1": 0, "keys_only_v2": 0, "key_examples": []}
         cols = ", ".join(CHECK_KEYS[t])
+        sk = skip_filter(cfg, t)
         a = start
         step = timedelta(minutes=cfg.chunk_min)
         while a < end:
             b = min(a + step, end)
             if do_counts:
-                c1, c2 = minute_counts(db, v1, a, b), minute_counts(db, v2, a, b)
+                c1, c2 = minute_counts(db, v1, a, b, sk), minute_counts(db, v2, a, b, sk)
                 res["rows_v1"] += sum(c1.values())
                 res["rows_v2"] += sum(c2.values())
                 for m in sorted(set(c1) | set(c2)):
@@ -87,8 +100,8 @@ def check_counts_and_keys(db, cfg, tables, start, end, do_counts, do_keys, progr
                         if len(res["minute_mismatches"]) < 20:
                             res["minute_mismatches"].append((m, c1.get(m, 0), c2.get(m, 0)))
             if do_keys:
-                w1 = f"FROM {v1} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}'"
-                w2 = f"FROM {v2} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}'"
+                w1 = f"FROM {v1} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}'{sk}"
+                w2 = f"FROM {v2} WHERE ts >= '{iso(a)}' AND ts < '{iso(b)}'{sk}"
                 for side, x, y in (("keys_only_v1", w1, w2), ("keys_only_v2", w2, w1)):
                     n = db.q(f"SELECT count() FROM (SELECT {cols} {x} EXCEPT SELECT {cols} {y})")[0][0]
                     res[side] += n
@@ -139,6 +152,9 @@ def run_checks(cfg, db=None, now=None, out=print):
     start = start.replace(second=0, microsecond=0)
     checks = set(cfg.checks)
     report = {"window": [iso(start), iso(end)], "suffix": cfg.suffix, "checks": {}}
+    if getattr(cfg, "skip", None):
+        out("excluded on both sides: " + ", ".join(sorted(f"{s}:{t}" for s, t in cfg.skip)))
+        report["skip"] = sorted(f"{s}:{t}" for s, t in cfg.skip)
     out(f"window {iso(start)} .. {iso(end)}  ({(end - start).total_seconds() / 3600:.1f} h)  shadow suffix {cfg.suffix!r}")
     tables = [t for t in TABLES if t not in cfg.skip_tables]
     if checks & {"counts", "keys"}:
@@ -214,13 +230,15 @@ def main(argv=None):
     ap.add_argument("--checks", default="counts,keys,visibility,gaps,restarts")
     ap.add_argument("--require-restarts", action="store_true")
     ap.add_argument("--skip-tables", default="", help="comma list of logical tables to leave out")
+    ap.add_argument("--skip", default=None, help="SYMBOL:table pairs excluded on both sides (default: env QDB_SKIP)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON instead of text")
     a = ap.parse_args(argv)
     cfg = argparse.Namespace(hours=a.hours, since=a.since, suffix=a.suffix, prefix=a.prefix, v1_prefix=a.v1_prefix, v1_suffix=a.v1_suffix, questdb_http=a.questdb,
                              margin_s=a.margin_s, chunk_min=a.chunk_min, p99_ms=a.p99_ms, min_samples=a.min_samples,
                              checks=[c.strip() for c in a.checks.split(",") if c.strip()],
                              require_restarts=a.require_restarts,
-                             skip_tables=[t.strip() for t in a.skip_tables.split(",") if t.strip()])
+                             skip_tables=[t.strip() for t in a.skip_tables.split(",") if t.strip()],
+                             skip=parse_skip(os.environ.get("QDB_SKIP", "") if a.skip is None else a.skip))
     try:
         report = run_checks(cfg, out=(lambda *_: None) if a.json else print)
     except Exception as e:

@@ -11,6 +11,10 @@ keys in the writer's copy, see binance_collector.schema.EVENT_DEDUP_KEYS).
 TABLE_SUFFIX / TABLE_PREFIX name the physical tables: `_v2` writes the P3 shadow tables bn_*_v2 next to
 the collector's own bn_* tables; empty writes bn_* (after the cutover).
 
+QDB_SKIP = comma list of SYMBOL:table pairs (e.g. BTCUSDT:bn_depth_update): matching rows are not
+written; the message is still acked, so the bus cursor advances (counted as skipped_rows). Other
+symbols and tables are untouched. Mirrors the collector's QDB_SKIP_TABLES for the P3 comparison.
+
 Beside the data it writes three small tables (names get TABLE_PREFIX only):
   dp_gap         (ts, src, run, from_pseq, to_pseq)  pseq ranges still missing GAP_GRACE_S after the jump
   dp_visibility  (ts, target, recv_ts, latency_us)   probe: how long after recv_ts a row is queryable
@@ -64,6 +68,7 @@ class Config:
     gap_grace_s: float = 30.0
     metrics_interval_s: float = 10.0
     event_dedup: bool = True
+    skip: frozenset = frozenset()   # {(SYMBOL, logical table)} acked without writing
 
     def table(self, logical):
         """Physical name of a logical bn_* table."""
@@ -78,6 +83,21 @@ class Config:
         return {t: self.table(t) for t in KEYS}
 
 
+def parse_skip(text):
+    """'BTCUSDT:bn_depth_update, ...' -> frozenset({('BTCUSDT', 'bn_depth_update')}); SystemExit if malformed."""
+    out = set()
+    for item in (text or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        sym, _, table = item.partition(":")
+        sym, table = sym.strip().upper(), table.strip()
+        if not sym or table not in KEYS:
+            raise SystemExit(f"QDB_SKIP: expected SYMBOL:table with a known bn_* table, got {item!r}")
+        out.add((sym, table))
+    return frozenset(out)
+
+
 def load_config(env=None):
     e = os.environ if env is None else env
     pairs = tuple(tuple(p.strip().split(":", 1)) for p in
@@ -89,7 +109,8 @@ def load_config(env=None):
         batch=int(e.get("BATCH", 500)), probe_interval_s=float(e.get("PROBE_INTERVAL_S", 2)),
         gap_grace_s=float(e.get("GAP_GRACE_S", 30)),
         metrics_interval_s=float(e.get("METRICS_INTERVAL_S", 10)),
-        event_dedup=e.get("EVENT_DEDUP", "1") not in ("0", "false", "no"))
+        event_dedup=e.get("EVENT_DEDUP", "1") not in ("0", "false", "no"),
+        skip=parse_skip(e.get("QDB_SKIP", "")))
 
 
 def ddl_statements(cfg):
@@ -156,6 +177,7 @@ class QdbSink:
     def __init__(self, cfg, send=None, query=None, metrics=None):
         self.cfg = cfg
         self.names = cfg.names
+        self._rev = {v: k for k, v in cfg.names.items()}
         self.metrics = metrics or Metrics()
         self._session = None
         self._send = send or self._http_send
@@ -188,7 +210,13 @@ class QdbSink:
                 self.metrics.inc("skipped_msgs")
                 continue
             try:
-                rows += qdb_rows(env, self.names)
+                built = qdb_rows(env, self.names)
+                if self.cfg.skip:
+                    kept = [r for r in built if (str(r.symbols.get("symbol", "")).upper(),
+                                                 self._rev.get(r.table)) not in self.cfg.skip]
+                    self.metrics.inc("skipped_rows", len(built) - len(kept))
+                    built = kept
+                rows += built
             except (KeyError, TypeError, ValueError, IndexError) as e:
                 self.metrics.inc("bad_msgs")
                 log.error("cannot build rows for %s (%r), skipped", env.msg_id, e)
@@ -345,10 +373,11 @@ async def run(cfg):
         reporters[stream] = GapReporter(cfg.gap_grace_s)
         consumers[stream] = Consumer(js, stream, durable, sink, nc=nc, batch=cfg.batch, gaps=reporters[stream])
     await sink.write_rows([Row(cfg.dp_table("dp_writer_event"), {"kind": "start"},
-                               {"detail": f"suffix={cfg.suffix!r} prefix={cfg.prefix!r} consumers={list(cfg.consumers)}"},
+                               {"detail": f"suffix={cfg.suffix!r} prefix={cfg.prefix!r} consumers={list(cfg.consumers)} "
+                                          f"skip={sorted(f'{s}:{t}' for s, t in cfg.skip)}"},
                                time.time_ns() // 1000)])
-    log.info("starting: suffix=%r prefix=%r consumers=%s questdb=%s", cfg.suffix, cfg.prefix,
-             list(cfg.consumers), cfg.questdb_http)
+    log.info("starting: suffix=%r prefix=%r consumers=%s questdb=%s skip=%s", cfg.suffix, cfg.prefix,
+             list(cfg.consumers), cfg.questdb_http, sorted(f"{s}:{t}" for s, t in cfg.skip))
 
     async def gap_loop():
         while True:

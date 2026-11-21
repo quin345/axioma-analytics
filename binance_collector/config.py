@@ -22,6 +22,7 @@ class Config:
     nats_url: str = "nats://127.0.0.1:4222"
     bus_buffer_msgs: int = 300_000      # drop-oldest beyond this (pseq gap downstream); ~150 MB
     bus_buffer_mb: int = 160
+    qdb_skip_tables: tuple = ()        # tables the direct QuestDB sink does not write (bus unaffected)
 
 
 SINKS = ("questdb", "both", "bus")
@@ -49,4 +50,5 @@ def load(env=None):
         nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
         bus_buffer_msgs=int(e.get("BUS_BUFFER_MSGS", 300_000)),
         bus_buffer_mb=int(e.get("BUS_BUFFER_MB", 160)),
+        qdb_skip_tables=tuple(t.strip() for t in e.get("QDB_SKIP_TABLES", "").split(",") if t.strip()),
     )
