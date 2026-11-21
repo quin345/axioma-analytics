@@ -3,8 +3,9 @@
 #   cp deploy/binance-collector@.service /etc/systemd/system/ && systemctl daemon-reload
 #   systemctl enable --now binance-collector@XAUUSDT
 #   journalctl -u binance-collector@XAUUSDT -f
-# Optional non-secret overrides (QUESTDB_HTTP, BOOK_LEVELS, SNAPSHOT_INTERVAL_S) go in
-# /etc/binance-collector/%i.env. Fatal conditions exit 1 and Restart=always brings it back.
+# Optional non-secret overrides (QUESTDB_HTTP, BOOK_LEVELS, SNAPSHOT_INTERVAL_S, and for the data platform
+# SINK=questdb|both|bus, NATS_URL, BUS_BUFFER_MSGS, BUS_BUFFER_MB) go in /etc/binance-collector/%i.env.
+# Fatal conditions exit 1 and Restart=always brings it back.
 
 [Unit]
 Description=Binance futures collector %i -> QuestDB

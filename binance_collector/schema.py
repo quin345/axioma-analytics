@@ -48,5 +48,26 @@ TABLES = {
         ("ts", "TIMESTAMP"), ("symbol", "SYMBOL"), ("kind", "SYMBOL"), ("detail", "STRING")], None),
 }
 
+# bn_collector_event has no dedup today. The bus delivers at least once, so its writer-side copy
+# (qdb-writer, P3) is created with these keys: a redelivered event then cannot duplicate.
+EVENT_DEDUP_KEYS = ("ts", "symbol", "kind")
+
+
+def ddl_for(name, physical=None, dedup_events=False):
+    """DDL of table `name` under another physical name (shadow tables bn_*_v2, scratch tables).
+
+    Identical to TABLES[name] except the name; with dedup_events the keyless bn_collector_event
+    gets DEDUP UPSERT KEYS(EVENT_DEDUP_KEYS).
+    """
+    ddl = TABLES[name]
+    physical = physical or name
+    head = f"CREATE TABLE IF NOT EXISTS {name} ("
+    assert ddl.startswith(head)
+    ddl = f"CREATE TABLE IF NOT EXISTS {physical} (" + ddl[len(head):]
+    if dedup_events and name == "bn_collector_event":
+        ddl += f" DEDUP UPSERT KEYS({', '.join(EVENT_DEDUP_KEYS)})"
+    return ddl
+
+
 # Columns written as ILP timestamps ("<micros>t") rather than longs.
 TS_COLUMNS = frozenset({"event_ts", "recv_ts", "next_funding_ts"})

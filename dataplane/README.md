@@ -1,8 +1,10 @@
 # dataplane: bus library and tools (phase P2)
 
 Implements phase P2 of [`docs/DATA_PLATFORM.md`](../docs/DATA_PLATFORM.md): the NATS JetStream bus,
-event envelope v1, JSON Schemas, publisher, consumer base class, row builders and tools. **No
-service uses it yet.** Collectors move to it in P3 (Binance) and P5 (cTrader).
+event envelope v1, JSON Schemas, publisher, consumer base class, row builders and tools. Phase P3
+adds the Binance side: `binance_collector` publishes with `SINK=both|bus`, `qdb_writer.py` consumes into
+QuestDB and `check_p3.py` is the gate checker (see [P3: Binance via the bus](#p3-binance-via-the-bus) and
+[DEPLOY](#deploy-p3)). The cTrader collector moves in P5.
 
 ```
 dataplane/
@@ -16,6 +18,8 @@ dataplane/
   pull.py         lean pull client used by the consumer (about 3x cheaper per message than nats-py fetch)
   gaps.py         (src, run, pseq) gap detector
   streams.py      stream and consumer definitions + idempotent provisioning
+  qdb_writer.py   P3: durable consumers MD_BINANCE + OPS -> QuestDB (python -m dataplane.qdb_writer)
+  check_p3.py     P3: gate checker bn_* vs bn_*_v2 (python -m dataplane.check_p3)
   tools/          provision, status, soak, restart-test
   tests/          offline pytest (no NATS needed); golden samples in tests/golden/
 ```
@@ -58,7 +62,7 @@ Limits (conf): `max_file_store` 80 GB (streams reserve 63 GB; the rest is headro
 |---|---|---|---|
 | `MD_CTRADER` | `md.ctrader.>` | file, s2, 72 h, 10 GB, discard old, dup window 2 min | `qdb_writer` (ack_wait 30 s, max_ack_pending 20 k), `fabric_shipper` (600 s, 500 k), `es_forwarder` (60 s, 5 k, filter `md.ctrader.depth.>`) |
 | `MD_BINANCE` | `md.binance.>` | same, 50 GB | `qdb_writer`, `fabric_shipper` |
-| `OPS` | `ops.>` | 7 d, 1 GB | `qdb_writer`, `fabric_shipper` |
+| `OPS` | `ops.>` | 7 d, 1 GB | `qdb_writer` (filter `ops.*.collector_event.>`, P3), `fabric_shipper` |
 | `TR` | `tr.>` | 7 d, 2 GB | `qdb_writer`, `fabric_shipper` |
 
 `provision` creates what is missing and updates what differs. It never deletes anything.
@@ -72,6 +76,7 @@ Limits (conf): `max_file_store` 80 GB (streams reserve 63 GB; the rest is headro
 | `binance.agg_trade` | MD_BINANCE | `<SYMBOL>:<a>` | `bn_agg_trade` |
 | `binance.mark_price` | MD_BINANCE | `<SYMBOL>:<E>` | `bn_mark_price` |
 | `binance.depth_snapshot` | MD_BINANCE | `<SYMBOL>:<lastUpdateId>:<ts_recv>` | `bn_depth_snapshot` (one row per level) |
+| `binance.book_l2` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_book_l2` (derived by the collector, P3) |
 | `binance.collector_event` | OPS | `<symbol>:<kind>:<ts_recv>` | `bn_collector_event` (`ops_collector_event` after P9) |
 | `ctrader.depth` | MD_CTRADER | `<account>-<symbolId>-<eventSeq>` (= `eventId`) | `ct_depth` |
 | `ctrader.spot` | MD_CTRADER | `<account>-<symbolId>-<ts_exch_ms>-<seq>` | `ct_spot` |
@@ -90,8 +95,8 @@ Decisions made where the doc is silent (all additive, none contradicts it):
   `ts_exch` is the last spot timestamp, `ts_exch_src = "last_spot"`; `ts_recv` lives in the envelope.
   The es-forwarder adds the `ts_recv` column to `agg_dom` only once D5 is wired in the collector (P5).
 - `ctrader.spot` has no natural sequence, so the collector keeps a per-stream counter `seq`.
-- `binance.book_l2` is not a bus type: it is derived from `depth_update` by the collector's book. P3
-  decides whether the qdb-writer or the collector derives it.
+- `binance.book_l2` is a bus type (decision of P3, docs/DATA_PLATFORM.md section 4): the collector derives it
+  from its synced book and publishes one message per applied depth diff, so consumers stay stateless.
 - QuestDB/ILP column names for the existing `bn_*` tables stay `event_ts` / `recv_ts`. The new tables
   and all Fabric tables use `ts_event` / `ts_recv` (section 3.2 naming).
 
@@ -173,8 +178,148 @@ duplicates (the same stored message delivered again, expected after a kill), mes
 `restart-test` SIGKILLs the nats server process at 25 % of the run (the container must come back through
 its restart policy) and SIGKILLs a consumer at 60 %.
 
+## P3: Binance via the bus
+
+```
+binance_collector  --SINK=both|bus-->  NATS MD_BINANCE (markets, book_l2, snapshots) + OPS (collector events)
+                                          |  durable pull consumers `qdb_writer`
+                                          v
+                              dataplane.qdb_writer  -->  QuestDB bn_*<TABLE_SUFFIX>  (+ dp_gap, dp_visibility, dp_writer_event)
+```
+
+**Collector** (`binance_collector/outputs.py`): env `SINK` = `questdb` (default, today; no NATS import at all),
+`both` (publish AND write QuestDB directly: the 48 h parallel run) or `bus`. `publish` only appends to a bounded
+buffer (`BUS_BUFFER_MSGS` 300 k / `BUS_BUFFER_MB` 160; the oldest is dropped beyond it and shows downstream as a
+`(run, pseq)` gap), so the websocket read loop never waits for NATS; a bus error is counted and never touches
+the QuestDB path. `src` = `binance-collector@<SYM>`. Market data and events use two publishers (own `run`, own
+`pseq`), so the sequence inside each stream is contiguous. Counters (`md_published`, `md_acked`, `md_buffered`,
+`md_dropped`, `md_retried`, `ops_*`, `bus_errors`, `qdb_*`) are logged every 60 s as `sink stats` and at exit
+(`stopped`). Both copies of a collector event carry the same `ts`. About 45 us of CPU per message (measured).
+
+**Writer** (`python -m dataplane.qdb_writer`, unit `deploy/dataplane-qdb-writer.service`):
+
+| env | default | |
+|---|---|---|
+| `TABLE_SUFFIX` | empty (the unit sets `_v2`) | physical table = `TABLE_PREFIX` + `bn_x` + `TABLE_SUFFIX` |
+| `TABLE_PREFIX` | empty | scratch tests (`zz_p3_`) |
+| `NATS_URL`, `QUESTDB_HTTP` | `nats://127.0.0.1:4222`, `http://127.0.0.1:9000` | |
+| `WRITER_CONSUMERS` | `MD_BINANCE:qdb_writer,OPS:qdb_writer` | `stream:durable` pairs |
+| `GAP_GRACE_S` | 30 | a pseq hole is confirmed (logged, `dp_gap`) only if still open after this |
+| `PROBE_INTERVAL_S` | 2 | visibility probe (0 = off) |
+
+- Creates its tables at start (`CREATE TABLE IF NOT EXISTS`, the DDL of `binance_collector/schema.py`; the shadow
+  tables only differ by name). `bn_collector_event` is created WITH `DEDUP UPSERT KEYS(ts, symbol, kind)` (the
+  collector's own table has no keys; the bus is at-least-once).
+- A batch is acked only after QuestDB answered 2xx. Any failure raises, the consumer naks, the batch returns;
+  the tables' DEDUP keys make that safe. A 4xx (QuestDB refuses a row) is bisected down to the offending rows,
+  which are logged and counted (`bad_rows`); everything else is written.
+- `dp_gap (ts, src, run, from_pseq, to_pseq)`: pseq ranges missing for longer than `GAP_GRACE_S`. A late arrival
+  inside the grace period (publisher retry) is not a loss. A gap that spans a writer restart is not seen (the
+  tracker is in memory); the consumer cursor itself loses nothing.
+- Visibility: every `PROBE_INTERVAL_S` the writer polls QuestDB (10 ms) for the last `bn_book_ticker` row it wrote
+  and stores `now - recv_ts` in `dp_visibility (ts, target, recv_ts, latency_us)`: real "row is queryable"
+  latency, including bus, consumer batch and WAL apply. Samples taken while the writer catches up after a
+  restart carry the backlog age and are in the data (a few samples among tens of thousands).
+- Lag metrics: a `metrics {...}` log line every 10 s: per stream `fetched`, `processed`, `gaps`, `num_pending`,
+  `lag_ms_last`, `recv_lag_ms_last`, `ack_floor_age_s`, `open_gaps`; sink `rows`, `batches`, `write_ms_last`,
+  `ilp_lag_ms_last`, `visible_ms_last`, `visible_ms_p50_p99`, `bad_rows`, `write_errors`.
+- `OPS/qdb_writer` has the consumer filter `ops.*.collector_event.>` (`provision` updates it in place):
+  otherwise it would receive `ops.reject.*` and re-reject its own rejects.
+
+**Gate checker** (`python -m dataplane.check_p3 --hours 48 [--since ISO] [--suffix _v2] [--require-restarts]`),
+exit 0 = pass, 1 = a check failed, 2 = could not run:
+
+- `counts`: per table, per minute, `count(bn_x) == count(bn_x_v2)`;
+- `keys`: the dedup key sets are equal (`bn_collector_event`: `ts, symbol, kind, detail`), by SQL `EXCEPT` in
+  both directions, `--chunk-min` (60) minutes per query;
+- `visibility`: p50/p99 of `dp_visibility` in the window, p99 < 500 ms (`--p99-ms`), at least `--min-samples`;
+- `gaps`: no `dp_gap` row in the window;
+- `restarts`: collector and writer starts in the window (the gate needs one of each; `--require-restarts` makes it
+  a failure when there is none).
+
+The window is `[end - hours, end)`, `end = now - 120 s` rounded to the minute. Rows before the SINK=both restart
+are not in the shadow tables, so use `--since` = that restart (rounded up to a minute) when the run is shorter
+than the window.
+
+## DEPLOY (P3)
+
+Prerequisites: the branch is merged on main; NATS runs (`docker ps | grep nats`); all commands from
+`/root/axioma-analytics`. The collectors keep running the old code until they are restarted in step (b).
+
+**(a) Install and start the writer (shadow tables, no collector touched)**
+
+```bash
+sudo cp deploy/dataplane-qdb-writer.service deploy/binance-collector@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+venv/bin/python -m dataplane provision          # OPS/qdb_writer gets its filter; everything else "unchanged"
+sudo systemctl enable --now dataplane-qdb-writer   # TABLE_SUFFIX=_v2 comes from the unit
+journalctl -u dataplane-qdb-writer -n 20 --no-pager   # "tables ready", "starting: suffix='_v2'"
+curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select table_name from tables() where table_name like '%_v2' or table_name like 'dp_%'"
+```
+
+**(b) Parallel run, one symbol at a time** (XAUUSDT, then XAGUSDT, PAXGUSDT, XAUTUSDT; wait for the checks
+below before the next one). The restart re-snapshots the book: a `disconnect`/`connect`/`snapshot` sequence in
+`bn_collector_event` and extra `bn_depth_snapshot` rows are expected.
+
+```bash
+f=/etc/binance-collector/XAUUSDT.env
+sudo sed -i '/^SINK=/d' $f && echo 'SINK=both' | sudo tee -a $f
+sudo systemctl restart binance-collector@XAUUSDT
+journalctl -u binance-collector@XAUUSDT -n 30 --no-pager       # "starting ... sink=both", "sink stats" with md_acked rising
+journalctl -u dataplane-qdb-writer -n 3 --no-pager | grep metrics   # processed rising, num_pending ~ 0, visible_ms_p50_p99
+curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select symbol, count() from bn_book_ticker_v2 group by symbol"
+```
+
+During the 48 h do the gate's restart tests once each, in the window: `sudo systemctl restart
+binance-collector@XAUUSDT` and `sudo systemctl restart dataplane-qdb-writer` (graceful stops drain both paths;
+a SIGKILL or crash of a collector loses a different tail on each path, so one minute may differ: note it and
+exclude that minute by starting the next window after it).
+
+**(c) Gate, 48 h after the last SINK=both restart**
+
+```bash
+venv/bin/python -m dataplane.check_p3 --hours 48 --require-restarts      # or: --since 2026-11-23T09:00:00Z
+echo exit=$?                                                              # 0 = gate passed
+```
+
+Gate (section 10): per-minute counts equal, key sets equal, visibility p99 < 500 ms, no confirmed gap, a collector
+restart and a writer restart inside the window and still equal.
+
+**(d) Cutover: collectors bus-only, the writer writes bn_\***
+
+```bash
+# 1. the keyless event table gets the dedup keys the writer's copy already has
+curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=ALTER TABLE bn_collector_event DEDUP ENABLE UPSERT KEYS(ts, symbol, kind)"
+# 2. the writer targets bn_* (replays of the rows the collectors still write directly are absorbed by DEDUP)
+sudo mkdir -p /etc/dataplane && echo 'TABLE_SUFFIX=' | sudo tee /etc/dataplane/qdb-writer.env
+sudo systemctl restart dataplane-qdb-writer
+# 3. one symbol at a time: the collector goes bus-only
+f=/etc/binance-collector/XAUUSDT.env
+sudo sed -i '/^SINK=/d' $f && echo 'SINK=bus' | sudo tee -a $f
+sudo systemctl restart binance-collector@XAUUSDT
+# 4. verify, then (after a day, nothing depends on them) drop the shadow tables
+venv/bin/python -m dataplane.check_p3 --suffix "" --hours 1 --checks visibility,gaps
+for t in bn_book_ticker bn_agg_trade bn_depth_update bn_depth_snapshot bn_book_l2 bn_mark_price bn_collector_event; do
+  curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=DROP TABLE ${t}_v2"; done
+```
+
+**(e) Rollback (one line per symbol; works in both phases)**
+
+```bash
+sudo sed -i 's/^SINK=.*/SINK=questdb/' /etc/binance-collector/XAUUSDT.env && sudo systemctl restart binance-collector@XAUUSDT
+```
+
+The collector then writes QuestDB directly exactly as before the change (and does not import NATS). Afterwards
+stop the writer (`sudo systemctl disable --now dataplane-qdb-writer`); after the cutover a still-running writer
+would only rewrite identical rows (DEDUP) but is no longer needed for rollback. Remove the shadow tables as in
+(d) 4 if they exist. The streams keep the messages for 72 h; nothing else depends on them yet.
+
+Scratch integration test used for the gate logic (no production stream or table): a throw-away stream with
+`zz.p3.>` subjects, the writer with `TABLE_PREFIX=zz_p3_ WRITER_CONSUMERS=ZZ_P3:zz_p3_writer`, `check_p3 --prefix
+zz_p3_ --suffix _v2 --v1-prefix zz_p3_ --v1-suffix _v1`.
+
 ## Tests
 
 ```bash
-venv/bin/python -m pytest dataplane/tests -q      # offline, about 6 s
+venv/bin/python -m pytest dataplane/tests binance_collector/tests -q      # offline, about 7 s
 ```

@@ -8,7 +8,7 @@ from websockets.asyncio.client import connect
 
 from . import log
 from .book import BookSync, compare_top, shadow_from_snapshot
-from .parse import parse_message, snapshot_rows, _levels
+from .parse import parse_message, _levels
 from .schema import TABLES
 
 
@@ -51,7 +51,7 @@ def fetch_snapshot(cfg, symbol):
 class Collector:
     def __init__(self, cfg, sink):
         self.cfg = cfg
-        self.sink = sink
+        self.sink = sink       # outputs.Outputs (QuestDB sink and/or bus)
         self.syncs = {s: BookSync(s, cfg.book_levels) for s in cfg.symbols}
         self.last_depth = {}
         self._last_err_log = 0.0
@@ -139,20 +139,20 @@ class Collector:
         p = parse_message(raw, recv_ns)
         if p.kind is None or p.symbol not in self.syncs:
             return
-        self.sink.put_many(p.rows)
+        self.sink.market(raw, recv_ns, p.rows)
         if p.kind != "depth":
             return
         self.last_depth[p.symbol] = time.monotonic()
         status, row = self.syncs[p.symbol].on_event(p.depth)
         if status == "applied":
-            self.sink.put(row)
+            self.sink.l2(row)
         elif status == "gap":
             self.sink.event(p.symbol, "resync", self.syncs[p.symbol].gap_reason)
 
     def on_market(self, raw, recv_ns):
         p = parse_message(raw, recv_ns)
         if p.kind is not None and p.symbol in self.syncs:
-            self.sink.put_many(p.rows)
+            self.sink.market(raw, recv_ns, p.rows)
 
     # -- book maintenance ----------------------------------------------------
     async def run_book(self, sym):
@@ -194,8 +194,8 @@ class Collector:
                      reason=sync.gap_reason)
             await asyncio.sleep(0.3)
             return
-        self.sink.put_many(snapshot_rows(sym, snap, recv_us))
-        self.sink.put_many(rows)
+        self.sink.snapshot(sym, snap, recv_us)
+        self.sink.l2_many(rows)
         self.sink.event(sym, "snapshot", f"synced lastUpdateId={L} replayed={len(rows)}")
 
     async def drift_check(self, sym):
@@ -212,7 +212,7 @@ class Collector:
         if sync.epoch != epoch or not sync.synced:
             return  # a resync happened meanwhile; nothing to compare
         L = int(snap["lastUpdateId"])
-        self.sink.put_many(snapshot_rows(sym, snap, recv_us))
+        self.sink.snapshot(sym, snap, recv_us)
         bids, asks = _levels(snap["bids"]), _levels(snap["asks"])
         # The snapshot can be ahead of our book by a few in-flight diffs: keep tapping
         # and retry for up to 3 s until the local book has caught up to the snapshot.

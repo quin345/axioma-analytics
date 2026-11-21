@@ -66,6 +66,30 @@ def binance_snapshot(symbol, snap, recv_us):
                  {"symbol": symbol, "snapshot_id": sid, "bids": bids, "asks": asks}, ts, None)
 
 
+def binance_book_l2(row):
+    """The collector's derived L2 row (binance_collector.book.BookSync.l2_row, table bn_book_l2) -> Event.
+
+    Duck-typed on the row (.symbols, .columns, .at_us) so dataplane does not import the collector.
+    ts_exch = T (the row's designated ts), ts_event = E; the caller passes row.columns['recv_ts']
+    as ts_recv. Levels are best first; mid and microprice are absent when a side is empty.
+    """
+    c = row.columns
+    sym = row.symbols["symbol"]
+    bids, asks = [], []
+    for side, out in (("bid", bids), ("ask", asks)):
+        i = 1
+        while f"{side}_px_{i}" in c:
+            out.append([c[f"{side}_px_{i}"], c[f"{side}_qty_{i}"]])
+            i += 1
+    payload = {"symbol": sym, "final_update_id": int(c["final_update_id"]), "bids": bids, "asks": asks,
+               "bid_qty_sum_10": c["bid_qty_sum_10"], "ask_qty_sum_10": c["ask_qty_sum_10"]}
+    for k in ("mid", "microprice"):
+        if k in c:
+            payload[k] = c[k]
+    return Event("binance.book_l2", f"{sym}:{payload['final_update_id']}", payload,
+                 row.at_us, c["event_ts"])
+
+
 def binance_collector_event(symbol, kind, detail, recv_us):
     return Event("binance.collector_event", f"{symbol}:{kind}:{recv_us}",
                  {"symbol": symbol, "kind": kind, "detail": detail}, None, None)
