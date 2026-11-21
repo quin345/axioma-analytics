@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### P2 local bus deployed (gate passed)
+- NATS JetStream 2.15.2 runs as container `nats`, localhost only (1 GB RAM, 2 CPUs, data in `/var/lib/nats`, config in `/etc/nats/`). Streams MD_CTRADER, MD_BINANCE, OPS and TR plus 9 durable consumers are provisioned; nothing publishes yet.
+- The `dataplane/` library is merged (103 tests): envelope v1, schemas, publisher, pull consumer and row builders. Its QuestDB rows are byte-identical to the Binance collector's.
+- Soak test: 1.2 M messages at 10 k/s with 0 lost, p50 latency 27.5 ms, p99 177 ms. Killing the server and a consumer mid-run lost nothing; the 13 resulting duplicates are removed by dedup.
+
 ### Data platform decisions approved
 - The owner approved D1–D10 as recommended: local NATS JetStream bus; Fabric shipping every 60 s; columnstore if it mirrors to OneLake, else rowstore; keep Eventhouse for now; cTrader receive time and live spot stream; Eventstream tier unchanged; QuestDB 23 h TTL plus an hourly sweep; keep the journal sync; freeze the sealed study's window.
 - Started P0 (verify unknowns, `docs/platform-verify`) and P2 (bus and `dataplane/` library, `feat/dataplane-bus`). P1 (history dump) continues.
