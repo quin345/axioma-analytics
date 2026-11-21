@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 08:10 UTC
+Last updated: 2026-11-21 08:15 UTC
 
 ---
 
@@ -94,6 +94,8 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 **Weekend restart note:** a bot restarted while XAUUSD is closed warms up BTCUSD only (ax1m looks back ~3 h); its XAUUSD features rebuild live after the reopen (~1 h without XAUUSD signals on ax1m).
 
+**Known data issue (2026-11-21):** all five bots were down 07:18–08:05 UTC after a cTrader demo-server disconnect answered by `CANT_ROUTE_REQUEST`, which the bots treated as a permanent refusal (exit 2, not restarted). ax5m and ax15m BTCUSD trades from ~07:10 were held ~50 min instead of one bar (closed on restart: +119.8 bp, +55.9 bp) — exclude them from per-trade stats. Fix in progress (`fix/transient-broker-errors`).
+
 **Known data issue:** ax1m trade 58 (2026-11-20 ~17:35, position 699530769) carries another position's P&L because of the since-fixed late-fill bug; the real close of 699530769 is unrecorded. Exclude it or correct it from broker deal history.
 
 ## 6. Workstreams
@@ -111,6 +113,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
+| Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff instead of exiting (incident 2026-11-21 07:18) | `fix/transient-broker-errors` | **running** | merge, restart the five bots when flat |
 | Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day, every table PK rowstore so it mirrors to OneLake | `feat/fabric-research-dump` | **running** (rebuilding its 12 columnstore tables as rowstore) | verify incl. mirroring |
 | Platform P0 verify | Unknowns U1–U6 | merged (`docs/DATA_PLATFORM.md` §9) | done: CCI tables don't mirror → all Fabric tables PK rowstore (D3); capacity is a **trial** (FTL64); QuestDB TTL semantics verified (evicts on commit only → backstop job needed) | owner UI checks (§8) |
 | Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | P3 (Binance via bus) |
