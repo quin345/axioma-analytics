@@ -2694,7 +2694,8 @@ def test_questdb_source_refuses_a_window_beyond_its_ttl():
 
 class FakeFabric:
     """DB-API stand-in for a Fabric connection; keeps a dict table keyed on the PK."""
-    def __init__(self, table_cols, fail=False):
+    def __init__(self, table_cols, fail=False, types=None):
+        self.types = types or {}
         self.cols, self.fail, self.rows, self.log, self.closed = table_cols, fail, {}, [], False
         self._insert_cols = None
 
@@ -2705,7 +2706,7 @@ class FakeFabric:
         self.closed = True
 
     def fetchall(self):
-        return [(c,) for c in self.cols]
+        return [(c, self.types.get(c, "varchar")) for c in self.cols]
 
     def execute(self, sql, params=()):
         self.log.append(sql.split("(")[0].strip())
@@ -2713,6 +2714,9 @@ class FakeFabric:
             raise RuntimeError("boom")
         if sql.startswith("INSERT"):
             self._insert_cols = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+            row = dict(zip(self._insert_cols, params))
+            self.inserted = getattr(self, "inserted", []) + [row]
+            self.rows[(str(row["ctid_trader_account"]), str(row["symbol_id"]), row["slot_end"])] = row
         if sql.startswith("DELETE"):
             account, symbol, lo, hi = params
             self.rows = {k: v for k, v in self.rows.items()
@@ -2729,7 +2733,7 @@ def test_bars_sink_upserts_by_key_and_reports_missing_columns():
     import export_flat
     tf = export_flat.TIMEFRAMES["5m"]
     cols = list(tf.columns[:-1]) + ["computed_at"]                    # an older table without the last column
-    fake = FakeFabric(cols)
+    fake = FakeFabric(cols, types={"symbol_id": "bigint", "events": "bigint", "mid_open": "float"})
     base = {c: None for c in tf.columns}
     row = {**base, "slot_start": "a", "slot_end": "2026-11-06T10:05:00Z", "ctid_trader_account": "1",
            "symbol_id": 136, "events": 5, "mid_open": float("nan")}
@@ -2741,6 +2745,35 @@ def test_bars_sink_upserts_by_key_and_reports_missing_columns():
     assert fake.closed and notes and tf.columns[-1] in notes[0]
     assert fake.log.count("DELETE FROM bars.metrics_5m WHERE ctid_trader_account = ? AND symbol_id = ? "
                           "AND slot_end >= ? AND slot_end <= ?") == 2
+
+
+def test_bars_sink_casts_values_to_the_fabric_column_types():
+    """The driver raises "Unable to cast Python instance of type float to C++ type" for a float bound to an
+    int column, an int to a float column, or an executemany whose first row has None where a later one has a float."""
+    import export_flat
+    tf = export_flat.TIMEFRAMES["1m"]
+    types = {c: "varchar" for c in tf.columns + ["computed_at"]}
+    types.update(symbol_id="bigint", events="bigint", mid_open="float", spread_mean="float",
+                 vap_15m_volume_events="float", burst_impact_60s_bps="float")
+    fake = FakeFabric(tf.columns + ["computed_at"], types=types)
+
+    class NpFloat:
+        def item(self):
+            return 1.5
+
+    base = {c: None for c in tf.columns}
+    r1 = {**base, "slot_start": "a", "slot_end": "2026-11-06T10:01:00Z", "ctid_trader_account": 48664595.0,
+          "symbol_id": 10026.0, "events": 7.0, "mid_open": 5, "spread_mean": float("inf"),
+          "vap_15m_volume_events": 3, "burst_impact_60s_bps": None}
+    r2 = {**r1, "slot_end": "2026-11-06T10:02:00Z", "burst_impact_60s_bps": NpFloat(), "mid_open": float("nan")}
+    assert bars_sink.write_rows([r1, r2], tf.columns, tf.table, "T", lambda: fake) == 2
+    a, b = fake.inserted
+    assert (a["symbol_id"], a["events"], a["mid_open"], a["vap_15m_volume_events"]) == (10026, 7, 5.0, 3.0)
+    assert type(a["symbol_id"]) is int and type(a["events"]) is int
+    assert type(a["mid_open"]) is float and type(a["vap_15m_volume_events"]) is float
+    assert a["ctid_trader_account"] == "48664595" and a["spread_mean"] is None
+    assert b["burst_impact_60s_bps"] == 1.5 and b["mid_open"] is None
+    assert "executemany" not in fake.log
 
 
 def test_export_flat_dual_sink_failure_does_not_break_sqlite():
