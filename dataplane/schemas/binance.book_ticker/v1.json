@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.book_ticker v1",
+  "description": "bookTicker. ts_exch = T, ts_event = E (E falls back to T, T to E). key <SYMBOL>:<u>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "update_id": {
+      "type": "integer"
+    },
+    "bid_px": {
+      "type": "number"
+    },
+    "bid_qty": {
+      "type": "number"
+    },
+    "ask_px": {
+      "type": "number"
+    },
+    "ask_qty": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "symbol",
+    "update_id",
+    "bid_px",
+    "bid_qty",
+    "ask_px",
+    "ask_qty"
+  ],
+  "additionalProperties": true
+}

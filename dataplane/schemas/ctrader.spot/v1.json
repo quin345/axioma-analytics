@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ctrader.spot v1",
+  "description": "Live spot tick (D6). seq = collector-local counter per stream; key <account>-<symbolId>-<ts_exch_ms>-<seq>. ts_exch = spot timestamp.",
+  "type": "object",
+  "properties": {
+    "broker": {
+      "type": "string"
+    },
+    "account": {
+      "type": "string"
+    },
+    "symbol_id": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "bid": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "ask": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "broker",
+    "account",
+    "symbol_id",
+    "seq",
+    "bid",
+    "ask"
+  ],
+  "additionalProperties": true
+}

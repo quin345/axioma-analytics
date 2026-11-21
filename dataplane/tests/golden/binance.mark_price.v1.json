@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "binance.mark_price",
+  "sv": 1,
+  "key": "XAUUSDT:1795184800000",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184800000000,
+  "ts_event": 1795184800000000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "mark_px": 3580.1,
+    "index_px": 3578.3,
+    "est_settle_px": 3577.6,
+    "funding_rate": 2.485e-05,
+    "next_funding_ts": 1795190400000000
+  }
+}

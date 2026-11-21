@@ -1,0 +1,103 @@
+"""Source messages -> (type, key, payload, clocks). Pure functions, no I/O.
+
+Binance: the raw websocket message (same input as binance_collector.parse.parse_message) and
+the REST snapshot. cTrader: the aggregate dict the collector sends to Event Hub today.
+Payloads carry everything needed to rebuild today's QuestDB rows (rows/questdb.py).
+"""
+import json
+from collections import namedtuple
+from datetime import datetime, timezone
+
+# ts_exch / ts_event in microseconds or None; ts_exch_src only set for cTrader depth.
+Event = namedtuple("Event", "type key payload ts_exch ts_event ts_exch_src", defaults=(None,))
+
+
+def _us(ms):
+    return int(ms) * 1000
+
+
+def _levels(raw):
+    return [[float(p), float(q)] for p, q in raw]
+
+
+def binance_from_ws(raw, recv_ns):
+    """One combined-stream websocket message -> [Event] (empty for unknown/ignored kinds).
+
+    recv_ns is time.time_ns() taken before the JSON parse; it becomes the envelope ts_recv
+    (pass recv_ns // 1000 to the publisher).
+    """
+    msg = json.loads(raw)
+    d = msg.get("data", msg) if isinstance(msg, dict) else None
+    if not isinstance(d, dict):
+        return []
+    e = d.get("e")
+    sym = d.get("s")
+    if e == "bookTicker":
+        E = d.get("E", d.get("T"))
+        T = d.get("T", E)
+        return [Event("binance.book_ticker", f"{sym}:{int(d['u'])}", {
+            "symbol": sym, "update_id": int(d["u"]), "bid_px": float(d["b"]), "bid_qty": float(d["B"]),
+            "ask_px": float(d["a"]), "ask_qty": float(d["A"])}, _us(T), _us(E))]
+    if e == "aggTrade":
+        return [Event("binance.agg_trade", f"{sym}:{int(d['a'])}", {
+            "symbol": sym, "agg_id": int(d["a"]), "price": float(d["p"]), "qty": float(d["q"]),
+            "first_trade_id": int(d["f"]), "last_trade_id": int(d["l"]),
+            "is_buyer_maker": bool(d["m"])}, _us(d["T"]), _us(d["E"]))]
+    if e == "markPriceUpdate":
+        return [Event("binance.mark_price", f"{sym}:{int(d['E'])}", {
+            "symbol": sym, "mark_px": float(d["p"]), "index_px": float(d["i"]),
+            "est_settle_px": float(d["P"]), "funding_rate": float(d["r"]),
+            "next_funding_ts": _us(d["T"])}, _us(d["E"]), _us(d["E"]))]
+    if e == "depthUpdate":
+        return [Event("binance.depth_update", f"{sym}:{int(d['u'])}", {
+            "symbol": sym, "first_update_id": int(d["U"]), "final_update_id": int(d["u"]),
+            "prev_final_update_id": int(d["pu"]), "bids": _levels(d["b"]),
+            "asks": _levels(d["a"])}, _us(d["T"]), _us(d["E"]))]
+    return []
+
+
+def binance_snapshot(symbol, snap, recv_us):
+    """REST /fapi/v1/depth response -> Event. Levels are sorted best first."""
+    ts = _us(snap.get("T") or snap.get("E") or recv_us // 1000)
+    sid = int(snap["lastUpdateId"])
+    bids = sorted(_levels(snap["bids"]), key=lambda x: x[0], reverse=True)
+    asks = sorted(_levels(snap["asks"]), key=lambda x: x[0])
+    return Event("binance.depth_snapshot", f"{symbol}:{sid}:{recv_us}",
+                 {"symbol": symbol, "snapshot_id": sid, "bids": bids, "asks": asks}, ts, None)
+
+
+def binance_collector_event(symbol, kind, detail, recv_us):
+    return Event("binance.collector_event", f"{symbol}:{kind}:{recv_us}",
+                 {"symbol": symbol, "kind": kind, "detail": detail}, None, None)
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _iso_to_us(iso):
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int((dt - _EPOCH).total_seconds()) * 1_000_000 + dt.microsecond
+
+
+def ctrader_depth(row, timestamp_ms=None):
+    """The dict main.on_depth sends to the sink (aggregate fields + bids + asks) -> Event.
+
+    The payload is that body verbatim (bids/asks as [price, size] lists), so the es-forwarder can
+    re-send exactly today's Event Hub JSON. Pass timestamp_ms (the collector has it) for an exact
+    ts_exch; otherwise it is parsed from row['timestamp'].
+    """
+    ts_exch = _us(timestamp_ms) if timestamp_ms is not None else _iso_to_us(row["timestamp"])
+    payload = dict(row)
+    payload["bids"] = [[float(p), float(s)] for p, s in row["bids"]]
+    payload["asks"] = [[float(p), float(s)] for p, s in row["asks"]]
+    return Event("ctrader.depth", row["eventId"], payload, ts_exch, None, "last_spot")
+
+
+def ctrader_spot(broker, account, symbol_id, seq, timestamp_ms, bid, ask):
+    key = f"{account}-{symbol_id}-{int(timestamp_ms)}-{seq}"
+    return Event("ctrader.spot", key, {
+        "broker": broker, "account": str(account), "symbol_id": str(symbol_id), "seq": int(seq),
+        "bid": None if bid is None else float(bid), "ask": None if ask is None else float(ask)},
+        _us(timestamp_ms), None)

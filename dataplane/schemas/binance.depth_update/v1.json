@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.depth_update v1",
+  "description": "One depthUpdate diff; one bn_depth_update row per level (qty 0 = removed). key <SYMBOL>:<u>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "first_update_id": {
+      "type": "integer"
+    },
+    "final_update_id": {
+      "type": "integer"
+    },
+    "prev_final_update_id": {
+      "type": "integer"
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  },
+  "required": [
+    "symbol",
+    "first_update_id",
+    "final_update_id",
+    "prev_final_update_id",
+    "bids",
+    "asks"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "binance.book_ticker",
+  "sv": 1,
+  "key": "XAUUSDT:12179792477312",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184745636000,
+  "ts_event": 1795184745637000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "update_id": 12179792477312,
+    "bid_px": 3581.95,
+    "bid_qty": 41.313,
+    "ask_px": 3581.96,
+    "ask_qty": 32.413
+  }
+}

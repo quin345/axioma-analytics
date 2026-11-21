@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "envelope v1",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "type": {
+      "type": "string"
+    },
+    "sv": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "src": {
+      "type": "string",
+      "minLength": 1
+    },
+    "run": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pseq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ts_exch": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ts_exch_src": {
+      "enum": [
+        "exchange",
+        "last_spot"
+      ]
+    },
+    "ts_event": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ts_recv": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts_pub": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "v",
+    "type",
+    "sv",
+    "key",
+    "src",
+    "run",
+    "pseq",
+    "ts_exch",
+    "ts_event",
+    "ts_recv",
+    "ts_pub",
+    "payload"
+  ],
+  "additionalProperties": false
+}

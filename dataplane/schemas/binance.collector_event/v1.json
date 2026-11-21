@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.collector_event v1",
+  "description": "Collector lifecycle event; row ts = ts_recv. key <symbol>:<kind>:<ts_recv>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "start",
+        "connect",
+        "disconnect",
+        "snapshot",
+        "resync",
+        "drift",
+        "stall",
+        "error"
+      ]
+    },
+    "detail": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "symbol",
+    "kind",
+    "detail"
+  ],
+  "additionalProperties": true
+}
