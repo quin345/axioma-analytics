@@ -72,13 +72,21 @@ class FabricConfig:
 
 
 def load_config(env_path: Path | str = REPO_ENV) -> FabricConfig:
-    env = parse_env(Path(env_path).read_text())
+    try:
+        env = parse_env(Path(env_path).read_text())
+    except PermissionError:
+        # unprivileged runs (e.g. export_flat as user axioma): cron exports .env into the process
+        # environment, but the hyphenated ADONET key cannot be exported -> FABRIC_SERVER / FABRIC_DATABASE
+        env = dict(os.environ)
     raw = env.get(CONN_KEY) or os.environ.get(CONN_KEY, "")
-    if not raw:
-        raise ConfigError(f"{CONN_KEY} missing from {env_path}")
-    cs = parse_adonet(raw)
-    server = server_host(cs.get("data source", ""))
-    db = cs.get("initial catalog") or cs.get("database", "")
+    if raw:
+        cs = parse_adonet(raw)
+        server = server_host(cs.get("data source", ""))
+        db = cs.get("initial catalog") or cs.get("database", "")
+    else:
+        server, db = env.get("FABRIC_SERVER", ""), env.get("FABRIC_DATABASE", "")
+        if not server and not db:
+            raise ConfigError(f"{CONN_KEY} missing from {env_path} (and no FABRIC_SERVER/FABRIC_DATABASE)")
     if not server or not db:
         raise ConfigError("connection string has no Data Source / Initial Catalog")
     missing = [k for k in ("AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET") if not env.get(k)]
