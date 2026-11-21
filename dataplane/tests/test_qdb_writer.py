@@ -48,8 +48,8 @@ def make(suffix="_v2", **kw):
     return cfg, q, w.QdbSink(cfg, send=q.send)
 
 
-def envs(names=("binance.book_ticker", "binance.depth_update", "binance.agg_trade", "binance.mark_price",
-                "binance.depth_snapshot", "binance.book_l2", "binance.collector_event")):
+def envs(names=("binance.book_ticker", "binance.agg_trade", "binance.mark_price",
+                "binance.depth_snapshot", "binance.book_l5", "binance.collector_event")):
     return [g.envelope(n, pseq=i + 1) for i, n in enumerate(names)]
 
 
@@ -57,8 +57,9 @@ def test_shadow_table_names_and_row_counts():
     cfg, q, sink = make()
     asyncio.run(sink.write(envs()))
     assert sorted(q.tables) == sorted(t + "_v2" for t in TABLES)
-    assert q.count("bn_depth_update_v2") == 3 and q.count("bn_depth_snapshot_v2") == 4
-    assert sink.metrics.get("rows") == 3 + 4 + 5
+    assert q.count("bn_book_l5_v2") == 1 and q.count("bn_depth_snapshot_v2") == 4
+    assert "bn_depth_update_v2" not in q.tables and "bn_book_l2_v2" not in q.tables
+    assert sink.metrics.get("rows") == 4 + 5
 
 
 def test_replaying_the_same_batch_twice_gives_the_same_rows():
@@ -99,7 +100,7 @@ def test_poison_row_is_isolated_and_the_rest_written():
     q.poison = lambda r: r.table == "bn_agg_trade_v2"
     asyncio.run(sink.write(envs()))
     assert sink.metrics.get("bad_rows") == 1
-    assert q.count("bn_book_ticker_v2") == 1 and q.count("bn_depth_update_v2") == 3 and q.count("bn_agg_trade_v2") == 0
+    assert q.count("bn_book_ticker_v2") == 1 and q.count("bn_book_l5_v2") == 1 and q.count("bn_agg_trade_v2") == 0
 
 
 def test_unsupported_type_and_broken_payload_do_not_stall():
@@ -111,6 +112,18 @@ def test_unsupported_type_and_broken_payload_do_not_stall():
     asyncio.run(sink.write([ct, broken] + envs()[:1]))
     assert (sink.metrics.get("skipped_msgs"), sink.metrics.get("bad_msgs")) == (1, 1)
     assert q.count("bn_book_ticker_v2") == 1
+
+
+def test_legacy_depth_update_and_book_l2_messages_are_skipped_not_written():
+    """Messages of the retired types may still sit in the 72 h stream: they decode and are acked unwritten."""
+    cfg, q, sink = make()
+    es = envs(("binance.book_ticker",))
+    for t in ("binance.depth_update", "binance.book_l2"):
+        e = g.envelope("binance.book_ticker", pseq=7)
+        e.type = t
+        es.append(e)
+    asyncio.run(sink.write(es))
+    assert sink.metrics.get("skipped_msgs") == 2 and sorted(q.tables) == ["bn_book_ticker_v2"]
 
 
 def test_bookkeeping_rows_ride_along_and_survive_a_failed_write():
@@ -238,31 +251,33 @@ def test_load_config():
 
 
 def test_qdb_skip_acks_without_writing_only_the_named_symbol_and_table():
-    skip = w.parse_skip("btcusdt:bn_depth_update")
-    assert skip == frozenset({("BTCUSDT", "bn_depth_update")})
-    assert w.load_config({"QDB_SKIP": "BTCUSDT:bn_depth_update, XAUUSDT:bn_book_l2"}).skip == \
-        frozenset({("BTCUSDT", "bn_depth_update"), ("XAUUSDT", "bn_book_l2")})
+    skip = w.parse_skip("btcusdt:bn_agg_trade")
+    assert skip == frozenset({("BTCUSDT", "bn_agg_trade")})
+    assert w.load_config({"QDB_SKIP": "BTCUSDT:bn_agg_trade, XAUUSDT:bn_mark_price"}).skip == \
+        frozenset({("BTCUSDT", "bn_agg_trade"), ("XAUUSDT", "bn_mark_price")})
+    # retired tables (an old env file) still parse
+    assert w.load_config({"QDB_SKIP": "BTCUSDT:bn_depth_update"}).skip == frozenset({("BTCUSDT", "bn_depth_update")})
     assert w.load_config({}).skip == frozenset()
-    for bad in ("bn_depth_update", "BTCUSDT:nope", ":bn_book_l2"):
+    for bad in ("bn_agg_trade", "BTCUSDT:nope", ":bn_book_l5"):
         with pytest.raises(SystemExit):
             w.parse_skip(bad)
     es = envs()
     sym = qdb_rows(es[1], w.Config(suffix="_v2").names)[0].symbols["symbol"]
-    # matching symbol: depth_update not written, everything else is
-    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_depth_update"))
+    # matching symbol: agg_trade not written, everything else is
+    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_agg_trade"))
     asyncio.run(sink.write(es))
-    assert q.count("bn_depth_update_v2") == 0
-    assert sorted(q.tables) == sorted(t + "_v2" for t in TABLES if t != "bn_depth_update")
-    assert sink.metrics.get("skipped_rows") == 3 and sink.metrics.get("msgs") == len(es)
+    assert q.count("bn_agg_trade_v2") == 0
+    assert sorted(q.tables) == sorted(t + "_v2" for t in TABLES if t != "bn_agg_trade")
+    assert sink.metrics.get("skipped_rows") == 1 and sink.metrics.get("msgs") == len(es)
     # other symbol / other table in the skip list: nothing is dropped
-    for spec in ("ZZZUSDT:bn_depth_update", f"{sym}:bn_book_l2"):
+    for spec in ("ZZZUSDT:bn_agg_trade", f"{sym}:bn_book_l5"):
         cfg, q, sink = make(skip=w.parse_skip(spec))
         asyncio.run(sink.write(es))
-        assert q.count("bn_depth_update_v2") == 3
+        assert q.count("bn_agg_trade_v2") == 1
     # a batch of only skipped messages makes no QuestDB write at all (the consumer then acks it)
-    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_depth_update"))
+    cfg, q, sink = make(skip=w.parse_skip(f"{sym}:bn_agg_trade"))
     asyncio.run(sink.write([es[1]]))
-    assert q.calls == 0 and sink.metrics.get("skipped_rows") == 3
+    assert q.calls == 0 and sink.metrics.get("skipped_rows") == 1
 
 
 def test_visibility_probe_records_latency_row():

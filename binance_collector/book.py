@@ -52,7 +52,7 @@ def compare_top(a, b, n=20):
 
 
 class BookSync:
-    def __init__(self, symbol, levels=10):
+    def __init__(self, symbol, levels=5):
         self.symbol = symbol
         self.levels = levels
         self.book = LocalBook()
@@ -63,6 +63,7 @@ class BookSync:
         self._awaiting_first = False
         self.buffer = []
         self.gap_reason = None
+        self._last_l5 = None    # top-N of the last emitted bn_book_l5 row; None -> next row is emitted
         self.tap = None         # when a list, applied events are appended (drift check)
 
     def reset(self):
@@ -70,6 +71,7 @@ class BookSync:
         self.epoch += 1
         self.last_u = None
         self._awaiting_first = False
+        self._last_l5 = None
         self.tap = None
 
     def on_event(self, ev):
@@ -91,7 +93,7 @@ class BookSync:
         self.last_u = ev.u
         if self.tap is not None:
             self.tap.append(ev)
-        return "applied", self.l2_row(ev)
+        return "applied", self.l5_row(ev)
 
     def _gap(self, ev, why):
         self.reset()
@@ -102,13 +104,14 @@ class BookSync:
     def load_snapshot(self, last_update_id, bids, asks):
         """Install a REST snapshot and replay buffered events.
 
-        Returns (ok, l2_rows). ok False -> snapshot too old or chain broke: fetch again.
+        Returns (ok, l5_rows). ok False -> snapshot too old or chain broke: fetch again.
         """
         self.book = LocalBook.from_snapshot(bids, asks)
         self.snapshot_id = last_update_id
         self.last_u = last_update_id
         self.synced = True
         self._awaiting_first = True
+        self._last_l5 = None
         pending, self.buffer = self.buffer, []
         rows = []
         for i, ev in enumerate(pending):
@@ -127,22 +130,28 @@ class BookSync:
         t, self.tap = self.tap, None
         return t or []
 
-    def l2_row(self, ev):
+    def l5_row(self, ev):
+        """bn_book_l5 row after applying ev, or None if the top-N prices/qtys equal the last emitted row
+        (the first row after a (re)sync is always emitted)."""
         n = self.levels
         bids, asks = self.book.top("bid", n), self.book.top("ask", n)
+        key = (tuple(bids), tuple(asks))
+        if key == self._last_l5:
+            return None
+        self._last_l5 = key
         cols = {"event_ts": ev.E * 1000, "recv_ts": ev.recv_us, "final_update_id": ev.u}
         for side, lv in (("bid", bids), ("ask", asks)):
             for i, (px, qty) in enumerate(lv, 1):
                 cols[f"{side}_px_{i}"] = px
                 cols[f"{side}_qty_{i}"] = qty
-        cols["bid_qty_sum_10"] = sum(q for _, q in bids)
-        cols["ask_qty_sum_10"] = sum(q for _, q in asks)
+        cols["bid_qty_sum_5"] = sum(q for _, q in bids)
+        cols["ask_qty_sum_5"] = sum(q for _, q in asks)
         if bids and asks:
             (bp, bq), (ap, aq) = bids[0], asks[0]
             cols["mid"] = (bp + ap) / 2
             if bq + aq > 0:
                 cols["microprice"] = (ap * bq + bp * aq) / (bq + aq)
-        return Row("bn_book_l2", {"symbol": self.symbol}, cols, ev.T * 1000)
+        return Row("bn_book_l5", {"symbol": self.symbol}, cols, ev.T * 1000)
 
 
 def shadow_from_snapshot(last_update_id, bids, asks, tapped):

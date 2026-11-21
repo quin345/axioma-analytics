@@ -1,7 +1,7 @@
 """Gate checker of phase P3 (docs/DATA_PLATFORM.md section 10): bn_* (collector -> QuestDB directly)
 against bn_*_v2 (collector -> bus -> qdb-writer) over a window.
 
-    python -m dataplane.check_p3 --hours 48 [--suffix _v2] [--require-restarts] [--skip BTCUSDT:bn_depth_update]
+    python -m dataplane.check_p3 --hours 48 [--suffix _v2] [--require-restarts] [--skip SYMBOL:table]
 
 Checks (all on by default, --checks counts,keys,visibility,gaps,restarts to select):
   counts      per table and per minute, count(bn_x) == count(bn_x_v2)
@@ -15,7 +15,9 @@ Checks (all on by default, --checks counts,keys,visibility,gaps,restarts to sele
 
 --skip SYMBOL:table,... (default: env QDB_SKIP, the writer's setting) leaves those rows out of counts and
 keys on BOTH sides, for symbols/tables the collector (QDB_SKIP_TABLES) and the writer (QDB_SKIP) do not
-write to QuestDB; every other symbol of that table is still compared. --skip-tables drops a whole table.
+write to QuestDB; every other symbol of that table is still compared. Since 2026-11-21 no skip is
+needed: bn_depth_update / bn_book_l2 are no longer written (and no longer in the compared table list),
+bn_book_l5 starts at the switch, so start the window there with --since. --skip-tables drops a whole table.
 
 The window is [end - hours, end) with end = now - --margin-s (rounded down to a minute), so rows still
 in flight do not count. Exit code 0 all checks pass, 1 a check failed, 2 the check itself failed.
@@ -158,10 +160,19 @@ def run_checks(cfg, db=None, now=None, out=print):
     out(f"window {iso(start)} .. {iso(end)}  ({(end - start).total_seconds() / 3600:.1f} h)  shadow suffix {cfg.suffix!r}")
     tables = [t for t in TABLES if t not in cfg.skip_tables]
     if checks & {"counts", "keys"}:
+        # Only tables present on both sides are compared (a table missing on both, e.g. bn_book_l5 before
+        # the 2026-11-21 switch, is noted and left out; missing on one side only is an error).
+        present = []
         for t in tables:
-            for name in (f"{cfg.v1_prefix}{t}{cfg.v1_suffix}", f"{cfg.prefix}{t}{cfg.suffix}"):
-                if not db.exists(name):
-                    raise RuntimeError(f"table {name} does not exist")
+            names = (f"{cfg.v1_prefix}{t}{cfg.v1_suffix}", f"{cfg.prefix}{t}{cfg.suffix}")
+            have = [db.exists(n) for n in names]
+            if all(have):
+                present.append(t)
+            elif any(have):
+                raise RuntimeError(f"table {names[have.index(False)]} does not exist")
+            else:
+                out(f"not compared (absent on both sides): {t}")
+        tables = present
     last = [0.0]
 
     def progress(t, b):

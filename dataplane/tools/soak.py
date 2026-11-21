@@ -1,6 +1,6 @@
 """Soak and restart-survival tests against a real NATS server.
 
-A synthetic publisher (the real Publisher, depth_update-shaped messages) writes N messages at a
+A synthetic publisher (the real Publisher, book_l5-shaped messages) writes N messages at a
 fixed rate to a throw-away stream `SOAK` (subjects soak.>, never the production streams). A
 consumer subprocess (the real Consumer base class) appends one record per delivered message to a
 binary log (pseq, delivery count, stream seq, publish->consume latency) BEFORE it acks, which is
@@ -184,7 +184,7 @@ def _templates(n=1024):
     for _ in range(n):
         base = round(rnd.uniform(2300, 2400), 2)
         lv = lambda sgn: [[round(base + sgn * i * 0.01 * rnd.randint(1, 9), 2), round(rnd.uniform(0, 50), 3)]
-                          for i in range(rnd.randint(1, 5))]   # about 6 levels per message, as measured
+                          for i in range(5)]   # a bn_book_l5 message: 5 levels per side
         out.append((lv(-1), lv(1)))
     return out
 
@@ -203,11 +203,11 @@ async def publish_run(url, total, rate, run_id, dup_frac, abort, idx=0):
             now = now_us()
             bids, asks = tpl[sent % len(tpl)]
             u = 10_000_000 + sent
-            pub.publish("binance.depth_update", f"{SYMBOL}{idx}:{u}", {
-                "symbol": f"{SYMBOL}{idx}", "first_update_id": u - 1, "final_update_id": u,
-                "prev_final_update_id": u - 2, "bids": bids, "asks": asks},
+            pub.publish("binance.book_l5", f"{SYMBOL}{idx}:{u}", {
+                "symbol": f"{SYMBOL}{idx}", "final_update_id": u, "bids": bids, "asks": asks,
+                "bid_qty_sum_5": sum(q for _, q in bids), "ask_qty_sum_5": sum(q for _, q in asks)},
                 ts_exch=now // 1000 * 1000, ts_event=now // 1000 * 1000, ts_recv=now,
-                subject=f"soak.depth_update.{SYMBOL}{idx}")
+                subject=f"soak.book_l5.{SYMBOL}{idx}")
             if dup_frac and rnd.random() < dup_frac:
                 pub.buffer.push(pub.buffer.q[-1])      # a retry after a lost ack: same bytes, same Msg-Id
                 injected += 1

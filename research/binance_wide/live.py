@@ -3,7 +3,8 @@ for any collected symbol (XAUUSDT since 2026-11-20 14:38 UTC; XAGUSDT, PAXGUSDT,
 21:50 UTC). Same timing rule as features.py: value at bucket m uses rows stamped <= A(m) = T + 1.75 s
 (Binance transaction time `ts`), sums over buckets ending <= T.
 
-    l2_depth_imb_10  10-level depth imbalance of the last bn_book_l2 row (age <= 10 s)
+    l2_depth_imb_10  depth imbalance of the last bn_book_l5 row (age <= 10 s); 5 levels since 2026-11-21
+                     (name kept; bn_book_l2 history, 10 levels, is read as 5)
     l2_mlofi_1m      multi-level OFI summed over the bucket (leadlag.ofi.l2_feature_frame)
     l2_micro_dev     microprice - mid (bp) of the last L2 row
     bn_spread_z      z (60 buckets) of the last bn_book_ticker spread in bp

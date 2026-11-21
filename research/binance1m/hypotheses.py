@@ -39,7 +39,7 @@ B3  Large takers in the last 60 s: (a) big_flow = signed size of taker orders (s
     that walked >= 2 price levels, divided by the number of taker orders. Direction +.
 B4  Depth imbalance from the latest archived bookDepth snapshot with time + 1 s <= A:
     (bid depth - ask depth) / (sum) within +-0.2 %, +-1 %, +-2 % bands. Direction + (more resting bids,
-    price up). Live: bn_book_l2 10-level depth imbalance and multi-level OFI over 60 s (same sign).
+    price up). Live: bn_book_l5 5-level depth imbalance (10-level bn_book_l2 before 2026-11-21, read as 5) and multi-level OFI over 60 s (same sign).
 B5  Basis convergence. basis = 1e4 * (log mid_BN(A) - log mid_CFD(T)) (CFD mid at its bar close);
     signal = rolling z over 60 bars (min 15) of the basis. Direction +: a Binance-rich basis is
     closed by the CFD moving up.

@@ -1,21 +1,21 @@
 """DDL for the bn_* tables (the contract is documented in SCHEMA.md)."""
 
-MAX_LEVELS = 10
+MAX_LEVELS = 5        # bn_book_l5 and bn_depth_snapshot keep the top 5 levels per side
 
 
-def _tbl(name, cols, keys):
+def _tbl(name, cols, keys, partition="DAY"):
     body = ", ".join(f"{c} {t}" for c, t in cols)
-    return (f"CREATE TABLE IF NOT EXISTS {name} ({body}) TIMESTAMP(ts) PARTITION BY DAY WAL"
+    return (f"CREATE TABLE IF NOT EXISTS {name} ({body}) TIMESTAMP(ts) PARTITION BY {partition} WAL"
             + (f" DEDUP UPSERT KEYS({', '.join(keys)})" if keys else ""))
 
 
-def _l2_cols():
+def _l5_cols():
     cols = [("ts", "TIMESTAMP"), ("event_ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"),
             ("symbol", "SYMBOL"), ("final_update_id", "LONG")]
     for side in ("bid", "ask"):
         for kind in ("px", "qty"):
             cols += [(f"{side}_{kind}_{i}", "DOUBLE") for i in range(1, MAX_LEVELS + 1)]
-    cols += [("bid_qty_sum_10", "DOUBLE"), ("ask_qty_sum_10", "DOUBLE"),
+    cols += [("bid_qty_sum_5", "DOUBLE"), ("ask_qty_sum_5", "DOUBLE"),
              ("mid", "DOUBLE"), ("microprice", "DOUBLE")]
     return cols
 
@@ -30,16 +30,13 @@ TABLES = {
         ("symbol", "SYMBOL"), ("agg_id", "LONG"), ("price", "DOUBLE"), ("qty", "DOUBLE"),
         ("first_trade_id", "LONG"), ("last_trade_id", "LONG"), ("is_buyer_maker", "BOOLEAN")],
         ["ts", "symbol", "agg_id"]),
-    "bn_depth_update": _tbl("bn_depth_update", [
-        ("ts", "TIMESTAMP"), ("event_ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"),
-        ("symbol", "SYMBOL"), ("first_update_id", "LONG"), ("final_update_id", "LONG"),
-        ("prev_final_update_id", "LONG"), ("side", "SYMBOL"), ("price", "DOUBLE"),
-        ("qty", "DOUBLE")], ["ts", "symbol", "final_update_id", "side", "price"]),
     "bn_depth_snapshot": _tbl("bn_depth_snapshot", [
         ("ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"), ("symbol", "SYMBOL"),
         ("snapshot_id", "LONG"), ("side", "SYMBOL"), ("level", "INT"), ("price", "DOUBLE"),
         ("qty", "DOUBLE")], ["ts", "symbol", "snapshot_id", "side", "level"]),
-    "bn_book_l2": _tbl("bn_book_l2", _l2_cols(), ["ts", "symbol", "final_update_id"]),
+    # HOUR partitions + 23 h TTL (docs/DATA_PLATFORM.md section 3.3): QuestDB keeps at most 24 h
+    "bn_book_l5": _tbl("bn_book_l5", _l5_cols(), ["ts", "symbol", "final_update_id"],
+                       partition="HOUR TTL 23 HOURS"),
     "bn_mark_price": _tbl("bn_mark_price", [
         ("ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"), ("symbol", "SYMBOL"),
         ("mark_px", "DOUBLE"), ("index_px", "DOUBLE"), ("est_settle_px", "DOUBLE"),

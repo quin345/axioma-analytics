@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "binance.book_l2 v1",
-  "description": "Top-of-book (up to 10 levels per side, best first) of the collector's locally synced book after applying one depth diff; derived by the collector, one message per applied diff. ts_exch = T, ts_event = E of that diff, ts_recv = its receipt. key <SYMBOL>:<final_update_id>. mid and microprice are absent when a side is empty.",
+  "description": "LEGACY, no longer produced since 2026-11-21 (kept so retained messages still decode). Top-of-book (up to 10 levels per side, best first) of the collector's locally synced book after applying one depth diff; derived by the collector, one message per applied diff. ts_exch = T, ts_event = E of that diff, ts_recv = its receipt. key <SYMBOL>:<final_update_id>. mid and microprice are absent when a side is empty.",
   "type": "object",
   "properties": {
     "symbol": {

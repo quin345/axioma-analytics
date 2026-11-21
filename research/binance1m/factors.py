@@ -113,7 +113,7 @@ def depth_imbalance(wide, A):
     return out
 
 
-# --- B4 live: bn_book_l2 -----------------------------------------------------------------------
+# --- B4 live: bn_book_l5 (5 levels; bn_book_l2 before 2026-11-21, read as 5) -----------------------------------------------------------------------
 
 def l2_factors(l2, A, w_s=60):
     """l2: leadlag.ofi.l2_feature_frame output (t_us, mlofi, depth_imb, micro_dev)."""

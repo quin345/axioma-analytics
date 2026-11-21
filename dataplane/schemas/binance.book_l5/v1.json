@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.book_l5 v1",
+  "description": "Top-of-book (up to 5 levels per side, best first) of the collector's locally synced book; derived by the collector, one message per applied depth diff that changed any of the top-5 prices or quantities (the first after every (re)sync always). ts_exch = T, ts_event = E of that diff, ts_recv = its receipt. key <SYMBOL>:<final_update_id>. mid and microprice are absent when a side is empty.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "final_update_id": {
+      "type": "integer"
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "maxItems": 5
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "maxItems": 5
+    },
+    "bid_qty_sum_5": {
+      "type": "number"
+    },
+    "ask_qty_sum_5": {
+      "type": "number"
+    },
+    "mid": {
+      "type": "number"
+    },
+    "microprice": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "symbol",
+    "final_update_id",
+    "bids",
+    "asks",
+    "bid_qty_sum_5",
+    "ask_qty_sum_5"
+  ],
+  "additionalProperties": true
+}

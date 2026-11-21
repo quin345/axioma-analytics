@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "binance.depth_update v1",
-  "description": "One depthUpdate diff; one bn_depth_update row per level (qty 0 = removed). key <SYMBOL>:<u>.",
+  "description": "LEGACY, no longer produced since 2026-11-21 (kept so retained messages still decode). One depthUpdate diff; one bn_depth_update row per level (qty 0 = removed). key <SYMBOL>:<u>.",
   "type": "object",
   "properties": {
     "symbol": {

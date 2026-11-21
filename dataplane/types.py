@@ -35,15 +35,22 @@ def _spec(name, stream, prefix, instrument, ts_exch_required=True):
 
 TYPES = {t.name: t for t in (
     _spec("binance.book_ticker", "MD_BINANCE", "md", _sym),
+    _spec("binance.book_l5", "MD_BINANCE", "md", _sym),
+    # legacy: no longer produced (2026-11-21), kept so retained stream messages still decode; the
+    # qdb-writer skips them (rows.questdb has no builder)
     _spec("binance.depth_update", "MD_BINANCE", "md", _sym),
     _spec("binance.agg_trade", "MD_BINANCE", "md", _sym),
     _spec("binance.mark_price", "MD_BINANCE", "md", _sym),
     _spec("binance.depth_snapshot", "MD_BINANCE", "md", _sym),
-    _spec("binance.book_l2", "MD_BINANCE", "md", _sym),
+    _spec("binance.book_l2", "MD_BINANCE", "md", _sym),     # legacy, see above
     _spec("binance.collector_event", "OPS", "ops", _sym, ts_exch_required=False),
     _spec("ctrader.depth", "MD_CTRADER", "md", _ct),
     _spec("ctrader.spot", "MD_CTRADER", "md", _ct),
 )}
+
+
+# Types no longer produced (still decodable): they have no golden sample / QuestDB layout.
+LEGACY = frozenset({"binance.depth_update", "binance.book_l2"})
 
 
 def subject_for(type_, payload):

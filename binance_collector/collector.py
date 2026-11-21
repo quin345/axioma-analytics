@@ -139,13 +139,15 @@ class Collector:
         p = parse_message(raw, recv_ns)
         if p.kind is None or p.symbol not in self.syncs:
             return
-        self.sink.market(raw, recv_ns, p.rows)
         if p.kind != "depth":
+            self.sink.market(raw, recv_ns, p.rows)
             return
+        # depth diffs are not stored (no bn_depth_update): they only keep the local book in sync
         self.last_depth[p.symbol] = time.monotonic()
         status, row = self.syncs[p.symbol].on_event(p.depth)
         if status == "applied":
-            self.sink.l2(row)
+            if row is not None:        # None: top 5 unchanged since the last emitted row
+                self.sink.l5(row)
         elif status == "gap":
             self.sink.event(p.symbol, "resync", self.syncs[p.symbol].gap_reason)
 
@@ -195,7 +197,7 @@ class Collector:
             await asyncio.sleep(0.3)
             return
         self.sink.snapshot(sym, snap, recv_us)
-        self.sink.l2_many(rows)
+        self.sink.l5_many(rows)
         self.sink.event(sym, "snapshot", f"synced lastUpdateId={L} replayed={len(rows)}")
 
     async def drift_check(self, sym):

@@ -17,12 +17,12 @@ Spec = namedtuple("Spec", "fabric_table columns pk")
 # QuestDB column name -> Fabric column name
 _RENAME = {"event_ts": "ts_event", "recv_ts": "ts_recv"}
 
-def _l2_columns():
+def _l5_columns():
     cols = [("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("final_update_id", I8)]
     for side in ("bid", "ask"):
         for kind in ("px", "qty"):
-            cols += [(f"{side}_{kind}_{i}", F8) for i in range(1, 11)]
-    return cols + [("bid_qty_sum_10", F8), ("ask_qty_sum_10", F8), ("mid", F8), ("microprice", F8)]
+            cols += [(f"{side}_{kind}_{i}", F8) for i in range(1, 6)]
+    return cols + [("bid_qty_sum_5", F8), ("ask_qty_sum_5", F8), ("mid", F8), ("microprice", F8)]
 
 
 SPECS = {
@@ -34,14 +34,10 @@ SPECS = {
         ("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("agg_id", I8),
         ("price", F8), ("qty", F8), ("first_trade_id", I8), ("last_trade_id", I8),
         ("is_buyer_maker", BOOL)], ("symbol", "agg_id")),
-    "bn_depth_update": Spec("market.bn_depth_update", [
-        ("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("first_update_id", I8),
-        ("final_update_id", I8), ("prev_final_update_id", I8), ("side", STR), ("price", F8),
-        ("qty", F8)], ("symbol", "final_update_id", "side", "price")),
     "bn_depth_snapshot": Spec("market.bn_depth_snapshot", [
         ("ts", TS), ("ts_recv", TS), ("symbol", STR), ("snapshot_id", I8), ("side", STR),
         ("level", I4), ("price", F8), ("qty", F8)], ("symbol", "snapshot_id", "side", "level")),
-    "bn_book_l2": Spec("market.bn_book_l2", _l2_columns(), ("symbol", "final_update_id")),
+    "bn_book_l5": Spec("market.bn_book_l5", _l5_columns(), ("symbol", "final_update_id")),
     "bn_mark_price": Spec("market.bn_mark_price", [
         ("ts", TS), ("ts_recv", TS), ("symbol", STR), ("mark_px", F8), ("index_px", F8),
         ("est_settle_px", F8), ("funding_rate", F8), ("next_funding_ts", TS)],

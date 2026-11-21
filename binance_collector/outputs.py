@@ -56,11 +56,11 @@ class BusSink:
         except Exception as e:
             self._fail("market", e)
 
-    def l2(self, row):
+    def l5(self, row):
         try:
-            self.md.publish_event(self._ad.binance_book_l2(row), row.columns["recv_ts"])
+            self.md.publish_event(self._ad.binance_book_l5(row), row.columns["recv_ts"])
         except Exception as e:
-            self._fail("book_l2", e)
+            self._fail("book_l5", e)
 
     def snapshot(self, symbol, snap, recv_us):
         try:
@@ -95,28 +95,28 @@ class Outputs:
         self.qdb, self.bus = qdb, bus
 
     def market(self, raw, recv_ns, rows):
-        """One parsed websocket message: its bn_* rows (book_ticker, agg_trade, mark_price, depth)."""
+        """One parsed websocket message: its bn_* rows (book_ticker, agg_trade, mark_price)."""
         if self.qdb:
             self.qdb.put_many(rows)
         if self.bus:
             self.bus.market(raw, recv_ns)
 
-    def l2(self, row):
-        """A bn_book_l2 row derived from the synced book."""
+    def l5(self, row):
+        """A bn_book_l5 row derived from the synced book (only emitted when the top 5 changed)."""
         if self.qdb:
             self.qdb.put(row)
         if self.bus:
-            self.bus.l2(row)
+            self.bus.l5(row)
 
-    def l2_many(self, rows):
+    def l5_many(self, rows):
         for r in rows:
-            self.l2(r)
+            self.l5(r)
 
     def snapshot(self, symbol, snap, recv_us):
         if self.qdb:
             self.qdb.put_many(snapshot_rows(symbol, snap, recv_us))
         if self.bus:
-            self.bus.snapshot(symbol, snap, recv_us)
+            self.bus.snapshot(symbol, snap, recv_us)     # the adapter keeps the top 5 levels
 
     def event(self, symbol, kind, detail=""):
         at_us = time.time_ns() // 1000     # one timestamp for both copies (they must compare equal)

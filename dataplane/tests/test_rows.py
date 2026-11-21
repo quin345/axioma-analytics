@@ -34,9 +34,9 @@ def test_binance_message_gives_identical_rows(name):
     assert format_rows(new) == old_format_rows(old)       # identical ILP bytes
 
 
-def test_depth_update_row_count_and_sides():
-    rows = _via_bus(g.WS["binance.depth_update"], g.RECV_NS)
-    assert [r.symbols["side"] for r in rows] == ["bid", "bid", "ask"]
+def test_depth_update_is_not_stored_or_published():
+    assert parse_message(g.WS["binance.depth_update"], g.RECV_NS).rows == []
+    assert adapters.binance_from_ws(g.WS["binance.depth_update"], g.RECV_NS) == []
 
 
 def test_snapshot_rows_identical():
@@ -107,13 +107,14 @@ def test_table_names_mapping_for_shadow_tables():
 
 
 def test_row_keys_match_questdb_upsert_keys():
-    for name in ("binance.book_ticker", "binance.agg_trade", "binance.depth_update",
+    for name in ("binance.book_ticker", "binance.agg_trade", "binance.book_l5",
                  "binance.depth_snapshot", "binance.mark_price", "ctrader.depth", "ctrader.spot"):
         rows = qdb_rows(g.envelope(name))
         keys = [row_key(r) for r in rows]
         assert len(set(keys)) == len(keys)                         # no collisions inside a message
         assert keys == [row_key(r) for r in qdb_rows(g.envelope(name))]   # replay -> same keys
-    assert KEYS["bn_depth_update"] == ("ts", "symbol", "final_update_id", "side", "price")
+    assert KEYS["bn_book_l5"] == ("ts", "symbol", "final_update_id")
+    assert "bn_depth_update" not in KEYS and "bn_book_l2" not in KEYS
     # the keys equal the DEDUP UPSERT KEYS in binance_collector/schema.py
     from binance_collector.schema import TABLES
     for t, k in KEYS.items():
@@ -122,24 +123,23 @@ def test_row_keys_match_questdb_upsert_keys():
 
 
 def test_replay_is_idempotent_under_row_keys():
-    env = g.envelope("binance.depth_update")
+    env = g.envelope("binance.depth_snapshot")
     seen = {}
     for _ in range(3):
         for r in qdb_rows(env):
             seen[row_key(r)] = r
-    assert len(seen) == 3
+    assert len(seen) == 4
 
 
 # ---- Arrow / Fabric layout --------------------------------------------------------
 def test_arrow_layouts():
     import pyarrow as pa
-    t = fa.to_arrow("bn_depth_update", qdb_rows(g.envelope("binance.depth_update")))
-    assert t.num_rows == 3
-    assert t.column_names == ["ts", "ts_event", "ts_recv", "symbol", "first_update_id", "final_update_id",
-                              "prev_final_update_id", "side", "price", "qty"]
+    t = fa.to_arrow("bn_depth_snapshot", qdb_rows(g.envelope("binance.depth_snapshot")))
+    assert t.num_rows == 4
+    assert t.column_names == ["ts", "ts_recv", "symbol", "snapshot_id", "side", "level", "price", "qty"]
     assert t.schema.field("ts").type == pa.timestamp("us")
-    assert t["ts"][0].as_py().isoformat() == "2026-11-20T14:26:05.097000"
-    assert t["side"].to_pylist() == ["bid", "bid", "ask"] and t["qty"].to_pylist() == [0.0, 2.0, 1.5]
+    assert t["side"].to_pylist() == ["bid", "bid", "ask", "ask"]
+    assert "bn_depth_update" not in fa.SPECS and "bn_book_l2" not in fa.SPECS
     c = fa.to_arrow("ct_depth", qdb_rows(g.envelope("ctrader.depth")))
     assert c.num_rows == 1 and c["event_seq"][0].as_py() == 5021 and c["valid"][0].as_py() is True
     assert json.loads(c["asks"][0].as_py()) == [[2630.45, 4.0], [2630.6, 5.0]]
@@ -168,5 +168,15 @@ def test_arrow_values_equal_questdb_row_values_for_every_type():
 
 
 def test_group_by_table_maps_shadow_names_back():
-    rows = qdb_rows(g.envelope("binance.depth_update"), {"bn_depth_update": "bn_depth_update_v2"})
-    assert list(fa.group_by_table(rows, {"bn_depth_update": "bn_depth_update_v2"})) == ["bn_depth_update"]
+    rows = qdb_rows(g.envelope("binance.book_l5"), {"bn_book_l5": "bn_book_l5_v2"})
+    assert list(fa.group_by_table(rows, {"bn_book_l5": "bn_book_l5_v2"})) == ["bn_book_l5"]
+
+
+def test_snapshot_keeps_only_the_top_five_levels_per_side():
+    snap = {"lastUpdateId": 9, "T": 1000,
+            "bids": [[str(100 - i), "1"] for i in range(1000)], "asks": [[str(101 + i), "2"] for i in range(1000)]}
+    old = snapshot_rows("XAUUSDT", snap, g.RECV_US)
+    ev = adapters.binance_snapshot("XAUUSDT", snap, g.RECV_US)
+    assert len(old) == 10 and len(ev.payload["bids"]) == len(ev.payload["asks"]) == 5
+    assert [r.columns["level"] for r in old if r.symbols["side"] == "ask"] == [1, 2, 3, 4, 5]
+    assert max(r.columns["price"] for r in old if r.symbols["side"] == "bid") == 100.0
