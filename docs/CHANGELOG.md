@@ -5,6 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### acgmarkets collector retired (owner decision)
+- Stopped and disabled `ctrader-collector@acgmarkets-49208255-XAUUSD` at 08:20 UTC. The data is redundant and there are no plans to trade with that broker.
+- Its env file, which holds broker credentials, moved to `/etc/ctrader-collector/disabled/`. It is kept, not deleted, and the status page no longer lists the collector.
+- The daily `ct_tick` top-up now fetches icmarketssc only (`run_all.sh` takes a `BROKERS` override).
+- acgmarkets history stays available for research: `agg_dom` 2026-11-05 → 2026-11-21 08:20, and `ct_tick` 2025-12-11 → 2026-11-20, also going into Fabric.
+- None of the bots used it; they trade the icmarketssc demo account.
+
 ### Bot outage fixed; P3 parallel run started
 - **Incident at 07:18–08:05 UTC.** The cTrader demo server closed every connection, then answered `CANT_ROUTE_REQUEST` at login. The bots treated that as a permanent refusal (exit 2, never restarted), so all five stayed down 47 minutes. They were restarted by hand at 08:05.
 - **Fix merged** (`fix/transient-broker-errors`, 411 tests):
