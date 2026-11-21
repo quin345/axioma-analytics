@@ -5,6 +5,20 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Wide Binance study merged; cleanup
+- Merged `research/binance-wide-hypotheses` as `research/binance_wide/`: 59 pre-registered hypotheses tested on Tier A (`ct_tick`, 2025-12-11..2026-10-31).
+- Finding: Binance activity predicts the next minute's CFD quote rate (H48) and realised vol (H46, and H30 for open-interest change).
+- Finding: no direction effect survives costs.
+- Finding: the CFD reopens at the perp price after closures, with no tradeable drift afterwards.
+- Six tests are sealed in two hashed seals for data from 2026-11-21, runnable from 2027-01-08.
+- Fixed the Binance `metrics` look-ahead: a row stamped X describes [X, X+5 min), so it is now usable from X + 6 min. The fix also applies to `research/binance1m` B7, whose earlier (null) result is void. The 1-minute study is being rerun.
+- Late-fill fix deployed to ax1m, ax5m and ax15m at 03:10 UTC. ax30m and ax1h restart once flat.
+- Daily `ct_tick` top-up cron: approved by the owner and merged, but the session's permission guard blocked installing it into `/etc/cron.d`. The owner installs it.
+- Lost and regenerated: removing worktrees also deleted their gitignored `research/output/*`.
+  - The execution report was regenerated.
+  - The binance1m report is being regenerated.
+  - `CLAUDE.md` now requires moving gitignored outputs and caches to the main checkout before removing a worktree.
+
 ### Late-fill fix (merged and deployed)
 - **Root cause** of the 2026-11-20 ax1m BTCUSD defect, from the journal and the log. It was not a broker cancel
   of the market order:

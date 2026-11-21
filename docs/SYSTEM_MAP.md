@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 03:30 UTC
+Last updated: 2026-11-21 03:35 UTC
 
 ---
 
@@ -59,6 +59,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m, ax15m, ax30m, ax1h | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 | every 5 min | `python -m tools.trade_warehouse sync`: all journals → QuestDB `at_*` | `/etc/cron.d/axioma-trade-warehouse` = `deploy/axioma-trade-warehouse.cron` |
 | Monday 06:00 | `python -m tools.trade_warehouse scorecard` → `/var/log/axioma/execution-scorecard.log` | same file |
+| 03:23 daily (**not installed yet**, §8) | `tools/ctrader_backfill/run_all.sh` for the last 7 days → `ct_tick` | `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
 
 ## 4. Data stores
 
@@ -68,7 +69,9 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
 | QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_depth_update`, `bn_depth_snapshot`, `bn_book_l2`, `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → 2026-11-20, ≈ 202 M rows; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | binance collectors, tick backfill, trade-warehouse sync | research, scorecard, execution report |
 | Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
-| Research cache | `research/leadlag/cache` (gitignored) | Binance archive downloads, Kusto pulls | research | research |
+| Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache` (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
+| Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
+| Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 
@@ -88,6 +91,8 @@ Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verd
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
 clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below the minimum edge).
 
+**Weekend restart note:** a bot restarted while XAUUSD is closed warms up BTCUSD only (ax1m looks back ~3 h); its XAUUSD features rebuild live after the reopen (~1 h without XAUUSD signals on ax1m).
+
 **Known data issue:** ax1m trade 58 (2026-11-20 ~17:35, position 699530769) carries another position's P&L because of the since-fixed late-fill bug; the real close of 699530769 is unrecorded. Exclude it or correct it from broker deal history.
 
 ## 6. Workstreams
@@ -98,25 +103,18 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Research timeframes | 15m/30m/1h screens (4 h feature windows) | merged | done; no tradeable edge, 1h too thin | — |
 | Lead-lag study | Does Binance lead the CFD? | merged | done: **no tradeable lead** | rerun on live icmarketssc ~2026-12-04 |
 | 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
-| Wide Binance hypotheses | ≥40 hypotheses, 10 families | `research/binance-wide-hypotheses` | **running** | confirmation on data from 2026-11-21 |
-| cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done to 2026-11-20; not topped up daily (decision §8) | — |
+| Wide Binance hypotheses | 59 pre-registered hypotheses, 10 families, 11 months of CFD ticks | merged (`research/binance_wide/`) | done: Binance predicts next-minute CFD **activity and volatility**, not direction; reopen gaps track the perp but nothing tradeable | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
+| cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done to 2026-11-20 | daily top-up cron merged, install pending (§8) |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
-| Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment once the fix is in |
-| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed 2026-11-21 (all five bots) | watch risk events `late_fill` / `untracked_*` |
+| Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
+| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed 2026-11-21 03:10 (ax1m, ax5m, ax15m); ax30m and ax1h restart when flat | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed; it has no uncommitted changes. Pending branches (each merged and deployed
-after review and tests — owner approved 2026-11-20):
-
-```mermaid
-flowchart LR
-  M --> BW[research/binance-wide-hypotheses]
-```
-
-Only `research/binance-wide-hypotheses` is pending.
+`main` = what is deployed; no uncommitted changes and no pending branches. (Two `worktree-bridge-cse_*`
+worktrees predate this work and are not part of it.)
 
 ## 8. Open decisions
 
@@ -124,14 +122,16 @@ Only `research/binance-wide-hypotheses` is pending.
 |---|---|---|---|
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
-| Daily `ct_tick` top-up cron | `tools/ctrader_backfill/run_all.sh` for the last 7 days at 03:23 UTC: read-only Open API, one connection, broker creds from `/etc/ctrader-collector` | owner | open (not installed) |
-| Wire any Binance factor into a bot | none today; candidates B8 (sizing), B9a (filter) | live reruns | ~2026-12-12 |
+| Install the daily `ct_tick` top-up cron | owner approved 2026-11-21; the session's permission guard blocks writing `/etc/cron.d`, so the owner runs: `install -m 644 deploy/axioma-ctrader-backfill.cron /etc/cron.d/axioma-ctrader-backfill && install -m 644 deploy/axioma-ctrader-backfill.logrotate /etc/logrotate.d/axioma-ctrader-backfill` | owner | before 2027-01-08 (confirmation) |
+| Wire any Binance factor into a bot | no entry signal; candidates for sizing / stops / spread guard: Binance activity → next-minute CFD vol and quote rate (H46/H48, B8), OI change → vol (H30); filter B9a/H54 weak | sealed confirmation | 2027-01-08 |
+| Correct ax1m trade 58 | needs broker deal history for position 699530769 | owner | open |
 | QuestDB retention | e.g. keep `bn_depth_update` N days, others longer | owner | within ~3 weeks |
 | Local receive time in cTrader collector | add `recv_ts` (changes `agg_dom` contract) | owner | open |
 
 ## 9. Key findings in force
 
 - Binance XAUUSDT and the XAUUSD CFD carry one price; sub-second offsets are at the broker-clock noise floor. No Binance factor makes the 1m bot's entry profitable.
+- Binance activity (volume, trade count, |OI change|) predicts the next minute's CFD quote rate and realised vol (validation t 7–30, also on acgmarkets); no direction effect survives the ~0.2 bp icmarketssc round trip; the CFD reopens at the perp price after closures (weekend beta 0.95) with no tradeable drift after.
 - The 1m bot's base signal loses ≈ −0.8 to −1.05 bp per trade after costs in simulation.
 - Screens on 15m/30m agree in sign with 5m/1m (reversal / POC reversion) but no edge survives costs; 1h has too few blocks.
 - Execution (first live day): controllable costs ≈ −1.4 bp/trade (ax1m: entry delay −0.42, spread −0.50, slippage −0.23, commission −0.44) against a per-trade sd of 25–50 bp; outcome is driven by the edge and stop-outs. Levers are worth ≤ ~1 bp each and need paired tests. Maker entry/exit lose to adverse selection in replay.
@@ -148,5 +148,6 @@ Only `research/binance-wide-hypotheses` is pending.
 | Status page | `docs/system-status.md` |
 | Research pipeline | `research/README.md` |
 | Binance collector | `binance_collector/README.md`, `binance_collector/SCHEMA.md` |
-| Lead-lag / Binance factors | `research/leadlag/INTERPRETATION.md`, `research/binance1m/FINDINGS.md` |
+| Lead-lag / Binance factors | `research/leadlag/INTERPRETATION.md`, `research/binance1m/FINDINGS.md`, `research/binance_wide/FINDINGS.md`, `research/binance_wide/PREREGISTRATION.md` |
+| Historical cTrader ticks | `tools/ctrader_backfill/README.md` |
 | Working rules | `CLAUDE.md` |

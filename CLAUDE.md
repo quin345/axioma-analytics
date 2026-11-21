@@ -51,6 +51,9 @@ branch. Never edit the main checkout (`/root/axioma-analytics`, branch `main`) d
   `architect`) need no worktree.
 - **Integrate:** review the child's diff in its worktree, run the tests there, then merge
   its branch into `main` (only when the user asks for commits/merges).
+- **Before removing a worktree,** move its gitignored results to the same paths in the main
+  checkout (`research/output/*`, `research/*/cache`, tool checkpoints such as
+  `tools/ctrader_backfill/checkpoint.jsonl`): `git worktree remove` deletes them.
 - **Clean up:** after a branch is merged or abandoned, `git worktree remove <path>` and
   delete the branch.
 - **Gitignored runtime files are not in a worktree.** Use absolute paths to the main
