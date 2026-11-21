@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 03:35 UTC
+Last updated: 2026-11-21 03:40 UTC
 
 ---
 
@@ -108,7 +108,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
-| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed 2026-11-21 03:10 (ax1m, ax5m, ax15m); ax30m and ax1h restart when flat | watch risk events `late_fill` / `untracked_*` |
+| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order

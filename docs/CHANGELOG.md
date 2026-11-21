@@ -11,12 +11,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Finding: no direction effect survives costs.
 - Finding: the CFD reopens at the perp price after closures, with no tradeable drift afterwards.
 - Six tests are sealed in two hashed seals for data from 2026-11-21, runnable from 2027-01-08.
-- Fixed the Binance `metrics` look-ahead: a row stamped X describes [X, X+5 min), so it is now usable from X + 6 min. The fix also applies to `research/binance1m` B7, whose earlier (null) result is void. The 1-minute study is being rerun.
-- Late-fill fix deployed to ax1m, ax5m and ax15m at 03:10 UTC. ax30m and ax1h restart once flat.
+- Fixed the Binance `metrics` look-ahead: a row stamped X describes [X, X+5 min), so it is now usable from X + 6 min. The fix also applies to `research/binance1m` B7, whose earlier (null) result is void. The 1-minute study was rerun with the fix and its conclusions are unchanged: B7 null, B8 confirmed (holdout partial IC 0.048, p 0.001).
+- Late-fill fix deployed on all five bots: ax1m, ax5m and ax15m at 03:10 UTC; ax30m and ax1h at 03:31 UTC, each restarted when flat. No untracked-position or late-fill events since.
 - Daily `ct_tick` top-up cron: approved by the owner and merged, but the session's permission guard blocked installing it into `/etc/cron.d`. The owner installs it.
 - Lost and regenerated: removing worktrees also deleted their gitignored `research/output/*`.
   - The execution report was regenerated.
-  - The binance1m report is being regenerated.
+  - The binance1m report was regenerated.
   - `CLAUDE.md` now requires moving gitignored outputs and caches to the main checkout before removing a worktree.
 
 ### Late-fill fix (merged and deployed)
