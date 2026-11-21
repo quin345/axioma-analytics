@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from contextlib import nullcontext
@@ -74,9 +75,10 @@ class AlreadyDone(Abort):
 
 class Recreate:
     def __init__(self, db, table, ttl_h=p9.TTL_H, out=print, now=p9.utcnow, wait=p9.wait_applied,
-                 unit_active=p9.unit_active, lock=p9.held_lock, writer_check=True, lock_wait_s=900.0):
+                 unit_active=p9.unit_active, lock=p9.held_lock, writer_check=True, lock_wait_s=900.0, lock_file=None):
         self.db, self.t, self.ttl_h, self.out, self.now, self.wait = db, table, ttl_h, out, now, wait
         self.unit_active, self.lock, self.writer_check, self.lock_wait_s = unit_active, lock, writer_check, lock_wait_s
+        self.lock_file = lock_file
         self.staging = table + p9.STAGING_SUFFIX
         self.old = table + p9.OLD_SUFFIX
         self.report = dict(table=table, staging=self.staging, old=self.old, dry_run=bool(db.dry_run), sql=[])
@@ -114,6 +116,8 @@ class Recreate:
     def writer_guard(self):
         """Context that guarantees nothing writes the table: a held flock (at_*), or a stopped unit."""
         kind, name = p9.writer_of(self.t)
+        if kind == "lock" and self.lock_file:
+            name = self.lock_file
         self.report["writer"] = dict(kind=kind, name=name)
         if kind == "lock":
             if self.db.dry_run:
@@ -251,9 +255,13 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ttl-h", type=int, default=p9.TTL_H)
     ap.add_argument("--no-writer-check", action="store_true",
-                    help="skip the systemctl is-active check (only when the writer is stopped some other way)")
+                    help="skip the systemctl is-active check (only when the writer is stopped some other way; also used "
+                         "to rehearse against a scratch QuestDB while the real writer runs)")
+    ap.add_argument("--lock-file", help="REHEARSAL ONLY: hold this flock file instead of the trade-warehouse cron's "
+                    "(a scratch QuestDB must not make the production cron skip a run)")
     ap.add_argument("--lock-wait-s", type=float, default=900.0, help="at_*: how long to wait for a running sync")
-    ap.add_argument("--questdb", default="http://127.0.0.1:9000")
+    ap.add_argument("--questdb", default=os.environ.get("QUESTDB_HTTP", "http://127.0.0.1:9000"),
+                    help="QuestDB HTTP base (env QUESTDB_HTTP, as qdb_retention and check_p9)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.ttl_h != p9.TTL_H:
@@ -261,7 +269,8 @@ def main(argv=None) -> int:
     out = (lambda *_: None) if a.json else (lambda s: print(s, flush=True))
     db = p9.Admin(a.questdb, dry_run=a.dry_run, log=out)
     table = p9.parse_tables(a.table)[0]
-    r = Recreate(db, table, a.ttl_h, out, writer_check=not a.no_writer_check, lock_wait_s=a.lock_wait_s)
+    r = Recreate(db, table, a.ttl_h, out, writer_check=not a.no_writer_check, lock_wait_s=a.lock_wait_s,
+                 lock_file=a.lock_file)
     try:
         rep = r.run(a.step)
         rc = 0
