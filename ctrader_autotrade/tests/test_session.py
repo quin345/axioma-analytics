@@ -268,10 +268,12 @@ def test_callback_exception_does_not_break_dispatch(env):
     assert len(rec.of("on_execution")) == 1
 
 
-def test_handshake_timeout_retries_then_safe(env):
+def test_handshake_timeout_retries_then_backs_off(env):
     s, fake, clock, rec, _ = env()
     from twisted.internet import defer
     calls = []
+    transient = []
+    s.on_transient = lambda *a: transient.append(a)
 
     def flaky(m):
         calls.append(1)
@@ -282,7 +284,9 @@ def test_handshake_timeout_retries_then_safe(env):
     clock.advance(5)
     assert len(calls) == 2
     clock.advance(5)
-    assert len(calls) == 3 and "failed 3 times" in rec.of("on_safe")[0][0]
+    # since 2026-11-21: three timeouts are a transient failure (backoff, bounded by the give-up), not SAFE
+    assert len(calls) == 3 and not rec.of("on_safe")
+    assert transient and transient[-1][0] == "HANDSHAKE_TIMEOUT"
 
 
 def test_in_flight_request_fails_on_disconnect(env):
@@ -432,3 +436,29 @@ def test_no_trading_while_reconnecting(env):
         s.send(oa.ProtoOANewOrderReq(symbolId=1))
     with pytest.raises(TradingRefused):
         s.send(oa.ProtoOAAmendPositionSLTPReq(positionId=1))
+
+
+def test_already_logged_in_at_app_auth_continues_handshake(env):
+    """Incident 2026-11-21 08:43: an app-auth retry got ALREADY_LOGGED_IN (the earlier attempt timed out
+    locally but was accepted). That means authorised: continue with account auth, never refuse."""
+    s, fake, clock, rec, _ = env()
+    install_happy(fake)
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("ALREADY_LOGGED_IN"))
+    fake.connect()
+    assert not rec.of("on_refused")
+    assert s.ready
+
+
+def test_reconnects_during_a_streak_honour_the_backoff(env):
+    """The server drops the link after CANT_ROUTE_REQUEST; reconnects must not re-run auth every few seconds."""
+    s, fake, clock, rec, _ = env()
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("CANT_ROUTE_REQUEST"))
+    for _ in range(3):
+        fake.connect()
+        fake.disconnect("server closed")
+    n_before = sum(1 for m in fake.sent if type(m).__name__ == "ProtoOAApplicationAuthReq")
+    fake.connect()                       # reconnect inside the streak: no immediate auth
+    n_after = sum(1 for m in fake.sent if type(m).__name__ == "ProtoOAApplicationAuthReq")
+    assert n_after == n_before
+    clock.advance(400)                   # after the backoff it tries again
+    assert sum(1 for m in fake.sent if type(m).__name__ == "ProtoOAApplicationAuthReq") > n_after
