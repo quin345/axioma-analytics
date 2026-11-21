@@ -1,8 +1,9 @@
 # Data platform: target architecture
 
-Status: **design proposal, for owner review**. Written 2026-11-21 (branch `docs/data-platform-design`).
-Nothing in here is deployed. The current state is in [SYSTEM_MAP.md](SYSTEM_MAP.md). Owner decisions
-are listed in §11. None of them is assumed.
+Status: **design approved by the owner on 2026-11-21 (D1–D10, §11)**. Written 2026-11-21 (branch
+`docs/data-platform-design`). **P2 (bus + library) is built and soak-tested on branch `feat/dataplane-bus`;
+the only thing running is the idle `nats` container.** Everything else is still design. The current state
+is in [SYSTEM_MAP.md](SYSTEM_MAP.md).
 
 ## 0. Summary
 
@@ -465,7 +466,7 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 |---|---|---|---|---|---|
 | **P0** Verify | U1, U2, U3 (on a real table), U5 (scratch QuestDB container), U6 | scout (U1, U2, U6), architect (U3, U5) | findings written into this doc | — | none |
 | **P1** History in Fabric | the running dump: `ct_tick`, `bn_*`, `at_*`, `metrics_*`, archive → Fabric with per-day count and checksum in `meta.load_log` | implementer (running) | 100 % of table-days verified | drop the Fabric tables | none |
-| **P2** Bus + library | JetStream container (127.0.0.1, file store, limits §3.1), `dataplane/` envelope, schemas, row builders, tests; soak at 10 k msg/s synthetic; restart survival | implementer | soak passes; no service touched | `docker rm`; delete package | **D1** |
+| **P2** Bus + library | JetStream container (127.0.0.1, file store, limits §3.1), `dataplane/` envelope, schemas, row builders, tests; soak at 10 k msg/s synthetic; restart survival | implementer | soak passes; no service touched. **Status 2026-11-21: PASSED** on branch `feat/dataplane-bus` (not merged): `nats:2.15.2` container running on 127.0.0.1, streams provisioned, 10 k msg/s x 120 s soak with 0 loss and p99 177 ms, restart test with 0 loss (see `dataplane/README.md`, CHANGELOG) | `docker rm`; delete package | **D1** (approved 2026-11-21) |
 | **P3** Binance via bus | collector `SINK=bus` (single write); `qdb-writer` → shadow tables `bn_*_v2` for 48 h while the collector **temporarily** also writes directly; then the collector goes bus-only and the writer targets `bn_*` | implementer | per-minute counts equal; key sets equal; visibility p99 < 500 ms; collector restart and writer restart both lose nothing | `SINK=questdb` env and restart (one line) | none |
 | **P4** Fabric shipper | `fabric-shipper` for `bn_*` + ops → `market.*` (Arrow bulk copy, PK `IGNORE_DUP_KEY` or stage + anti-join per D3), `meta.ship_offset` | implementer (+ architect review of the idempotency) | 3 days of hourly counts equal to QuestDB; 2 h forced stop catches up | stop the service; the bus retains | **D2, D3** |
 | **P5** cTrader via bus | `BusSink` in the collector (other repo) + `ts_recv` (D5) + optional spot stream (D6); `es-forwarder` → existing Eventstream; `qdb-writer` → `ct_depth`; shipper → `market.ct_depth`; one-off `agg_dom` history → `market.ct_depth` | architect (Twisted + asyncio bridge) then implementer | `agg_dom` per-stream, per-minute counts and `eventId` sets unchanged over 48 h; Kusto lag p50 within +50 ms; `ct_depth` key set equals `agg_dom` | collector env back to the Event Hub sink; restart when the market is closed | **D5, D6** |
@@ -483,6 +484,8 @@ shipper part after P4); P6 after P5; P7a–d after P4 (P7d also after P5), in pa
 P9 last; P10 any time after P9.
 
 ## 11. Owner decisions
+
+All of D1–D10 were approved by the owner on 2026-11-21 (D1: local NATS JetStream on this host).
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|

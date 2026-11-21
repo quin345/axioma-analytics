@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ctrader.depth v1",
+  "description": "Exactly the JSON body the collector sends to Event Hub today (collector/aggregate.py + bids/asks). key = eventId = <account>-<symbolId>-<eventSeq>. ts_exch = latest spot timestamp (ts_exch_src = last_spot).",
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string"
+    },
+    "timestamp": {
+      "type": "string"
+    },
+    "eventSeq": {
+      "type": "integer"
+    },
+    "eventDate": {
+      "type": "string"
+    },
+    "total_bid": {
+      "type": "number"
+    },
+    "total_ask": {
+      "type": "number"
+    },
+    "best_bid": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "best_ask": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "imbalance": {
+      "type": "number"
+    },
+    "imbalance_ratio": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vwap_bid": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vwap_ask": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vwap_spread": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "rel_spread": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "rel_vwap_spread": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "broker": {
+      "type": "string"
+    },
+    "ctidTraderAccountId": {
+      "type": "string"
+    },
+    "symbolId": {
+      "type": "string"
+    },
+    "valid": {
+      "type": "boolean"
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  },
+  "required": [
+    "eventId",
+    "timestamp",
+    "eventSeq",
+    "eventDate",
+    "total_bid",
+    "total_ask",
+    "best_bid",
+    "best_ask",
+    "imbalance",
+    "imbalance_ratio",
+    "vwap_bid",
+    "vwap_ask",
+    "vwap_spread",
+    "rel_spread",
+    "rel_vwap_spread",
+    "broker",
+    "ctidTraderAccountId",
+    "symbolId",
+    "valid",
+    "bids",
+    "asks"
+  ],
+  "additionalProperties": true
+}

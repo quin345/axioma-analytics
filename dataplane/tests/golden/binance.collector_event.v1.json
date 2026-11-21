@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "binance.collector_event",
+  "sv": 1,
+  "key": "XAUUSDT:resync:1795184745700123",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": null,
+  "ts_event": null,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "kind": "resync",
+    "detail": "pu=9 != previous u=8"
+  }
+}

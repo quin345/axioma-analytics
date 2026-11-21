@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "type": "ctrader.depth",
+  "sv": 1,
+  "key": "49208255-136-5021",
+  "src": "ctrader-collector@acgmarkets-136",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795168801234000,
+  "ts_exch_src": "last_spot",
+  "ts_event": null,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "eventId": "49208255-136-5021",
+    "timestamp": "2026-11-20T10:00:01.234000+00:00",
+    "eventSeq": 5021,
+    "eventDate": "2026-11-20",
+    "total_bid": 12.0,
+    "total_ask": 9.0,
+    "best_bid": 2630.15,
+    "best_ask": 2630.45,
+    "imbalance": 3.0,
+    "imbalance_ratio": 0.14285714285714285,
+    "vwap_bid": 2630.0625,
+    "vwap_ask": 2630.5333333333333,
+    "vwap_spread": 0.470833333333303,
+    "rel_spread": 0.00011405543093933282,
+    "rel_vwap_spread": 0.00017900366244660417,
+    "broker": "acgmarkets",
+    "ctidTraderAccountId": "49208255",
+    "symbolId": "136",
+    "valid": true,
+    "bids": [
+      [
+        2630.15,
+        5.0
+      ],
+      [
+        2630.0,
+        7.0
+      ]
+    ],
+    "asks": [
+      [
+        2630.45,
+        4.0
+      ],
+      [
+        2630.6,
+        5.0
+      ]
+    ]
+  }
+}

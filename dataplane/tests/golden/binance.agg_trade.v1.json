@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "type": "binance.agg_trade",
+  "sv": 1,
+  "key": "XAUUSDT:109841043",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184783151000,
+  "ts_event": 1795184783301000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "agg_id": 109841043,
+    "price": 3578.52,
+    "qty": 0.838,
+    "first_trade_id": 252111133,
+    "last_trade_id": 252111134,
+    "is_buyer_maker": true
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.mark_price v1",
+  "description": "markPriceUpdate. ts_exch = ts_event = E (Binance T is the next funding time, carried as next_funding_ts in us). key <SYMBOL>:<E>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "mark_px": {
+      "type": "number"
+    },
+    "index_px": {
+      "type": "number"
+    },
+    "est_settle_px": {
+      "type": "number"
+    },
+    "funding_rate": {
+      "type": "number"
+    },
+    "next_funding_ts": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "symbol",
+    "mark_px",
+    "index_px",
+    "est_settle_px",
+    "funding_rate",
+    "next_funding_ts"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "ctrader.spot",
+  "sv": 1,
+  "key": "49208255-136-1795168801234-77",
+  "src": "ctrader-collector@acgmarkets-136",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795168801234000,
+  "ts_event": null,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "broker": "acgmarkets",
+    "account": "49208255",
+    "symbol_id": "136",
+    "seq": 77,
+    "bid": 2630.15,
+    "ask": 2630.45
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.depth_snapshot v1",
+  "description": "REST /fapi/v1/depth snapshot, levels sorted best first (level = index + 1). ts_exch = T or E or receipt time. key <SYMBOL>:<lastUpdateId>:<ts_recv>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "snapshot_id": {
+      "type": "integer"
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  },
+  "required": [
+    "symbol",
+    "snapshot_id",
+    "bids",
+    "asks"
+  ],
+  "additionalProperties": true
+}

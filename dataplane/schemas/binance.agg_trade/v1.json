@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.agg_trade v1",
+  "description": "aggTrade. ts_exch = T, ts_event = E. key <SYMBOL>:<a>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "agg_id": {
+      "type": "integer"
+    },
+    "price": {
+      "type": "number"
+    },
+    "qty": {
+      "type": "number"
+    },
+    "first_trade_id": {
+      "type": "integer"
+    },
+    "last_trade_id": {
+      "type": "integer"
+    },
+    "is_buyer_maker": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "symbol",
+    "agg_id",
+    "price",
+    "qty",
+    "first_trade_id",
+    "last_trade_id",
+    "is_buyer_maker"
+  ],
+  "additionalProperties": true
+}

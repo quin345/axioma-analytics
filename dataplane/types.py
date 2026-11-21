@@ -1,0 +1,50 @@
+"""Registry of event types: which stream and subject each type uses.
+
+Subjects follow section 3.7: md.<venue>.<kind>.<instrument...>, ops.<venue>.<kind>.<instrument>.
+"""
+import re
+from collections import namedtuple
+
+# subject_fn(payload) -> list of subject tokens after "<prefix>.<venue>.<kind>"
+TypeSpec = namedtuple("TypeSpec", "name stream prefix venue kind instrument ts_exch_required")
+
+_BAD = re.compile(r"[^A-Za-z0-9_\-]")
+
+
+def token(s):
+    """Make one subject token: NATS forbids '.', '*', '>' and whitespace inside a token."""
+    t = _BAD.sub("_", str(s))
+    return t or "_"
+
+
+def _sym(p):
+    return [token(p["symbol"])]
+
+
+def _ct(p):
+    # depth keeps today's agg_dom field names; spot uses snake_case
+    if "ctidTraderAccountId" in p:
+        return [token(p["broker"]), token(p["ctidTraderAccountId"]), token(p["symbolId"])]
+    return [token(p["broker"]), token(p["account"]), token(p["symbol_id"])]
+
+
+def _spec(name, stream, prefix, instrument, ts_exch_required=True):
+    venue, kind = name.split(".", 1)
+    return TypeSpec(name, stream, prefix, venue, kind, instrument, ts_exch_required)
+
+
+TYPES = {t.name: t for t in (
+    _spec("binance.book_ticker", "MD_BINANCE", "md", _sym),
+    _spec("binance.depth_update", "MD_BINANCE", "md", _sym),
+    _spec("binance.agg_trade", "MD_BINANCE", "md", _sym),
+    _spec("binance.mark_price", "MD_BINANCE", "md", _sym),
+    _spec("binance.depth_snapshot", "MD_BINANCE", "md", _sym),
+    _spec("binance.collector_event", "OPS", "ops", _sym, ts_exch_required=False),
+    _spec("ctrader.depth", "MD_CTRADER", "md", _ct),
+    _spec("ctrader.spot", "MD_CTRADER", "md", _ct),
+)}
+
+
+def subject_for(type_, payload):
+    t = TYPES[type_]
+    return ".".join([t.prefix, t.venue, t.kind] + t.instrument(payload))
