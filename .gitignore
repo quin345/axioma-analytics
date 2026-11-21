@@ -38,3 +38,5 @@ research/site/
 
 # Embedding store (separate from webapp/data/axioma.db)
 research/data/
+tools/ctrader_backfill/checkpoint.jsonl
+tools/ctrader_backfill/*.log
