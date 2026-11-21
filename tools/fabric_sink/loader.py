@@ -155,9 +155,20 @@ class Loader:
                     (status, rows_source, rows_target, detail, lid))
 
     def load_slice(self, fab: Fabric, src, sl: Slice, tb: pa.Table) -> tuple[str, int]:
-        """Replace the slice in the target. Returns (status, rows_target). Retries transient errors."""
-        lid = self._log_start(fab, src, sl)
+        """Replace the slice in the target. Returns (status, rows_target). Retries transient errors.
+
+        Sources with never_shrink (QuestDB tables) never replace a slice with FEWER rows than the target holds:
+        after P9 QuestDB keeps 23 h, so a slice planned at the retention edge (a partly evicted day, or a day
+        the shipper filled but the load log never saw) would delete Fabric rows that exist nowhere else. Such a
+        slice returns ("kept", rows in the target) without touching it or the load log."""
         n_src = tb.num_rows
+        if getattr(src, "never_shrink", False):
+            have = int(fab.scalar(count_sql(sl, src.time_col if sl.lo is not None else None)) or 0)
+            if have > n_src:
+                self.log(f"[kept] {sl.label()}: target has {have} rows, source only {n_src} (QuestDB retention): "
+                         "not replaced")
+                return "kept", have
+        lid = self._log_start(fab, src, sl)
         names = tb.schema.names
         err = ""
         delays = list(backoff_delays(MAX_ATTEMPTS, base=5.0, cap=120.0))
@@ -226,6 +237,8 @@ class Loader:
                             if status == "ok":
                                 st.slices_ok += 1
                                 st.rows += n
+                            elif status == "kept":
+                                st.slices_skipped += 1
                             else:
                                 st.slices_failed += 1
                             el = time.time() - st.t0

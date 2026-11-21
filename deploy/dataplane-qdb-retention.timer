@@ -1,0 +1,16 @@
+# Runs dataplane-qdb-retention.service every 10 minutes (docs/DATA_PLATFORM.md section 3.3: "a 10-minute job").
+# The period bounds how far past 24 h an idle table can get: the backstop drops a partition once it ends 23 h ago,
+# so the oldest row is < 24 h + one period old (an hourly timer would allow up to 25 h on idle tables).
+# Active tables never need it: their TTL evicts on every commit.
+
+[Unit]
+Description=Every 10 minutes: QuestDB retention backstop (P9)
+
+[Timer]
+OnCalendar=*:07/10
+AccuracySec=30s
+Persistent=true
+Unit=dataplane-qdb-retention.service
+
+[Install]
+WantedBy=timers.target

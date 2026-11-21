@@ -1,0 +1,32 @@
+# qdb-retention: QuestDB wall-clock retention backstop (docs/DATA_PLATFORM.md section 3.3, phase P9, decision D8).
+# Started by dataplane-qdb-retention.timer; one run takes seconds (Fabric is queried only when a partition is due).
+#   cp deploy/dataplane-qdb-retention.service deploy/dataplane-qdb-retention.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now dataplane-qdb-retention.timer
+#   journalctl -u dataplane-qdb-retention -n 50 --no-pager      # what was dropped, coverage per table
+# A table whose rows are not all in Fabric is refused (not touched) and the run exits 1 = unit "failed": alert on it.
+# Optional overrides (QDB_RETENTION_TABLES, QDB_RETENTION_KEEP_H, QDB_RETENTION_COVERAGE, QUESTDB_HTTP) go in
+# /etc/dataplane/qdb-retention.env. Fabric credentials are read from the repo .env in-process and never logged.
+
+[Unit]
+Description=Data platform qdb-retention (drop QuestDB partitions older than 23-24 h after a Fabric coverage check)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/axioma-analytics
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/dataplane/qdb-retention.env
+ExecStart=/root/axioma-analytics/venv/bin/python -m dataplane.qdb_retention
+TimeoutStartSec=900
+Nice=10
+MemoryMax=512M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true

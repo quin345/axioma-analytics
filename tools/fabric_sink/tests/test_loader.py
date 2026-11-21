@@ -148,3 +148,60 @@ def test_widen_columns_only_widens_text():
     widen_columns(F(), "trading", "t", [Col("a", "STRING", 70), Col("b", "STRING", 10), Col("c", "LONG")],
                   lambda *_: None)
     assert F.sql == ["ALTER TABLE [trading].[t] ALTER COLUMN [a] varchar(256) NOT NULL"]
+
+
+class QS(S):
+    never_shrink = True          # like QuestSource (P9: QuestDB keeps 23 h)
+
+
+def test_never_shrink_keeps_a_fuller_target_untouched():
+    f = FakeFab()
+    f.rows = 5                                          # Fabric already holds 5 rows of the slice
+    status, n = make().load_slice(f, QS(), sl(3), tb(3))
+    assert (status, n) == ("kept", 5)
+    assert f.rows == 5 and not [e for e in f.events if e[0] != "sql" or "DELETE" in e[1]]
+    assert not f.log_rows                               # no load_log row, no DELETE
+
+
+def test_never_shrink_still_loads_growth_and_equal_slices():
+    f = FakeFab()
+    f.rows = 3
+    assert make().load_slice(f, QS(), sl(3), tb(3)) == ("ok", 3)
+    f = FakeFab()
+    f.rows = 2
+    assert make().load_slice(f, QS(), sl(4), tb(4)) == ("ok", 4)
+
+
+def test_sources_without_the_flag_may_shrink():
+    f = FakeFab()
+    f.rows = 5
+    assert make().load_slice(f, S(), sl(3), tb(3)) == ("ok", 3)       # e.g. a SQLite snapshot table
+
+
+def test_cli_present_skips_absent_questdb_tables():
+    from tools.fabric_sink import cli
+
+    class Src:
+        def __init__(self, ok):
+            self.ok = ok
+
+        def exists(self):
+            return self.ok
+    got = cli.present(dict([("market.ct_tick", Src(False)), ("market.bn_book_ticker", Src(True))]))
+    assert list(got) == ["market.bn_book_ticker"]
+
+
+def test_questsource_is_never_shrink_and_checks_existence():
+    from tools.fabric_sink.sources import QuestSource, SqliteSource
+
+    class Q:
+        def __init__(self, rows):
+            self.r = rows
+
+        def rows(self, sql):
+            assert "tables()" in sql and "'ct_tick'" in sql
+            return self.r
+    assert QuestSource(Q([]), "ct_tick", "market").never_shrink is True
+    assert QuestSource(Q([]), "ct_tick", "market").exists() is False
+    assert QuestSource(Q([["ct_tick"]]), "ct_tick", "market").exists() is True
+    assert SqliteSource("/nonexistent.db", "t").never_shrink is False

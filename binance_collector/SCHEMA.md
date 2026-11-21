@@ -1,6 +1,6 @@
 # QuestDB schema (contract)
 
-All tables: `TIMESTAMP(ts) PARTITION BY DAY WAL` (bn_book_l5: `PARTITION BY HOUR TTL 23 HOURS WAL`), created idempotently at startup
+All tables: `TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL` (since P9, decision D8: QuestDB keeps at most 24 h; history is in Fabric `market.*`), created idempotently at startup
 (`schema.py`). Timestamps are TIMESTAMP (microseconds, UTC). Three clocks everywhere:
 `ts` = exchange transaction time `T` (for bn_mark_price: event time `E`), `event_ts` =
 event time `E`, `recv_ts` = local `time.time_ns()` at message receipt, before JSON parse.

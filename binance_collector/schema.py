@@ -3,7 +3,11 @@
 MAX_LEVELS = 5        # bn_book_l5 and bn_depth_snapshot keep the top 5 levels per side
 
 
-def _tbl(name, cols, keys, partition="DAY"):
+# HOUR partitions + 23 h TTL for every table (docs/DATA_PLATFORM.md section 3.3, P9 / D8): QuestDB keeps at most 24 h
+PARTITION = "HOUR TTL 23 HOURS"
+
+
+def _tbl(name, cols, keys, partition=PARTITION):
     body = ", ".join(f"{c} {t}" for c, t in cols)
     return (f"CREATE TABLE IF NOT EXISTS {name} ({body}) TIMESTAMP(ts) PARTITION BY {partition} WAL"
             + (f" DEDUP UPSERT KEYS({', '.join(keys)})" if keys else ""))
