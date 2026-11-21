@@ -4,6 +4,11 @@ Status: **design proposal, for owner review**. Written 2026-11-21 (branch `docs/
 Nothing in here is deployed. The current state is in [SYSTEM_MAP.md](SYSTEM_MAP.md). Owner decisions
 are listed in §11. None of them is assumed.
 
+**P0 verification (2026-11-21):** the findings for U1–U6 are in §9. Sections they changed: §0, §1, §3.1,
+§3.2 (storage format: **clustered columnstore tables are not mirrored to OneLake**, so PK rowstore),
+§3.3 (TTL semantics verified on 10.1), §6, §10, §11 (D2, D3, D7) and §12 (**the Fabric capacity is a
+trial**).
+
 ## 0. Summary
 
 1. **The single write is a local durable log on the host: NATS JetStream** (one container,
@@ -19,11 +24,15 @@ are listed in §11. None of them is assumed.
    it on local disk for up to about 3 days.
 3. **Fabric SQL `axioma-research` is the permanent research store** for every stream (`market.*`,
    `trading.*`, `bars.*`, `ops.*`). Writes are idempotent: a clustered primary key on the natural key
-   `WITH (IGNORE_DUP_KEY = ON)` silently drops replays (verified). Eventstream has no SQL-database
-   destination as far as I know (§3.2, to verify), so the shipper writes directly. Measured
-   throughput is 50–60 k rows/s against roughly 1 k rows/s average needed.
+   `WITH (IGNORE_DUP_KEY = ON)` silently drops replays (verified). Tables are PK rowstore with
+   `DATA_COMPRESSION = PAGE`: such tables are mirrored to OneLake Delta within about a minute, while
+   clustered columnstore tables are **not mirrored at all** (verified in P0, U3). Eventstream has no
+   SQL-database destination as far as I know (§3.2; not checkable read-only, the owner checks the
+   editor), so the shipper writes directly. Measured throughput is 50–60 k rows/s against roughly
+   1 k rows/s average needed.
 4. **QuestDB keeps at most 24 h.** Tables are recreated `PARTITION BY HOUR TTL 23 HOURS`, so the age of
-   the oldest data is always below 24 h, plus a wall-clock drop-partition backstop. `ct_tick` leaves
+   the oldest data is always below 24 h, plus a wall-clock drop-partition backstop (TTL semantics
+   verified on QuestDB 10.1 in P0, U5). `ct_tick` leaves
    QuestDB and becomes Fabric-only. This is **the last phase**. It runs only after the Fabric copy of
    history is verified, the fan-out has been live for at least 7 days without gaps, and every reader
    of data older than 24 h has been repointed.
@@ -62,7 +71,9 @@ are listed in §11. None of them is assumed.
 | Idempotent reload | the same 300 k rows again into the PK table `WITH (IGNORE_DUP_KEY = ON)`: 15 s, **row count unchanged** | `zz_design` |
 | Stage + anti-join dedup | 10 k rows (half duplicates) into a PK table: 1.6 s | `zz_design` |
 | Fabric storage of real `bn_depth_update` | **columnstore 6.0 MB per 300 k rows (≈ 21 B/row)**; PK rowstore with PAGE compression 14.3 MB (≈ 48 B/row); QuestDB ≈ 80 B/row | `dm_db_column_store_row_group_physical_stats`, `allocation_units` |
-| Fabric SQL DB state | edition `FabricSQLDB`, compat 170, RCSI on, 47 MB used, **no `market`/`trading`/`bars`/`archive`/`meta` schemas yet** (the dump is still preparing), no partition functions, OneLake mirroring (change feed) active | catalog views |
+| Fabric SQL DB state | edition `FabricSQLDB`, compat 170, RCSI on, no partition functions, OneLake mirroring (change feed) active. At 03:55–03:57 the dump created schemas `archive`, `bars`, `market`, `meta`, `trading` (36 tables). Its 12 clustered columnstore tables (`market.ct_tick`, the six `market.bn_*` except `bn_collector_event`, five `archive.*`) are **not mirrored**; the 24 rowstore tables (PK, clustered or heap) are | catalog views, `sp_help_change_feed`, OneLake `Tables/` listing (P0, 04:17 UTC) |
+| Fabric capacity *(P0)* | workspace `prod_axioma` on capacity `Trial-20261117T090705Z-…`, SKU **`FTL64` (Fabric trial)**, workspace `licensingMode: Trial`, Southeast Asia. The service principal also sees a `PP3` Premium-Per-User capacity, which hosts nothing here | Fabric REST `/capacities`, `/workspaces/{id}`; Power BI `/capacities` |
+| Eventstream `dom_stream` live definition *(P0)* | `retentionTimeInDays` 1, `eventThroughputLevel` Low, `schemaMode` None. One source (custom endpoint, named `XAUUSDpro-acgmarkets` but carrying all three streams), two destinations: Eventhouse `dom_ctrader.agg_dom` (processed ingestion) **and an Activator (`My activator`)**. All nodes `Running` | Fabric REST `getDefinition`, `topology` |
 
 **Fabric objects I created and dropped.** Schema `zz_design`, owned by `dbo` (`CREATE SCHEMA … AUTHORIZATION dbo` is required: the service principal cannot own a schema, error "Server identity is not configured"). Tables `bt_heap`, `bt_cci`, `bt_pk`, `stg`, `du_cci`, `du_pk`, with at most 300 k rows each. Everything was dropped in `finally` blocks and the absence of `zz_design` was verified afterwards. Nothing was written to QuestDB, Kusto or Eventstream.
 
@@ -123,7 +134,7 @@ durable cursor and can be stopped, replayed or rebuilt independently.
 |---|---|---|---|
 | Hot-path latency | collector flush (0.25 s) + 72 ms RTT + Eventstream hop + a consumer back over the WAN + QuestDB. Expected ≥ 0.5–1 s p50 and several s p99 (the Kusto path measures 0.76–0.93 s p50, 2.3 s p99, 38 s max). **Not measured** for a custom-endpoint consumer | publish ≈ sub-ms + writer batch 50–100 ms + WAL apply. Expected p50 ≈ 0.1–0.15 s, p99 < 0.5 s (today's direct Binance path: 47–347 ms) | local leg as in (b) |
 | WAN loss | **the hot store goes dark**: bots blind although the broker feed is local | only the Fabric copy is delayed; JetStream buffers | hot path fine; the Fabric leg needs its own buffer in every collector |
-| Durability / replay | Eventstream retention (repo: 1 day, `eventThroughputLevel` Low; to verify); replay by consumer group | local file log, 72 h / 60 GB, per-consumer cursors, replay by sequence or time; single disk, no replica | none locally; each collector must buffer |
+| Durability / replay | Eventstream retention 1 day, `eventThroughputLevel` Low (live definition, verified in P0); replay by consumer group | local file log, 72 h / 60 GB, per-consumer cursors, replay by sequence or time; single disk, no replica | none locally; each collector must buffer |
 | Backpressure when Fabric is down | the producer blocks or fails: today the cTrader collector **exits 1 on a failed send** (`main.py` `run_timer` errback) | the shipper stops acking; the log grows; collectors are unaffected | the collector must handle it, i.e. complexity in every collector |
 | Cost / throughput | Binance adds ≈ 415 msg/s, ≈ 0.2 MB/s avg, ≈ 2 MB/s peak, ≈ 17 GB/day of JSON traffic billed as Eventstream CU (rate unknown); well inside "Low" throughput if Low ≈ 10 MB/s (verify) | zero Azure cost for the bus; Fabric cost = shipper inserts (SQL DB CU) + the existing cTrader Eventstream traffic | as (a) for Fabric |
 | Ops on one VPS | nothing new locally | one container (~50–100 MB RAM), three small services | none new, but two sinks in two codebases (Twisted, asyncio) |
@@ -187,10 +198,11 @@ control.
    builders as `qdb-writer`, in a shared library).
 2. Build a `pyarrow.Table` per target table and call `cursor.bulkcopy_arrow('market.<t>', tbl)`.
 3. **Idempotency:** a clustered PK on the natural key `WITH (IGNORE_DUP_KEY = ON)` drops duplicates
-   inside the bulk insert (verified: a 300 k-row replay left the count unchanged).
-   For columnstore tables, which cannot carry `IGNORE_DUP_KEY`, use the measured alternative: bulk
-   copy into `stage.<t>`, then one transaction runs `INSERT … SELECT … WHERE NOT EXISTS` (restricted to
-   the batch's `ts` range) and clears the stage.
+   inside the bulk insert (verified: a 300 k-row replay left the count unchanged; in P0 the mirrored
+   Delta table also received only the non-duplicate rows). Stage + anti-join (bulk copy into
+   `stage.<t>`, then one transaction runs `INSERT … SELECT … WHERE NOT EXISTS` restricted to the
+   batch's `ts` range, and clears the stage) is kept only as a fallback for a table that cannot have
+   a PK. It is no longer needed for columnstore, because columnstore is not used (U3).
 4. Write the high-water mark into `meta.ship_offset(stream, consumer, last_seq, last_ts, rows, at)`,
    then ack JetStream. A crash between commit and ack causes a redelivery, which step 3 absorbs.
 5. Cadence: one worker thread per table. Batch every **60 s** (default; decision D2), or at 200 k rows.
@@ -216,18 +228,24 @@ control.
   | `market.ct_tick` | `(ts, broker, symbol_id, side, price)` |
 
   `ct_tick` keeps today's QuestDB dedup key.
-- **Storage format:** PK rowstore with `DATA_COMPRESSION = PAGE` for everything except the two
-  heaviest tables. Measured ≈ 48 B/row for depth.
-  For `bn_depth_update` and `bn_book_ticker`, choose between columnstore (≈ 21 B/row, stage + anti-join
-  dedup) and PK rowstore. This depends on whether **OneLake mirroring supports clustered columnstore
-  tables** (unknown U3; mirroring from Azure SQL historically excluded some table shapes). Both
-  `zz_design` test tables showed `is_replicated = 0` and no change-feed session within 90 s, which
-  proves nothing. Verify in the Fabric UI's replication status on a real table.
+- **Storage format *(P0, U3)*:** PK rowstore, `PRIMARY KEY CLUSTERED (…) WITH (IGNORE_DUP_KEY = ON,
+  DATA_COMPRESSION = PAGE)`, for **every** table including `bn_depth_update` and `bn_book_ticker`.
+  Measured ≈ 48 B/row for depth. Clustered columnstore is ruled out: the engine's own eligibility
+  function `sys.fn_change_feed_validate_tables_eligibility` contains rule 32, *"Tables with clustered
+  columnstore indexes are not supported for mirroring"* (error 35353), and the P0 test confirmed it
+  (a CCI table stayed `is_replicated = 0` with no Delta folder, while PK `IGNORE_DUP_KEY` tables
+  mirrored within about a minute). Heaps and PK-less tables do mirror (the dump's `bars.*` heaps are
+  replicated). A rowstore PK plus a **nonclustered** columnstore index also mirrors (verified), but
+  stores both copies, so it is not worth it for append-only tick data. Other mirroring rules that
+  affect our schemas: no `datetime2(7)`/`datetimeoffset(7)`/`time(7)` in the PK or clustered index (a
+  feature switch can block them; we use `datetime2(6)`), no computed columns in the PK, and
+  `text`/`ntext`/`image` (and, depending on feature switches, `xml`, `sql_variant` and CLR types)
+  columns are silently left out of the mirror. `(n)varchar(max)` is not on that list.
 - **Volume:** ≈ 32 M depth rows/day, 28 M book_ticker rows/day, ≈ 1.3 M l2 rows/day, ≈ 0.6 M cTrader
-  events/day. That is ≈ 1.7 GB/day with columnstore for the two heaviest tables, or ≈ 3.3 GB/day as
-  all PK rowstore. Against the 3 TB cap that is ≈ 4.8 years or ≈ 2.5 years. Decision D3.
+  events/day. That is ≈ 3.3 GB/day as PK rowstore, ≈ 2.5 years to the 3 TB cap. The OneLake Delta
+  mirror is a second, compressed parquet copy in OneLake (not counted against the SQL DB cap).
 - **Partitioning:** none at first (no partition functions exist; PK order on `ts` within symbol gives
-  range seeks; columnstore segment elimination on `ts`). Revisit at more than about 1 TB.
+  range seeks). Revisit at more than about 1 TB.
 - **Retention:** none (permanent).
 
 **Existing Eventhouse and Kusto consumers.** The `es-forwarder` re-publishes the exact JSON body the
@@ -239,14 +257,31 @@ phase P5, because the dump contract does not include it.
 
 ### 3.3 QuestDB: 24 h maximum
 
-**Semantics (QuestDB TTL, to verify on 10.1 in a scratch container, U5):**
+**Semantics (QuestDB TTL, verified on 10.1.0 in a scratch container in P0, U5):**
 
-- TTL drops **whole partitions** once the partition's entire time range is older than TTL, measured
-  against the table's latest timestamp.
-- The TTL must be a whole multiple of the partition unit.
-- With `PARTITION BY DAY` a "24 h" TTL keeps up to about 48 h.
-- Eviction happens when the table is written. A table that receives no writes (for example `at_*`
-  over a weekend) keeps its old partitions.
+- TTL drops **whole partitions** whose end is at or before `reference − TTL`, where
+  **`reference = min(max(ts) in the table, wall clock)`**. Tested: 30 h of rows in one commit with
+  TTL 23 h kept exactly 24 HOUR partitions (oldest row 23 h 10 min older than the newest); old data
+  (max 2026-11-01) was judged against its own max, not against the clock; a row stamped +48 h or
+  +10 h in the future did **not** evict anything beyond `now − 23 h` (so future-stamped rows cannot
+  wipe the table).
+- Eviction runs **only when a commit is applied** (in the same WAL apply). Tested: partitions that
+  became evictable at 05:00 were still there at 05:02 and again at 07:54 (almost 3 h without
+  writes) and went away with the next single-row insert. A table that receives no writes (for
+  example `at_*` over a weekend) keeps its old partitions.
+- The TTL must be a whole multiple of the partition unit: `PARTITION BY DAY TTL 23 HOURS` and
+  `SET TTL 47 HOURS` on a DAY table fail with "TTL value must be an integer multiple of the partition
+  size". Units are HOUR(S)/DAY(S)/WEEK(S)/MONTH(S)/YEAR(S) (`H`, `D`, … shorthand accepted, minutes
+  rejected). With `PARTITION BY DAY` a "24 h" TTL keeps up to about 48 h.
+- `ALTER TABLE t SET TTL 23 HOURS` works on existing WAL tables; `SET TTL 0 HOURS` disables it
+  (`SET TTL 0` without a unit is a syntax error). `tables()` exposes `ttlValue`, `ttlUnit`.
+- **DEDUP + TTL:** a replay of the same keys updates rows in place (UPSERT; counts unchanged) and
+  replayed rows older than the TTL window are accepted by the commit and evicted in the same apply.
+  A late row older than `reference − TTL` is therefore **silently dropped**, not rejected.
+- `ALTER TABLE t DROP PARTITION WHERE ts < X` on a WAL table compares X with the **partition start**:
+  it drops every partition that starts before X, including the partition that contains X (rows newer
+  than X in it are dropped too). With X = `now − 24 h` the backstop therefore removes rows aged
+  23–24 h in that boundary hour.
 
 **Recommendation:**
 
@@ -255,9 +290,12 @@ phase P5, because the dump contract does not include it.
   allow 24–25 h; that is decision D8.
 - **Wall-clock backstop:** a 10-minute job (`qdb-retention`) runs
   `ALTER TABLE t DROP PARTITION WHERE ts < dateadd('h', -24, now())` on every table. This enforces 24 h
-  even on idle tables and against future-stamped rows.
+  on idle tables, which the TTL does not touch (verified). It drops the whole boundary hour (see
+  above), so on an idle table the oldest row is 23–24 h old after the job runs. Future-stamped rows
+  need no backstop (the TTL reference is capped at the wall clock) but are still rejected by
+  envelope validation (§3.6).
 
-Syntax (verify): `CREATE TABLE … TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(…)`.
+Syntax (verified on 10.1.0): `CREATE TABLE … TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(…)`.
 On existing tables: `ALTER TABLE t SET TTL 23 HOURS`. The partition unit cannot be changed with ALTER,
 so every table is recreated.
 
@@ -266,7 +304,8 @@ so every table is recreated.
 1. Pause the `qdb_writer` consumer. The bus buffers; collectors are unaffected.
 2. `RENAME TABLE t TO t_old`.
 3. `CREATE TABLE t (…) … PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(…)`.
-4. `INSERT INTO t SELECT * FROM t_old WHERE ts >= dateadd('h', -24, now())`.
+4. `INSERT INTO t SELECT * FROM t_old WHERE ts >= dateadd('h', -24, now())` (rows older than the TTL
+   window relative to `min(max(ts), now)` are evicted in the same commit, as intended).
 5. Resume the consumer. It redelivers from its cursor, and DEDUP absorbs the overlap.
 6. Verify the counts per hour (`t` vs `t_old`, last 24 h), then `DROP TABLE t_old`. Fabric holds the history.
 
@@ -423,7 +462,7 @@ Evolution rules:
 |---|---|---|---|
 | Bus messages | ≈ 425/s (415 Binance + 10 cTrader) | ≈ 5 k/s for 1 s | ≈ 37 M msgs, ≈ 17 GB JSON (s2: est. 4–6 GB) |
 | QuestDB rows | ≈ 750/s | ≈ 12 k/s | ≈ 65 M rows, ≈ 6–7 GB; **24 h cap ⇒ ≈ 7 GB steady** (today 17 GB and +6 GB/day) |
-| Fabric rows | ≈ 750/s | batched | ≈ 65 M rows; 1.7 GB (columnstore heavy tables) or 3.3 GB (rowstore) |
+| Fabric rows | ≈ 750/s | batched | ≈ 65 M rows; ≈ 3.3 GB (PK rowstore PAGE; columnstore ruled out by U3) + the OneLake Delta mirror |
 
 Rates were measured on Friday afternoon to Saturday; weekday peaks may be higher. Headroom is
 ≥ 20× on the Fabric insert path and ≥ 100× on JetStream.
@@ -445,16 +484,21 @@ Rates were measured on Friday afternoon to Saturday; weekday peaks may be higher
 
 ## 9. Unknowns to verify
 
-| # | Unknown | How |
-|---|---|---|
-| U1 | Eventstream destination list (SQL DB?) and current throughput level / retention (repo, 2026-11-05: Low, 1 day) | Fabric UI, read-only |
-| U2 | Fabric capacity SKU and CU headroom; CU cost of continuous SQL DB inserts (prevents auto-pause) and Eventstream traffic | Capacity Metrics app |
-| U3 | OneLake mirroring of columnstore tables, of PK-less tables and of `IGNORE_DUP_KEY` PKs | create a real table in P4, check replication status |
-| U4 | Latency of an Eventstream custom-endpoint consumer (only relevant if option (a) is reconsidered) | optional spike |
-| U5 | QuestDB 10.1 TTL syntax, multiple-of-partition rule, eviction trigger without writes, interplay with DEDUP | scratch QuestDB container on another port and data dir |
-| U6 | Where live Binance data before 2026-11-20 14:32 went (QuestDB data dir recreated 14:28 that day) | owner / ops history |
-| U7 | Dump status: no `market`/`trading`/… schemas existed at 03:5x UTC | dump worker report |
-| U8 | Whether the bot's `parity.py` plus `qdb-check` is sufficient for the owner as the feature-identity proof | owner |
+P0 ran on 2026-11-21, 04:10–07:57 UTC (paused 05:05–07:50), read-only on production except for one
+scratch schema `zz_p0` in the SQL database (dropped at 07:54; OneLake keeps an empty `Tables/zz_p0`
+folder, as it does for the earlier `zz_design`) and a scratch QuestDB container (removed). Status: **verified**, **partly verified** (the rest needs the owner in the
+Fabric UI), or **open**.
+
+| # | Unknown | Status | Finding (P0, 2026-11-21) | Left for the owner |
+|---|---|---|---|---|
+| U1 | Eventstream destination list (SQL DB?) and current throughput level / retention | partly verified | Live definition (`getDefinition`, `topology`): retention **1 day**, `eventThroughputLevel` **Low**, `schemaMode` None; source: one custom endpoint (named `XAUUSDpro-acgmarkets`, carries all streams); destinations: Eventhouse `dom_ctrader.agg_dom` (processed ingestion) **and Activator `My activator`**, all `Running`. The repo copy `/root/data-mining-project/fabric/dom_stream.Eventstream/eventstream.json` is **stale**: its Eventhouse destination is still `dom_stream_raw` with an empty schema, and its Activator id differs. The properties file matches. The REST API cannot list the destination *types* the editor offers, so "SQL database destination?" cannot be answered read-only | Eventstream editor → *Add destination*: is "SQL database" offered? Does any Activator rule use `dom_stream`? If not, remove that destination (CU). Re-export the definition into the repo |
+| U2 | Fabric capacity SKU and CU headroom; CU cost of continuous SQL DB inserts and Eventstream traffic | partly verified | Workspace `prod_axioma` runs on capacity `Trial-20261117T090705Z-…`, **SKU `FTL64` = Fabric trial** (F64 size), `licensingMode: Trial`, region Southeast Asia, state Active. The service principal can list capacities but cannot read utilisation (that is only in the Capacity Metrics app). See §12 for the trial-end risk | Trial end date (Fabric → *Account manager* → trial days left) and whether it can be extended; buy an F SKU and reassign `prod_axioma` before the trial ends; Capacity Metrics app: CU % of Eventhouse, Eventstream, SQL DB (the dump now, the shipper later), to size the paid SKU |
+| U3 | OneLake mirroring of columnstore tables, of PK-less tables and of `IGNORE_DUP_KEY` PKs | **verified** | **Clustered columnstore: not mirrored.** The engine's eligibility function `sys.fn_change_feed_validate_tables_eligibility` has rule 32 *"Tables with clustered columnstore indexes are not supported for mirroring"* (error 35353). Test in `zz_p0`: the CCI table stayed `is_replicated = 0`, had no change-feed entry and no OneLake folder after 3.5 h. **PK `IGNORE_DUP_KEY` + PAGE: mirrored.** Insert at 04:18:32, change-feed snapshot 04:19:16, Delta files in `Tables/zz_p0/<t>` at 04:19:44; a second batch with 2 500 duplicates and 2 500 new rows (04:20:39) landed in Delta at 04:21:00 as exactly +2 500 rows (SQL count 7 500 = Delta 5 000 + 2 500). **PK rowstore + nonclustered columnstore: mirrored** (same result). **PK-less heaps: mirrored** (the dump's `bars.*` heaps are replicated). Existing tables: all 24 rowstore tables of the dump are replicated; its 12 CCI tables (`market.ct_tick` 202 M rows, `market.bn_book_ticker`, `bn_depth_update`, `bn_agg_trade`, `bn_book_l2`, `bn_depth_snapshot`, `bn_mark_price`, `archive.binance_aggtrades`, `binance_bookdepth`, `binance_klines`, `kusto_agg_dom_acgmarkets_136`, `kusto_agg_dom_icmarketssc_41`) are **not**. Consequence: D3 resolves to PK rowstore; the dump's CCI tables need rebuilding (§10 P1). The SP lacks `ALTER ANY EXTERNAL MIRROR`, so the eligibility function returns no rows for it; the rule was read from the function's definition | none |
+| U4 | Latency of an Eventstream custom-endpoint consumer (only relevant if option (a) is reconsidered) | open (skipped) | Not measured; only relevant if option (a) comes back | — |
+| U5 | QuestDB 10.1 TTL syntax, multiple-of-partition rule, eviction trigger without writes, interplay with DEDUP | **verified** | See §3.3 (tested in a scratch `questdb/questdb:10.1.0` container on other ports and a temporary data dir) | none |
+| U6 | Where live Binance data before 2026-11-20 14:32 went | **verified: nothing was lost** | No Binance futures collector existed before then. The QuestDB data dir was created 2026-11-20 14:28:06 and the container 14:28:14 (`docker inspect`: never restarted). The first `bn_*` rows (14:32:49, XAUUSDT `start` event) come from a manual run; the systemd unit file appeared at 14:34:40 and first started at 14:34:42. XAGUSDT, PAXGUSDT and XAUTUSDT started at 21:49:45–47, which matches their first rows. The collector code was committed at 15:16 the same day (`450b722`). An unrelated, older **Binance spot** pipeline (`spot-collector.service` for BTC/ETH/SOL plus a user-level `spot-questdb.service`, both under `/root/.openclaw/…`) stopped on 2026-11-17 02:16 when its directory was removed, and systemd has been restarting it every ~10 s since (restart counter > 29 000) | Disable the dead `spot-collector`/`spot-questdb` units (outside this design) |
+| U7 | Dump status: no `market`/`trading`/… schemas existed at 03:5x UTC | partly answered | The schemas and 36 tables exist since 03:55–03:57; at 04:17 `market.ct_tick` held 202.3 M rows, `bn_depth_update` 18.0 M, `bn_book_ticker` 15.9 M | dump worker report |
+| U8 | Whether the bot's `parity.py` plus `qdb-check` is sufficient for the owner as the feature-identity proof | open | — | owner |
 
 ## 10. Migration plan
 
@@ -463,11 +507,11 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 
 | Phase | Work | Tier | Gate to pass | Rollback | Owner decision? |
 |---|---|---|---|---|---|
-| **P0** Verify | U1, U2, U3 (on a real table), U5 (scratch QuestDB container), U6 | scout (U1, U2, U6), architect (U3, U5) | findings written into this doc | — | none |
-| **P1** History in Fabric | the running dump: `ct_tick`, `bn_*`, `at_*`, `metrics_*`, archive → Fabric with per-day count and checksum in `meta.load_log` | implementer (running) | 100 % of table-days verified | drop the Fabric tables | none |
+| **P0** Verify | U1, U2, U3 (on a real table), U5 (scratch QuestDB container), U6 | scout (U1, U2, U6), architect (U3, U5) | findings written into this doc: **done 2026-11-21 (§9)**; left for the owner in the Fabric UI: U1 destination list, U2 CU headroom and trial end | — | none |
+| **P1** History in Fabric | the running dump: `ct_tick`, `bn_*`, `at_*`, `metrics_*`, archive → Fabric with per-day count and checksum in `meta.load_log`. **U3 consequence:** the dump created its 12 large tables as clustered columnstore, which are not mirrored to OneLake; they must be rebuilt as PK rowstore `IGNORE_DUP_KEY` + PAGE (new table, batched `INSERT … SELECT`, swap by rename; `market.ct_tick` already holds 202 M rows, ≈ 10 GB as rowstore) | implementer (running) | 100 % of table-days verified; every `market.*`/`archive.*` table `is_replicated = 1` | drop the Fabric tables | D3 (resolved by U3) |
 | **P2** Bus + library | JetStream container (127.0.0.1, file store, limits §3.1), `dataplane/` envelope, schemas, row builders, tests; soak at 10 k msg/s synthetic; restart survival | implementer | soak passes; no service touched | `docker rm`; delete package | **D1** |
 | **P3** Binance via bus | collector `SINK=bus` (single write); `qdb-writer` → shadow tables `bn_*_v2` for 48 h while the collector **temporarily** also writes directly; then the collector goes bus-only and the writer targets `bn_*` | implementer | per-minute counts equal; key sets equal; visibility p99 < 500 ms; collector restart and writer restart both lose nothing | `SINK=questdb` env and restart (one line) | none |
-| **P4** Fabric shipper | `fabric-shipper` for `bn_*` + ops → `market.*` (Arrow bulk copy, PK `IGNORE_DUP_KEY` or stage + anti-join per D3), `meta.ship_offset` | implementer (+ architect review of the idempotency) | 3 days of hourly counts equal to QuestDB; 2 h forced stop catches up | stop the service; the bus retains | **D2, D3** |
+| **P4** Fabric shipper | `fabric-shipper` for `bn_*` + ops → `market.*` (Arrow bulk copy into PK rowstore `IGNORE_DUP_KEY` tables; D3 resolved by U3), `meta.ship_offset` | implementer (+ architect review of the idempotency) | 3 days of hourly counts equal to QuestDB; 2 h forced stop catches up | stop the service; the bus retains | **D2, D3** |
 | **P5** cTrader via bus | `BusSink` in the collector (other repo) + `ts_recv` (D5) + optional spot stream (D6); `es-forwarder` → existing Eventstream; `qdb-writer` → `ct_depth`; shipper → `market.ct_depth`; one-off `agg_dom` history → `market.ct_depth` | architect (Twisted + asyncio bridge) then implementer | `agg_dom` per-stream, per-minute counts and `eventId` sets unchanged over 48 h; Kusto lag p50 within +50 ms; `ct_depth` key set equals `agg_dom` | collector env back to the Event Hub sink; restart when the market is closed | **D5, D6** |
 | **P6** Bots on QuestDB | `qdb_source.py`, `qdb-check --verify --against-kql`, fallback, shadow journaling; ax1m → ax5m → rest; then lower `data.grace_s` | architect (gating, timing) + implementer | 100 % bucket parity ≥ 3 trading days; `parity.py` drift unchanged; no rise in skipped slots or `kql_error`; one week before lowering grace | `source = "kql"` and restart when flat | none (deploy approval only) |
 | **P7a** Trading data | trade_warehouse sync → `tr.*` (→ `at_*` + `trading.*`); scorecard → Fabric | implementer | Monday scorecard identical from Fabric vs QuestDB on the same week | revert the branch | none |
@@ -487,12 +531,12 @@ P9 last; P10 any time after P9.
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | Local bus on the production host | NATS JetStream (container) / Redpanda / none (Eventstream as single write) | **NATS JetStream**: smallest footprint, dedup, disk backlog |
-| D2 | Fabric shipping cadence and CU budget | 1 min / 5 min / hourly (hourly may let the SQL DB auto-pause; to verify) | **60 s** to start; review CU after 1 week; fall back to 5–15 min if CU is material |
-| D3 | Storage format of `bn_depth_update` and `bn_book_ticker` in SQL DB | columnstore (≈ 21 B/row, ≈ 1.7 GB/day total, mirroring TBD) / PK rowstore PAGE (≈ 48 B/row, ≈ 3.3 GB/day, 3 TB in ≈ 2.5 years) / raw depth diffs to a Lakehouse instead | **columnstore if U3 shows it mirrors; otherwise PK rowstore** and revisit at 1 TB |
+| D2 | Fabric shipping cadence and CU budget | 1 min / 5 min / hourly (hourly may let the SQL DB auto-pause; to verify) | **60 s** to start; review CU after 1 week; fall back to 5–15 min if CU is material. *(P0)* The capacity is a trial (`FTL64`), so today's CU use is free and says little about the paid SKU; measure CU in the Capacity Metrics app before choosing the paid SKU |
+| D3 | Storage format of `bn_depth_update` and `bn_book_ticker` in SQL DB | columnstore (≈ 21 B/row, ≈ 1.7 GB/day total, mirroring TBD) / PK rowstore PAGE (≈ 48 B/row, ≈ 3.3 GB/day, 3 TB in ≈ 2.5 years) / raw depth diffs to a Lakehouse instead | **columnstore if U3 shows it mirrors; otherwise PK rowstore** and revisit at 1 TB. **U3 outcome (P0): clustered columnstore does not mirror, so PK rowstore PAGE for every table, including the dump's tables** |
 | D4 | Eventhouse `dom_ctrader` after migration | keep (KQL real time, warm-up, fallback) / retire | **keep** until P10 data shows Fabric SQL fully replaces it |
 | D5 | `ts_recv` in the cTrader collector (adds a column to `agg_dom`) | yes / no | **yes** (additive; needed for latency analysis) |
 | D6 | Live cTrader spot stream `ct_spot` | yes / no | **yes**: live ticks without waiting for the daily backfill; the backfill becomes a check |
-| D7 | Eventstream throughput level and retention | as is / raise | **as is** (the bus is the buffer); confirm U1 |
+| D7 | Eventstream throughput level and retention | as is / raise | **as is** (the bus is the buffer). U1 confirmed the live values: Low, 1 day |
 | D8 | Exact 24 h rule | `TTL 23 HOURS` (age < 24 h) / `TTL 24 HOURS` (age 24–25 h) | **23 HOURS + wall-clock backstop** |
 | D9 | Source of permanent trading data | journal sync (bots unchanged) / bots publish events | **journal sync** (no change to trading code) |
 | D10 | Repointing the sealed Binance confirmation's live loader to Fabric | allowed with an equivalence test + deviation note / freeze a parquet extract before TTL | **freeze an extract of the confirmation window and repoint with the test**, both |
@@ -506,7 +550,18 @@ P9 last; P10 any time after P9.
 - **The history dump currently loads QuestDB heavily** (536 % CPU, load average 14 on 8 cores) on the
   production host. The Binance collectors write to the same QuestDB. Rate-limit the dump and run it
   `nice`d.
-- **Mirroring limits (U3)** may force the rowstore and thus faster growth towards the 3 TB cap.
+- **The Fabric capacity is a trial (`FTL64`, started 2026-11-17 09:07 UTC per its name; P0, U2).**
+  Fabric trials normally last 60 days, i.e. until about 2027-01-16, which is days after the sealed
+  Binance confirmation becomes runnable (2027-01-08). When a trial ends, the workspace's Fabric items
+  (Eventstream, Eventhouse, SQL database, Lakehouse) stop working and are deleted after the grace
+  period unless the workspace is moved to a paid capacity. The whole permanent-store design depends
+  on the owner buying an F SKU (or extending the trial) and reassigning `prod_axioma` before then.
+  The exact end date and grace period are inferred from Microsoft's general trial terms, not read
+  from this tenant.
+- **Mirroring limits (U3, resolved):** clustered columnstore does not mirror, so every table is PK
+  rowstore. Storage grows ≈ 3.3 GB/day instead of ≈ 1.7 GB/day (3 TB in ≈ 2.5 years).
+- **Unused cost in Eventstream:** `dom_stream` also feeds an Activator (`My activator`) with every
+  event. If no rule uses it, removing that destination saves CU (owner, Fabric UI).
 - **The cTrader collector is in another repo** with Twisted. The asyncio/NATS bridge is the riskiest
   code change and is tagged architect.
 - **TTL semantics (U5)** must be proven before P9. The backstop job covers idle tables either way.
