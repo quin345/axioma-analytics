@@ -1,0 +1,150 @@
+"""Idempotency: delete-then-insert per slice, count check, log decisions, retries."""
+import datetime as dt
+import json
+
+import pyarrow as pa
+
+from tools.fabric_sink import loader
+from tools.fabric_sink.loader import Loader, count_sql, delete_sql, done_map, is_done, lit
+from tools.fabric_sink.model import Slice
+
+from .fakes import FakeFab
+
+LO, HI = dt.datetime(2026, 11, 10), dt.datetime(2026, 11, 11)
+
+
+class S:
+    source_label = "questdb:t"
+    time_col = "ts"
+
+
+def tb(n):
+    return pa.table({"ts": pa.array([LO] * n, pa.timestamp("us")), "px": pa.array([1.0] * n)})
+
+
+def sl(rows=3, filters=()):
+    return Slice("market.t", LO, HI, filters, rows, "sig")
+
+
+def make():
+    ld = Loader.__new__(Loader)
+    ld.log = lambda *_: None
+    return ld
+
+
+def test_sql_literals_and_predicates():
+    assert lit(dt.datetime(2026, 1, 2, 3, 4, 5, 6)) == "CAST('2026-01-02T03:04:05.000006' AS datetime2(6))"
+    d = delete_sql(sl(filters=(("symbol", "X'Y"), ("kind", "mark"))), "ts")
+    assert d.startswith("DELETE FROM [market].[t] WHERE [symbol] = N'X''Y' AND [kind] = N'mark' AND [ts] >= ")
+    assert "[ts] < CAST('2026-11-11T00:00:00.000000'" in d
+    assert delete_sql(Slice("bars.t", None, None), None) == "DELETE FROM [bars].[t]"
+    assert count_sql(sl(), "ts").startswith("SELECT COUNT_BIG(*) FROM [market].[t] WHERE")
+
+
+def test_ok_path_deletes_before_insert_and_logs():
+    f = FakeFab()
+    status, n = make().load_slice(f, S(), sl(3), tb(3))
+    assert (status, n) == ("ok", 3)
+    kinds = [e[0] if e[0] != "sql" else e[1] for e in f.events]
+    assert kinds == ["log_start", "DELETE FROM", "bulk", ] + [k for k in kinds[3:]]
+    assert any(p and p[0] == "ok" for _, p in f.log_rows)
+
+
+def test_rerun_is_idempotent_same_target_rows():
+    f = FakeFab()
+    ld = make()
+    ld.load_slice(f, S(), sl(3), tb(3))
+    ld.load_slice(f, S(), sl(3), tb(3))
+    assert f.rows == 3                                  # second run deleted the first run's rows
+
+
+def test_count_mismatch_is_failed_not_ok():
+    f = FakeFab(extra_rows=1)
+    status, _ = make().load_slice(f, S(), sl(3), tb(3))
+    assert status == "failed"
+    assert any(p and p[0] == "failed" for _, p in f.log_rows)
+
+
+def test_planned_vs_fetched_mismatch_is_failed():
+    f = FakeFab()
+    status, _ = make().load_slice(f, S(), sl(5), tb(3))     # source changed between plan and fetch
+    assert status == "failed"
+
+
+def test_transient_error_retried_then_ok(monkeypatch):
+    monkeypatch.setattr(loader.time, "sleep", lambda s: None)
+    f = FakeFab(fail_bulk=2)
+    status, n = make().load_slice(f, S(), sl(3), tb(3))
+    assert (status, n) == ("ok", 3) and f.reconnects == 2 and f.rows == 3
+
+
+def test_gives_up_after_max_attempts(monkeypatch):
+    monkeypatch.setattr(loader.time, "sleep", lambda s: None)
+    f = FakeFab(fail_bulk=99)
+    status, _ = make().load_slice(f, S(), sl(3), tb(3))
+    assert status == "failed"
+
+
+class LogFab:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def query(self, sql, params=None):
+        return self.rows
+
+
+def entry(s, status="ok"):
+    return (status, s.rows_source, json.dumps({"key": s.key, "sig": s.sig}))
+
+
+def test_done_map_latest_row_wins_and_staleness():
+    s = sl(3)
+    assert is_done(s, done_map(LogFab([entry(s)]), "market.t"))
+    assert not is_done(s, done_map(LogFab([entry(s), entry(s, "running")]), "market.t"))   # re-load died midway
+    assert is_done(s, done_map(LogFab([entry(s, "failed"), entry(s)]), "market.t"))
+    assert not is_done(sl(4), done_map(LogFab([entry(s)]), "market.t"))                   # row count grew
+    assert is_done(sl(2), done_map(LogFab([entry(s)]), "market.t"))                       # source shrank (TTL): keep Fabric rows
+    s2 = Slice("market.t", LO, HI, (), 3, "other-sig")
+    assert not is_done(s2, {s.key: ("ok", 3, "sig")})                                     # files changed
+    assert not is_done(s, {})
+    hi2 = Slice("market.t", LO, dt.datetime(2026, 11, 11, 6), (), 3, "sig")
+    assert not is_done(hi2, done_map(LogFab([entry(s)]), "market.t"))                     # slice grew (new until)
+    assert is_done(Slice("market.t", LO, HI, (), None, "sig"), done_map(LogFab([entry(s)]), "market.t"))
+
+
+def test_rebuild_drops_superseded_slices_and_decides_layout():
+    from tools.fabric_sink.rebuild import drop_superseded, needs_rebuild
+    m = dt.datetime(2026, 11, 1)
+    a, b = Slice("t", m, dt.datetime(2026, 11, 21, 3)), Slice("t", m, dt.datetime(2026, 11, 21, 4))
+    h = Slice("t", dt.datetime(2026, 11, 20, 1), dt.datetime(2026, 11, 20, 2))
+    x = Slice("t", m, dt.datetime(2026, 11, 21, 4), (("symbol", "A"),))
+    assert drop_superseded([a, b, h, x]) == [b, x]
+    assert drop_superseded([Slice("t", None, None)]) == [Slice("t", None, None)]
+
+    class P:
+        pk = ("ts",)
+    class H:
+        pk = ()
+    assert needs_rebuild({"pk": False, "cs": True, "ci": False}, P)
+    assert needs_rebuild({"pk": False, "cs": False, "ci": True}, P)
+    assert not needs_rebuild({"pk": True, "cs": False, "ci": False}, P)
+    assert needs_rebuild({"pk": False, "cs": False, "ci": True}, H)         # b-tree without PK -> heap
+    assert not needs_rebuild({"pk": False, "cs": False, "ci": False}, H)
+    assert not needs_rebuild(None, P)
+
+
+def test_widen_columns_only_widens_text():
+    from tools.fabric_sink.loader import widen_columns
+    from tools.fabric_sink.schema import Col
+
+    class F:
+        sql = []
+
+        def query(self, sql, params=None):
+            return [("a", "varchar", 32, "NO"), ("b", "varchar", 512, "YES"), ("c", "bigint", None, "YES")]
+
+        def execute(self, sql, params=None):
+            self.sql.append(sql)
+    widen_columns(F(), "trading", "t", [Col("a", "STRING", 70), Col("b", "STRING", 10), Col("c", "LONG")],
+                  lambda *_: None)
+    assert F.sql == ["ALTER TABLE [trading].[t] ALTER COLUMN [a] varchar(256) NOT NULL"]
