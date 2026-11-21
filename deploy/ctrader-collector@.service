@@ -13,6 +13,15 @@
 #   systemctl enable --now ctrader-collector@icmarketssc-48664595-XAUUSD
 #   systemctl status 'ctrader-collector@*'      journalctl -u 'ctrader-collector@*' -f
 #
+# Output (phase P5, feat/bus-sink in data-mining-project, docs/DATA_PLATFORM.md): env SINK in the
+# instance file selects it. SINK=eventhub (default) is the path above, unchanged. SINK=both also publishes
+# every depth event (ctrader.depth, same JSON + ts_recv) and every spot tick (ctrader.spot) to the local
+# NATS bus (md.ctrader.<kind>.<broker>.<account>.<symbolId>); a bus problem is logged, never fatal, and
+# the Event Hub path is unchanged except the appended ts_recv field (D5; agg_dom has no such column, so
+# Kusto drops it like it drops `valid`). SINK=bus publishes only; dataplane-es-forwarder re-sends the
+# same bodies to Event Hub. Optional: NATS_URL, BUS_BUFFER_MSGS (100000), BUS_BUFFER_MB (48),
+# BUS_FATAL_SECONDS (0 = a bus outage only buffers), DATAPLANE_ROOT (/root/axioma-analytics).
+#
 # The collector has no reconnect of its own: a disconnect, cTrader error, Event Hub send
 # failure or depth stall (env stall_seconds, default 300, 0 = off) exits 1; SIGTERM
 # flushes pending events and exits 0. Restart=always brings it back either way.

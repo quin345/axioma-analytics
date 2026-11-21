@@ -247,7 +247,8 @@ def test_load_config():
     c = w.load_config({"TABLE_SUFFIX": "_v2", "WRITER_CONSUMERS": "A:x, B:y", "QUESTDB_HTTP": "http://h:1/"})
     assert (c.suffix, c.prefix, c.consumers, c.questdb_http) == ("_v2", "", (("A", "x"), ("B", "y")), "http://h:1")
     d = w.load_config({})
-    assert d.suffix == "" and d.consumers == (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"))
+    assert d.suffix == "" and d.consumers == (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"),
+                                              ("MD_CTRADER", "qdb_writer"))
 
 
 def test_qdb_skip_acks_without_writing_only_the_named_symbol_and_table():

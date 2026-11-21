@@ -2,7 +2,8 @@
 
     python -m dataplane.qdb_writer           # configuration by environment, see Config
 
-One `Consumer` per (stream, durable) pair, default MD_BINANCE/qdb_writer and OPS/qdb_writer. With QDB_LINGER_MS > 0 (default 150)
+One `Consumer` per (stream, durable) pair, default MD_BINANCE/qdb_writer, OPS/qdb_writer and (P5)
+MD_CTRADER/qdb_writer. With QDB_LINGER_MS > 0 (default 150)
 fetches are collected for that long (or QDB_BATCH_ROWS messages, at most 15 000, below the durable's
 max_ack_pending) and written as one ILP request per table, sorted by ts: far fewer WAL commits.
 A batch is acked only after QuestDB answered 2xx to the ILP write (rows.qdb_rows, the same row builders and
@@ -11,7 +12,9 @@ back: every write is idempotent because the tables have DEDUP UPSERT KEYS (bn_co
 keys in the writer's copy, see binance_collector.schema.EVENT_DEDUP_KEYS).
 
 TABLE_SUFFIX / TABLE_PREFIX name the physical tables: `_v2` writes the P3 shadow tables bn_*_v2 next to
-the collector's own bn_* tables; empty writes bn_* (after the cutover).
+the collector's own bn_* tables; empty writes bn_* (after the cutover). The suffix applies to the bn_* tables
+only: the cTrader tables ct_depth / ct_spot (P5) are new, nobody else writes them, so they never get the
+shadow suffix (TABLE_PREFIX still applies, for scratch tests).
 
 QDB_SKIP = comma list of SYMBOL:table pairs (e.g. BTCUSDT:bn_agg_trade): matching rows are not
 written; the message is still acked, so the bus cursor advances (counted as skipped_rows). Other
@@ -41,6 +44,7 @@ from .consumer import Consumer
 from .gaps import GapTracker
 from .metrics import Metrics
 from .rows import KEYS, Row, format_rows, qdb_rows, supported
+from .rows.questdb import CT_TABLES, ct_ddl
 
 log = logging.getLogger("dataplane.qdb_writer")
 
@@ -53,8 +57,12 @@ DP_DDL = {
                         "TIMESTAMP(ts) PARTITION BY DAY WAL"),
 }
 
-# Visibility probe: a logical table and the natural-key column that, with ts and symbol, finds one row.
-PROBE_KEYS = {"bn_book_ticker": "update_id", "bn_agg_trade": "agg_id"}
+# Visibility probe: logical table -> (natural-key column, symbol columns); with ts they find one row.
+# Each target is probed on its own every PROBE_INTERVAL_S (a ct_depth probe is not starved by Binance volume).
+PROBE_KEYS = {"bn_book_ticker": ("update_id", ("symbol",)), "bn_agg_trade": ("agg_id", ("symbol",)),
+              "ct_depth": ("event_seq", ("account", "symbol_id"))}
+# bn_book_ticker and bn_agg_trade share one probe slot (as before P5); ct_depth has its own
+PROBE_GROUP = {"bn_book_ticker": "bn", "bn_agg_trade": "bn", "ct_depth": "ct"}
 
 
 @dataclass(frozen=True)
@@ -63,7 +71,7 @@ class Config:
     questdb_http: str = "http://127.0.0.1:9000"
     prefix: str = ""
     suffix: str = ""
-    consumers: tuple = (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"))
+    consumers: tuple = (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"), ("MD_CTRADER", "qdb_writer"))
     batch: int = 500
     chunk_rows: int = 20_000        # rows per ILP request (QDB_BATCH_ROWS)
     linger_ms: float = 150.0        # collect fetches this long before one write (QDB_LINGER_MS); 0 = per fetch
@@ -76,7 +84,9 @@ class Config:
     skip: frozenset = frozenset()   # {(SYMBOL, logical table)} acked without writing
 
     def table(self, logical):
-        """Physical name of a logical bn_* table."""
+        """Physical name of a logical table (the suffix is for the bn_* shadow tables only)."""
+        if logical in CT_TABLES:
+            return f"{self.prefix}{logical}"
         return f"{self.prefix}{logical}{self.suffix}"
 
     def dp_table(self, name):
@@ -128,10 +138,13 @@ def _pos_int(e, name, default):
     return v
 
 
+DEFAULT_CONSUMERS = "MD_BINANCE:qdb_writer,OPS:qdb_writer,MD_CTRADER:qdb_writer"
+
+
 def load_config(env=None):
     e = os.environ if env is None else env
     pairs = tuple(tuple(p.strip().split(":", 1)) for p in
-                  e.get("WRITER_CONSUMERS", "MD_BINANCE:qdb_writer,OPS:qdb_writer").split(",") if p.strip())
+                  e.get("WRITER_CONSUMERS", DEFAULT_CONSUMERS).split(",") if p.strip())
     return Config(
         nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
         questdb_http=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000").rstrip("/"),
@@ -148,8 +161,10 @@ def load_config(env=None):
 
 def ddl_statements(cfg):
     """[(physical table, DDL)]: the bn_* layout of binance_collector.schema under the configured names,
+    the cTrader tables ct_depth / ct_spot (rows.questdb.DDL: HOUR partitions, TTL 23 HOURS, DEDUP),
     plus the dp_* bookkeeping tables."""
     out = [(cfg.table(t), ddl_for(t, cfg.table(t), dedup_events=cfg.event_dedup)) for t in TABLES]
+    out += [(cfg.table(t), ct_ddl(t, cfg.table(t))) for t in CT_TABLES]
     out += [(cfg.dp_table(n), d.format(t=cfg.dp_table(n))) for n, d in DP_DDL.items()]
     return out
 
@@ -216,8 +231,9 @@ class QdbSink:
         self._send = send or self._http_send
         self._query = query or self._http_query
         self._extra = []            # bookkeeping rows (dp_visibility, dp_writer_event) for the next write
-        self._probe = None          # running probe task
-        self._last_probe = 0.0
+        self._probe = None          # running probe task (the newest one)
+        self._probes = {}           # probe group -> running task
+        self._last_probe = {}       # probe group -> monotonic time of the last probe
         self.latencies = deque(maxlen=1000)    # recent visibility latencies, ms
 
     # -- QuestDB I/O (blocking; called through asyncio.to_thread) ------------------------------------
@@ -309,35 +325,40 @@ class QdbSink:
 
     # -- visibility probe ---------------------------------------------------------------------------------
     def _maybe_probe(self, rows):
-        if self.cfg.probe_interval_s <= 0 or (self._probe is not None and not self._probe.done()):
+        if self.cfg.probe_interval_s <= 0:
             return
         now = time.monotonic()
-        if now - self._last_probe < self.cfg.probe_interval_s:
-            return
-        for logical, keycol in PROBE_KEYS.items():
+        for logical, (keycol, symcols) in PROBE_KEYS.items():
+            group = PROBE_GROUP[logical]
+            running = self._probes.get(group)
+            if (running is not None and not running.done()) or \
+                    now - self._last_probe.get(group, -1e18) < self.cfg.probe_interval_s:
+                continue
             table = self.names[logical]
             for r in reversed(rows):
                 if r.table == table:
-                    self._last_probe = now
-                    self._probe = asyncio.create_task(self._probe_row(table, keycol, r))
-                    return
+                    self._last_probe[group] = now
+                    self._probe = self._probes[group] = asyncio.create_task(
+                        self._probe_row(table, keycol, r, symcols))
+                    break
 
-    async def _probe_row(self, table, keycol, row):
+    async def _probe_row(self, table, keycol, row, symcols=("symbol",)):
         """Poll until the row is returned by a query; record now - recv_ts."""
-        sym = str(row.symbols["symbol"]).replace("'", "")
-        sql = (f"SELECT 1 FROM {table} WHERE ts = cast({row.at_us} as timestamp) AND symbol = '{sym}' "
+        where = " AND ".join("%s = '%s'" % (c, str(row.symbols[c]).replace("'", "")) for c in symcols)
+        sql = (f"SELECT 1 FROM {table} WHERE ts = cast({row.at_us} as timestamp) AND {where} "
                f"AND {keycol} = {int(row.columns[keycol])} LIMIT 1")
+        recv_ts = row.columns.get("recv_ts", row.columns.get("ts_recv"))
         end = time.monotonic() + self.cfg.probe_timeout_s
         try:
             while time.monotonic() < end:
                 body = await asyncio.to_thread(self._query, sql)
                 visible_us = time.time_ns() // 1000
                 if body.get("count", 0) >= 1 or body.get("dataset"):
-                    lat = visible_us - row.columns["recv_ts"]
+                    lat = visible_us - recv_ts
                     self.latencies.append(lat / 1000)
                     self.metrics.set("visible_ms_last", round(lat / 1000, 2))
                     self._extra.append(Row(self.cfg.dp_table("dp_visibility"), {"target": table},
-                                           {"recv_ts": row.columns["recv_ts"], "latency_us": lat}, visible_us))
+                                           {"recv_ts": recv_ts, "latency_us": lat}, visible_us))
                     return
                 await asyncio.sleep(0.01)
             self.metrics.inc("probe_timeouts")
@@ -467,8 +488,8 @@ async def run(cfg):
         for t in aux + [waiter]:
             t.cancel()
         await asyncio.gather(*aux, waiter, return_exceptions=True)
-        if sink._probe is not None:
-            sink._probe.cancel()
+        for t in sink._probes.values():
+            t.cancel()
         try:
             sink.add_extra([Row(cfg.dp_table("dp_writer_event"), {"kind": "stop"}, {"detail": f"exit={code}"},
                                 time.time_ns() // 1000)])

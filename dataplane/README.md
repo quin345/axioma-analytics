@@ -4,7 +4,7 @@ Implements phase P2 of [`docs/DATA_PLATFORM.md`](../docs/DATA_PLATFORM.md): the 
 event envelope v1, JSON Schemas, publisher, consumer base class, row builders and tools. Phase P3
 adds the Binance side: `binance_collector` publishes with `SINK=both|bus`, `qdb_writer.py` consumes into
 QuestDB and `check_p3.py` is the gate checker (see [P3: Binance via the bus](#p3-binance-via-the-bus) and
-[DEPLOY](#deploy-p3)). The cTrader collector moves in P5.
+[DEPLOY](#deploy-p3)). P5 moves the cTrader collector onto the bus (see [P5](#p5-ctrader-via-the-bus) and [DEPLOY (P5)](#deploy-p5)).
 
 ```
 dataplane/
@@ -20,6 +20,9 @@ dataplane/
   streams.py      stream and consumer definitions + idempotent provisioning
   qdb_writer.py   P3: durable consumers MD_BINANCE + OPS -> QuestDB (python -m dataplane.qdb_writer)
   check_p3.py     P3: gate checker bn_* vs bn_*_v2 (python -m dataplane.check_p3)
+  es_forwarder.py P5: MD_CTRADER ctrader.depth -> Eventstream custom endpoint (python -m dataplane.es_forwarder)
+  check_p5.py     P5: gate checker agg_dom (Kusto) vs ct_depth (python -m dataplane.check_p5)
+  kql.py          read-only Kusto client for the P5 tools (settings from the repo .env)
   fabric_shipper.py  P4: durable consumers MD_BINANCE + OPS -> Fabric market.* (python -m dataplane.fabric_shipper)
   check_p4.py     P4: gate checker QuestDB bn_* vs Fabric market.* hourly (python -m dataplane.check_p4)
   tools/          provision, status, soak, restart-test
@@ -405,6 +408,167 @@ sudo systemctl disable --now dataplane-fabric-shipper
 Bad data in a batch (a permanent Fabric error) blocks that stream: the shipper keeps naking and logging
 `fabric copy of <table> failed`, because acking would lose data silently. Fix the cause (usually a column that is too
 narrow: `ALTER TABLE ... ALTER COLUMN`) and the next redelivery succeeds. Alert on `ship_lag_s_last` > 900 and on `copy_errors`.
+
+## P5: cTrader via the bus
+
+```
+ctrader-collector@  --SINK=both|bus-->  NATS MD_CTRADER  md.ctrader.depth.<broker>.<account>.<symbolId>  (ctrader.depth)
+                                                         md.ctrader.spot.<broker>.<account>.<symbolId>   (ctrader.spot, D6)
+      | SINK=eventhub|both: Event Hub directly (as before)         | durable consumers
+      v                                                            v
+  Eventstream dom_stream -> agg_dom      qdb_writer -> QuestDB ct_depth / ct_spot (HOUR, TTL 23 HOURS, DEDUP)
+                        ^                fabric_shipper (SHIP_STREAMS incl. MD_CTRADER) -> market.ct_depth / ct_spot
+                        +-- es_forwarder (SINK=bus only) -- same JSON body, same partition key
+```
+
+**Collector** (`/root/data-mining-project`, branch `feat/bus-sink`, `collector/bus_sink.py`). Env `SINK` in
+`/etc/ctrader-collector/<instance>.env`:
+
+| SINK | Event Hub | bus | failure semantics |
+|---|---|---|---|
+| `eventhub` (default) | exactly as before (no bus code imported, body unchanged) | - | as before |
+| `both` | unchanged, plus the appended `ts_recv` field (D5) | depth + spot | a bus problem is logged (rate-limited), never fatal, never touches Event Hub |
+| `bus` | - (the es-forwarder sends) | depth + spot | bus errors are fatal; a NATS outage only buffers (`BUS_FATAL_SECONDS`, default 0 = never fatal) |
+
+- Bridge: one daemon thread runs an asyncio loop with two `Publisher`s (depth, spot: separate `run`/`pseq`, `src`
+  `ctrader-collector@<instance>` and `.../spot`). The reactor thread builds the event and appends it to a bounded
+  hand-off deque (20 000) and wakes the loop with `call_soon_threadsafe` only if no wake-up is pending; nothing on
+  the reactor side can block. `flush()` (every 0.25 s) is a health check; `close()` drains (10 s) and makes the exit
+  code 1 if anything was left (SINK=bus). Buffer `BUS_BUFFER_MSGS` 100 000 / `BUS_BUFFER_MB` 48 (the unit has
+  `MemoryMax=256M`). A `bus stats` log line every 60 s (`depth_published`, `depth_acked`, `depth_buffered`, ...).
+- `ts_recv` (D5): `time.time_ns()//1000` taken first in `on_depth` / `on_spot`. Envelope: integer us. Event Hub body
+  (SINK=both): ISO-8601 with microseconds, appended as the last field. agg_dom has no `ts_recv` column (it has no
+  `valid` column either, which the collector has always sent): Kusto drops the field, verified against
+  `.show table agg_dom cslschema` (Eventstream processed ingestion, no ingestion mapping). Adding the column is a
+  separate Kusto change (not done).
+- Payload = the Event Hub body verbatim: same keys in the same order, the levels keep cTrader's raw integers
+  (`adapters.ctrader_depth` no longer converts them to float), so `json.dumps(payload)` is byte-identical to the
+  collector's body (tested end to end). Prices stay raw x 1e5 in `ct_depth` (as `webapp/depth_source.py` expects).
+- Spot: one message per `ProtoOASpotEvent` with a timestamp; `bid`/`ask` null when cTrader omitted them (unchanged
+  side); `seq` per stream starts at wall-clock us (unique across restarts, like `eventSeq`).
+- The collector imports `dataplane` from `DATAPLANE_ROOT` (default `/root/axioma-analytics`): main must contain this
+  branch before a collector runs SINK=both.
+
+**qdb-writer**: default `WRITER_CONSUMERS` now includes `MD_CTRADER:qdb_writer`; creates `ct_depth` / `ct_spot`
+(`rows.questdb.DDL`: `PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(ts, account, symbol_id, event_seq | seq)`).
+`TABLE_SUFFIX` (the P3 `_v2`) never applies to the ct tables (`TABLE_PREFIX` does). Visibility probe on `ct_depth`
+too (own probe slot, `dp_visibility.target = 'ct_depth'`).
+
+**Fabric**: `rows.arrow.SPECS` `ct_depth` PK is `(account, symbol_id, ts, event_seq)`. Section 3.2 said
+`(account, symbol_id, event_seq)`, but agg_dom history before the 2026-11-20 collector fix reused `eventSeq` after
+every restart (acgmarkets 136: 465 756 reused values; icmarkets 114: 741 176), so IGNORE_DUP_KEY would have dropped
+real events. ts matches the QuestDB dedup keys. The fabric-shipper builds the DDL from this spec; the history loader
+uses the shipper's DDL.
+
+**es-forwarder** (`python -m dataplane.es_forwarder`, unit `deploy/dataplane-es-forwarder.service`, env file
+`/etc/dataplane/es-forwarder.env`, 0600): durable `MD_CTRADER/es_forwarder` (filter `md.ctrader.depth.>`), linger
+`ES_LINGER_MS` 100, per partition key one `send_batch` per round (split when full), ack only after every send
+returned, nak (backoff) otherwise; ids confirmed by Event Hub are remembered (LRU 200 k) so a half-failed batch does
+not re-send its first half. Messages are forwarded whatever their timestamps (shape check only). **`ES_FROM_SEQ` is
+mandatory**: the durable accumulates everything published during SINK=both, which the collectors already sent to
+Event Hub; messages below it are acked without sending. Exit 2 (no restart loop) without it.
+
+**Gate checker** `python -m dataplane.check_p5 [--hours 20] [--since ISO] [--streams 48664595-41,...]
+[--baseline-since ISO --baseline-until ISO]`, exit 0 pass / 1 fail / 2 could not run:
+`counts` (per stream and minute, distinct agg_dom eventIds == ct_depth rows; Kusto duplicates are reported),
+`keys` (eventSeq sets per stream, hourly chunks), `lag` (agg_dom `ingestion_time() - timestamp` p50/p90/p99 per
+stream; with a baseline window the gate is p50 increase of at most 50 ms; informational: `ingestion_time() - ts_recv`
+joined on eventSeq). ct_depth keeps 23 h, so the start is clipped to its oldest row: run it at least every 20 h to
+cover the 48 h gate. Measured 2026-11-21 without any change: p50 per stream varies by up to +99 ms between two
+windows (acgmarkets), so compare windows of similar market activity and read the lag result with that noise in mind.
+
+**History loader** `python -m tools.fabric_sink.ct_depth_history` (Kusto agg_dom to market.ct_depth): one Kusto
+query and one Arrow bulk copy per UTC hour, no deletes (IGNORE_DUP_KEY), per-day verification per stream (distinct
+`(eventSeq, timestamp)` in agg_dom == rows in Fabric) into `meta.load_log` (`source = 'kusto.agg_dom'`). Rows with a
+null / pre-2015 timestamp are skipped and counted. About 145 s per 665 k-row day. Smoke 2026-11-21: day 2026-11-20,
+664 501 rows, all three streams equal, table mirrored (`is_replicated = 1`).
+
+## DEPLOY (P5)
+
+Prerequisites: `feat/ctrader-via-bus` merged into axioma-analytics `main`, `feat/bus-sink` merged into
+`/root/data-mining-project` `main` (both run from the main checkouts); NATS up; `python -m dataplane provision`
+reports MD_CTRADER and its three consumers `unchanged`. Do the collector restarts while FX/gold is closed; BTCUSD
+trades at weekends, so each BTCUSD restart loses the events of its reconnect (about 10-20 s, as any restart).
+
+**(a) qdb-writer with the ct types** (no collector touched; MD_CTRADER is still empty)
+
+```bash
+cd /root/axioma-analytics
+venv/bin/python -m dataplane provision
+sudo systemctl restart dataplane-qdb-writer
+journalctl -u dataplane-qdb-writer -n 30 --no-pager | grep -E "tables ready|starting"   # ct_depth, ct_spot; MD_CTRADER in consumers
+curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select table_name, partitionBy, ttlValue, ttlUnit, dedup from tables() where table_name in ('ct_depth','ct_spot')"
+```
+
+**(b) collectors SINK=both** (Event Hub path unchanged + bus). BTCUSD first (it has data at weekends), then XAUUSD.
+
+```bash
+i=icmarketssc-48664595-BTCUSD; f=/etc/ctrader-collector/$i.env
+sudo sed -i '/^SINK=/d' $f && echo 'SINK=both' | sudo tee -a $f >/dev/null
+sudo systemctl restart ctrader-collector@$i
+journalctl -u ctrader-collector@$i -n 20 --no-pager           # "starting ... sink=both"; after 60 s "bus stats" with depth_acked rising
+venv/bin/python -m dataplane status                            # MD_CTRADER msgs rising; qdb_writer pending ~0; es_forwarder pending grows (expected)
+curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select account, symbol_id, count(), max(ts), max(ts_recv) from ct_depth"
+venv/bin/python -m dataplane.check_p5 --hours 1 --checks counts,keys   # after 10 min; start the window after the restart (--since)
+# then the same for i=icmarketssc-48664595-XAUUSD
+```
+
+Note the restart time T_both. Optional, any time: the history copy up to the day of T_both (exclusive), then the day
+of T_both itself once the fabric-shipper has shipped it from the bus (so the bus rows, which carry ts_recv, win):
+
+```bash
+nohup nice -n 10 venv/bin/python -m tools.fabric_sink.ct_depth_history --since 2026-11-05 --until <day of T_both> > /root/axioma-analytics/ct_depth_history.log 2>&1 &
+# later: --since <day of T_both> --days 1
+```
+
+The fabric-shipper ships the ct tables once `SHIP_STREAMS` includes `MD_CTRADER` (P4 unit env), which must happen
+within the 72 h retention of the first SINK=both message.
+
+**(c) Gate, 48 h of SINK=both** (the market must be open: Sunday 22:00 UTC onwards for XAUUSD). At least every 20 h:
+
+```bash
+venv/bin/python -m dataplane.check_p5 --since <T_both + 1 min, or the end of the previous run> --hours 20; echo exit=$?
+```
+
+Pass = every run `counts` and `keys` OK for every stream across the 48 h, plus a collector restart and a writer
+restart inside a compared window (`sudo systemctl restart ctrader-collector@...` / `dataplane-qdb-writer`; a graceful
+stop drains both paths).
+
+**(d) Cutover: es-forwarder on, collectors SINK=bus** (do it in one sitting, market closed if possible)
+
+```bash
+cd /root/axioma-analytics
+# 1. forwarder env: the collector's Event Hub settings (nothing printed) + the cutover sequence later
+sudo install -m 600 /dev/null /etc/dataplane/es-forwarder.env
+sudo sh -c "grep -E '^(eventhub_namespace|eventhub_endpoint|AZURE_TENANT_ID|AZURE_CLIENT_ID|AZURE_CLIENT_SECRET)=' /etc/ctrader-collector/icmarketssc-48664595-XAUUSD.env >> /etc/dataplane/es-forwarder.env"
+sudo cp deploy/dataplane-es-forwarder.service deploy/ctrader-collector@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 2. stop the collectors (SIGTERM flushes Event Hub and the bus)
+sudo systemctl stop ctrader-collector@icmarketssc-48664595-BTCUSD ctrader-collector@icmarketssc-48664595-XAUUSD
+# 3. everything up to here is already in agg_dom: forward only what comes after
+seq=$(venv/bin/python -m dataplane.es_forwarder --cutover-seq)
+echo "ES_FROM_SEQ=$seq" | sudo tee -a /etc/dataplane/es-forwarder.env >/dev/null
+sudo systemctl enable --now dataplane-es-forwarder
+journalctl -u dataplane-es-forwarder -n 20 --no-pager           # "starting: MD_CTRADER/es_forwarder -> event hub ..., from_seq=<seq>"
+# 4. collectors bus-only
+for i in icmarketssc-48664595-BTCUSD icmarketssc-48664595-XAUUSD; do
+  sudo sed -i 's/^SINK=.*/SINK=bus/' /etc/ctrader-collector/$i.env && sudo systemctl start ctrader-collector@$i; done
+# 5. verify: forwarder metrics (every 30 s) events rising, skipped_before_cutover = the SINK=both backlog;
+#    es_forwarder pending ~0 in python -m dataplane status; agg_dom receives rows:
+venv/bin/python -m dataplane.check_p5 --since <cutover + 1 min> --hours 1 --baseline-since <a SINK=both window start> --baseline-until <its end>
+```
+
+**Rollback** (any phase; restart while the market is closed if possible)
+
+- From (b): set `SINK=eventhub` in `/etc/ctrader-collector/<i>.env` (same `sed` as above) and
+  `sudo systemctl restart ctrader-collector@<i>`. The collector is exactly the old one (no bus import, body without
+  ts_recv). ct_depth rows age out (TTL); nothing else depends on them.
+- From (d): never run the forwarder and a SINK=both/eventhub collector at the same time (agg_dom would get every
+  event twice). (1) `sudo systemctl stop ctrader-collector@...` (both instances); (2) wait until
+  `python -m dataplane status` shows `es_forwarder pending=0 ack_pending=0` (the bus tail reaches agg_dom);
+  (3) `sudo systemctl disable --now dataplane-es-forwarder`; (4) `SINK=eventhub` (or `both`) in the env files and
+  `sudo systemctl start ctrader-collector@...`. To re-enable the forwarder later, repeat (d) with a new ES_FROM_SEQ.
+- qdb-writer: `WRITER_CONSUMERS=MD_BINANCE:qdb_writer,OPS:qdb_writer` in `/etc/dataplane/qdb-writer.env` and a
+  restart stops the ct tables (the stream keeps the messages 72 h).
 
 ## Tests
 
