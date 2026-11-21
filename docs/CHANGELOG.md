@@ -5,7 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
-### Binance market data shrunk to top 5 levels + trades (branch `feat/binance-l5`, not yet deployed)
+### Fabric research dump done (P1); Binance L5 deployed
+- **P1 done:** `tools/fabric_sink` loaded all research data into Fabric SQL `axioma-research`: 34 tables, ≈ 405 M rows (ct_tick 202 M, archive aggtrades 109 M, bn_* 64 M, klines 14.6 M, bookdepth 11.2 M, rest small), ≈ 16 GB, cutoff 2026-11-21 13:00 UTC. `verify` (count, min/max time and a column sum per day) is OK on every table. The 12 columnstore tables were rebuilt as PK rowstore (≈ 78 min, inside Fabric), and all tables show is_replicated = 1. Load: `bulkcopy_arrow` at ≈ 75k rows/s per connection into PK rowstore, 2 workers.
+- **Review fix before merge:** the loader reloaded any slice whose source count had changed, so once QuestDB TTL evicted part of a day, the next load would have deleted those rows from Fabric. A slice is now reloaded only when the source has grown. `bn_book_l5` was added to the catalog.
+- Known: `archive.kusto_agg_dom_icmarketssc_41` is empty (the only source file was empty); varchar columns were widened to 256 after a 70-char client order id; Fabric 40197 and link errors were retried automatically.
+- **Binance L5 deployed** at 13:14:52 UTC (merge 640df87): all 5 collectors and the qdb-writer restarted; `bn_book_l5` and `bn_book_l5_v2` get rows for every symbol, and `bn_depth_update` and `bn_book_l2` get none. The `QDB_SKIP` lines were removed from `/etc/binance-collector/BTCUSDT.env` and `/etc/dataplane/qdb-writer.env`.
+
+### Binance market data shrunk to top 5 levels + trades (branch `feat/binance-l5`)
 - Owner request to save memory, disk and CPU (QuestDB ≈ 6 of 8 cores, mostly WAL + DEDUP apply). Applies to every collected symbol, XAUUSDT included (also BTCUSDT, PAXGUSDT, XAGUSDT, XAUTUSDT); no per-symbol exceptions.
 - `bn_depth_update` is no longer emitted (not to QuestDB, not to the bus). The collector still consumes `@depth@100ms` to keep its full local book in sync (BookSync, drift check vs REST top 20 unchanged).
 - `bn_book_l2` (10 levels, a row per diff) is replaced by `bn_book_l5`: 5 levels, a row only when a top-5 price or quantity changed versus the last emitted row of that symbol, the first row after every (re)sync always. `BOOK_LEVELS` default 5, range 1..5, so no env file needs an override. Created `PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(ts, symbol, final_update_id)`; the old tables are not dropped and age out.

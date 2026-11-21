@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 (binance L5 shape, branch feat/binance-l5, awaiting merge and deploy)
+Last updated: 2026-11-21 13:35 UTC
 
 ---
 
@@ -119,7 +119,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Docs | This map + changelog | merged | done | keep current |
 | ax5m-bn instance | 5m bot on Binance BTCUSDT data (QuestDB source; spread guard uses cTrader quotes) + exact order-ownership fix | merged | deployed 2026-11-21 09:13 | signal comparison vs ax5m at 17:15 UTC (scheduled) |
 | Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff (honoured on reconnects too); `ALREADY_LOGGED_IN` continues; handshake timeouts transient; give-up after 30 min → exit 4 (restarted) | merged (two fixes) | deployed 2026-11-21 09:13 on all six bots | watch `broker_transient` |
-| Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day, every table PK rowstore so it mirrors to OneLake | `feat/fabric-research-dump` | **running** (rebuilding its 12 columnstore tables as rowstore) | verify incl. mirroring |
+| Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day; every table PK rowstore (3 heaps) and mirrored to OneLake (is_replicated = 1 on all 36) | `tools/fabric_sink/` (merged) | **done** to 2026-11-21 13:00 UTC: 34 tables, ≈ 405 M rows, ≈ 16 GB; incremental: `nice -n 10 venv/bin/python -m tools.fabric_sink load --workers 2` then `verify` (manual until P4) | a slice whose QuestDB count shrank (TTL) is never reloaded, so Fabric keeps evicted rows |
 | Platform P0 verify | Unknowns U1–U6 | merged (`docs/DATA_PLATFORM.md` §9) | done: CCI tables don't mirror → all Fabric tables PK rowstore (D3); capacity is a **trial** (FTL64); QuestDB TTL semantics verified (evicts on commit only → backstop job needed) | owner UI checks (§8) |
 | Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | — |
 | Platform P3 Binance via bus | Collectors publish to the bus (`SINK=both` for 48 h), `dataplane-qdb-writer` fills `bn_*_v2`, `check_p3` compares | merged | **48 h parallel run since 2026-11-21 08:16** (visibility p50 14 ms, p99 142 ms at start) | gate 2026-11-23 ~08:30 (scheduled), then cutover to `SINK=bus` and P4 |
@@ -127,7 +127,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/fabric-research-dump` (P1). Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: none. Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
