@@ -20,7 +20,7 @@ def test_stream_definitions_follow_the_design():
     for cfg in c.values():
         assert cfg.storage == StorageType.FILE and cfg.compression == StoreCompression.S2
         assert cfg.discard == DiscardPolicy.OLD and cfg.duplicate_window == DUP_WINDOW_S == 120
-    assert sum(s.max_bytes for s in STREAMS.values()) == 63 * GB
+    assert sum(s.max_bytes for s in STREAMS.values()) == 163 * GB
 
 
 def test_consumers_per_stream():
