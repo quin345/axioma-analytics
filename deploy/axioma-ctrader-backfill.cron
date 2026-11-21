@@ -1,0 +1,10 @@
+# Daily top-up of historical cTrader XAUUSD bid/ask ticks into QuestDB ct_tick (tools/ctrader_backfill).
+# Read-only Open API messages only (whitelist in tools/ctrader_backfill/guard.py), one connection, <= 2 req/s.
+# Re-fetches the last 7 days; days already checkpointed are skipped (checkpoint is gitignored, in the main
+# checkout). Owner-approved 2026-11-21. Install:
+#   install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-ctrader-backfill.cron /etc/cron.d/axioma-ctrader-backfill
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP=/root/axioma-analytics
+
+23 3 * * * root cd $APP && FROM=$(date -u -d '7 days ago' +\%F) flock -n /run/lock/axioma-ctrader-backfill.lock nice -n 10 tools/ctrader_backfill/run_all.sh >> /var/log/axioma/ctrader-backfill.log 2>&1
