@@ -204,19 +204,34 @@ def _fmt(x, f="{:+.2f}"):
     return "  n/a" if x is None or (isinstance(x, float) and math.isnan(x)) else f.format(x)
 
 
+def week_bounds(week: str) -> tuple[int, int]:
+    """ISO week '2026-W46' (or '2026-46') -> (Monday 00:00 UTC, next Monday 00:00 UTC) in epoch ms."""
+    import datetime as dt
+    y, w = week.upper().replace("W", "").replace("-", " ").split()
+    lo = dt.datetime.fromisocalendar(int(y), int(w), 1, ).replace(tzinfo=dt.timezone.utc)
+    return int(lo.timestamp() * 1000), int((lo + dt.timedelta(days=7)).timestamp() * 1000)
+
+
 def weekly(data: dict, quotes=None, days: Optional[int] = None, now_ms: Optional[int] = None,
-           rules: Rules = RULES) -> tuple[str, list]:
+           rules: Rules = RULES, week: Optional[str] = None) -> tuple[str, list]:
+    """week: only trades that exited in that ISO week, and the header time is the end of the week (so two
+    sources can be compared byte for byte)."""
     tf = trade_frame(data, quotes)
     from .decompose import run_configs
     _RUN_CFG.clear()
     _RUN_CFG.update(run_configs(data.get("runs", pd.DataFrame())))
+    if week:
+        wlo, whi = week_bounds(week)
+        now_ms = whi
+        if not tf.empty:
+            tf = tf[(tf["exit_ms"] >= wlo) & (tf["exit_ms"] < whi)]
     now_ms = now_ms or int(time.time() * 1000)
     if days and not tf.empty:
         tf = tf[tf["exit_ms"] >= now_ms - days * 86_400_000]
     tab = instance_table(tf, rules)
     integ = integrity(data)
     L = [f"Execution scorecard  {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now_ms / 1000))} UTC  "
-         f"(DEMO trades{'' if not days else f', last {days} days'}; bp of notional, after commission and swap)",
+         f"(DEMO trades{'' if not days else f', last {days} days'}{'' if not week else f', ISO week {week}'}; bp of notional, after commission and swap)",
          f"Rules (docs/EXECUTION_PLAYBOOK.md B): no verdict before {rules.min_trades} trades and {rules.min_days} trading "
          f"days. CONTINUE if the lower 90% bound > 0. DROP if the upper 90% bound < 0; or after n_target trades it is "
          f"< the minimum edge ({rules.min_edge_bp:g} bp x sqrt(slot minutes)); or worse per day than the best other "

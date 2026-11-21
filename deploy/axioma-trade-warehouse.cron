@@ -1,6 +1,8 @@
 # Trade warehouse sync (tools/trade_warehouse; docs/EXECUTION_PLAYBOOK.md): every 5 minutes, mirror every
 # autotrade instance journal (ctrader_autotrade/state/**/autotrade.db, discovered by glob) into the local QuestDB
 # tables at_run, at_signal, at_order, at_fill, at_trade, at_risk_event, at_transition, at_bar, at_schema_version.
+# The same job also upserts the rows into Fabric trading.* (a Fabric failure is logged and retried by the next run, it
+# never fails the QuestDB sync; TW_FABRIC=0 or --no-fabric turns it off).
 # Journals are opened read-only (mode=ro, query_only); reads are batched (2000 rows); re-runs are idempotent
 # (QuestDB DEDUP UPSERT), so a skipped or doubled run is harmless. Typical run < 3 s.
 # Weekly scorecard (Monday 06:00 UTC) appends the one-screen verdict table to a log for the weekly review.

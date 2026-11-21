@@ -1,6 +1,6 @@
 """Load the warehouse tables as pandas frames, from QuestDB or straight from the journals.
 
-Both paths give the same shape: {journal table name: DataFrame} with the journal columns plus
+The three paths (journals, QuestDB, Fabric) give the same shape: {journal table name: DataFrame} with the journal columns plus
 `instance`, `timeframe`, `run_mode` (the run's mode: DEMO / DRY_RUN). Missing tables are empty frames.
 """
 from __future__ import annotations
@@ -43,5 +43,19 @@ def from_questdb(db, prefix: str = "") -> dict[str, pd.DataFrame]:
             continue
         d = db.exec(f"SELECT * FROM {t}")
         df = pd.DataFrame(d.get("dataset", []), columns=[c["name"] for c in d.get("columns", [])])
+        out[s.journal] = df.drop(columns=[c for c in ("ts",) if c in df.columns])
+    return out
+
+
+def from_fabric(store, prefix: str = "") -> dict[str, pd.DataFrame]:
+    """The same frames from the Fabric `trading.*` tables (store: fabric.FabricStore)."""
+    out = {}
+    for s in SPECS:
+        t = f"{prefix}{s.table}"
+        if not store.columns(t):
+            out[s.journal] = pd.DataFrame()
+            continue
+        names, rows = store.read_table(t)
+        df = pd.DataFrame(rows, columns=names)
         out[s.journal] = df.drop(columns=[c for c in ("ts",) if c in df.columns])
     return out
