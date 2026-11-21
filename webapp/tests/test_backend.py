@@ -1513,10 +1513,11 @@ def test_status_fabric_shipper_and_lag_boundaries():
 def test_status_retention_reports_age_and_enforcement_flag():
     world = _StWorld()
     world.platform.partitions["bn_agg_trade"] = 27 * 3600
-    ret = _pl(world)["qdb_retention"]["bn_agg_trade"]
-    assert ret["status"] == "n/a" and "27h 0m" in ret["detail"] and "not enforced" in ret["detail"]
-    with mock.patch.object(status_mod, "RETENTION_ENFORCED", True):
-        assert _pl(world)["qdb_retention"]["bn_agg_trade"]["status"] == "warn"
+    assert status_mod.RETENTION_ENFORCED                 # P9 done 2026-11-21
+    assert _pl(world)["qdb_retention"]["bn_agg_trade"]["status"] == "warn"
+    with mock.patch.object(status_mod, "RETENTION_ENFORCED", False):
+        ret = _pl(world)["qdb_retention"]["bn_agg_trade"]
+        assert ret["status"] == "n/a" and "27h 0m" in ret["detail"] and "not enforced" in ret["detail"]
 
 
 def test_status_platform_sources_are_loopback_only_and_cached():
