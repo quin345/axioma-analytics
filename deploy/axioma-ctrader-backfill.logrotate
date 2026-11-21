@@ -1,0 +1,9 @@
+# Install: install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-ctrader-backfill.logrotate /etc/logrotate.d/axioma-ctrader-backfill
+/var/log/axioma/ctrader-backfill.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
