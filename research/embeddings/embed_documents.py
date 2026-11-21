@@ -1,7 +1,8 @@
 """Embed stored news documents that have no vector yet, using the configured embedding model.
 
 Run: venv/bin/python research/embeddings/embed_documents.py
-Reads the endpoint and key from OpenClaw's memory.search config (never printed).
+Reads the endpoint and key from EMBEDDINGS_BASE_URL / EMBEDDINGS_API_KEY in the environment or the repo .env
+(never printed). Until 2026-11-21 they came from the OpenClaw config; OpenClaw has been removed.
 Idempotent: only documents missing a vector for this model are processed.
 Vectors are float32 little-endian, stored with model name, version and dimension.
 """
@@ -17,7 +18,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DB = ROOT / "research" / "data" / "embeddings.db"
 SCHEMA = ROOT / "research" / "embeddings" / "schema.sql"
-OPENCLAW_CONFIG = pathlib.Path.home() / ".openclaw" / "openclaw.json"
+ENV_FILE = ROOT / ".env"
 MODEL = "text-embedding-3-large"
 MODEL_VERSION = ""
 DIMENSION = 3072
@@ -25,16 +26,24 @@ BATCH = 16
 MAX_CHARS = 6000  # well under the model's token limit for headline + summary
 
 
+def _dotenv(path):
+    out = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
 def endpoint_and_key():
-    cfg = json.loads(OPENCLAW_CONFIG.read_text())
-    remote = cfg["memory"]["search"]["remote"]
-    base = remote["baseUrl"].rstrip("/")
-    key = remote["apiKey"]
-    if not isinstance(key, str) or not key:
-        sys.exit("embedding apiKey is not a plain string in openclaw config")
-    model = cfg["memory"]["search"].get("model")
-    if model != MODEL:
-        sys.exit(f"configured embedding model is {model!r}, expected {MODEL!r}")
+    import os
+    env = {**_dotenv(ENV_FILE), **os.environ}
+    base = (env.get("EMBEDDINGS_BASE_URL") or "").rstrip("/")
+    key = env.get("EMBEDDINGS_API_KEY") or ""
+    if not base or not key:
+        sys.exit("set EMBEDDINGS_BASE_URL and EMBEDDINGS_API_KEY (environment or .env)")
     return base + "/embeddings", key
 
 
