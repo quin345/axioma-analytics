@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Daily tick top-up installed
+- The owner installed `/etc/cron.d/axioma-ctrader-backfill` and its logrotate file (identical to `deploy/`). It tops up `ct_tick` daily at 03:23 UTC for the last 7 days.
+
 ### Wide Binance study merged; cleanup
 - Merged `research/binance-wide-hypotheses` as `research/binance_wide/`: 59 pre-registered hypotheses tested on Tier A (`ct_tick`, 2025-12-11..2026-10-31).
 - Finding: Binance activity predicts the next minute's CFD quote rate (H48) and realised vol (H46, and H30 for open-interest change).
