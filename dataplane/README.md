@@ -20,6 +20,8 @@ dataplane/
   streams.py      stream and consumer definitions + idempotent provisioning
   qdb_writer.py   P3: durable consumers MD_BINANCE + OPS -> QuestDB (python -m dataplane.qdb_writer)
   check_p3.py     P3: gate checker bn_* vs bn_*_v2 (python -m dataplane.check_p3)
+  fabric_shipper.py  P4: durable consumers MD_BINANCE + OPS -> Fabric market.* (python -m dataplane.fabric_shipper)
+  check_p4.py     P4: gate checker QuestDB bn_* vs Fabric market.* hourly (python -m dataplane.check_p4)
   tools/          provision, status, soak, restart-test
   tests/          offline pytest (no NATS needed); golden samples in tests/golden/
 ```
@@ -342,6 +344,67 @@ would only rewrite identical rows (DEDUP) but is no longer needed for rollback. 
 Scratch integration test used for the gate logic (no production stream or table): a throw-away stream with
 `zz.p3.>` subjects, the writer with `TABLE_PREFIX=zz_p3_ WRITER_CONSUMERS=ZZ_P3:zz_p3_writer`, `check_p3 --prefix
 zz_p3_ --suffix _v2 --v1-prefix zz_p3_ --v1-suffix _v1`.
+
+## P4: the Fabric shipper
+
+`fabric_shipper.py` (`python -m dataplane.fabric_shipper`) is a durable consumer `fabric_shipper` on MD_BINANCE and
+OPS (`SHIP_STREAMS`; MD_CTRADER joins at P5, TR at P7a). Every `SHIP_INTERVAL_S` (60, D2) or `SHIP_MAX_MSGS`
+(100 000) it turns the collected envelopes into Arrow tables (the same row builders as the qdb-writer plus
+`rows/arrow.py`) and bulk-copies them, one thread and connection per table, into the PK rowstore tables of the P1 dump
+(`market.bn_book_ticker`, `bn_agg_trade`, `bn_depth_snapshot`, `bn_mark_price`; `bn_book_l5` is created at start-up with
+the same PK / `IGNORE_DUP_KEY` / PAGE style). Column names are the dump's (`event_ts`, `recv_ts` for bn_*).
+Only after every copy and the upsert of `meta.ship_offset(stream, consumer, last_seq, last_ts, rows, updated_at)` has
+succeeded is the batch acked; any failure naks it with a growing delay (5 s .. 60 s) and nothing is acked.
+Transient Fabric errors (40197, 40613, link failures, throttling) are retried with backoff first (`SHIP_RETRIES`).
+
+Idempotency: the PK with `IGNORE_DUP_KEY` drops replayed rows (a redelivery after a crash between copy and ack).
+`market.bn_collector_event` is a heap in the dump (no natural key), so its rows go in through
+`INSERT ... WHERE NOT EXISTS` on (ts, symbol, kind, detail), one statement per row (a few hundred events a day).
+`meta.ship_offset.rows` counts rows submitted, so a replay counts twice; it is a progress figure, not a row count.
+
+Bridge with the P1 dump: the durable is `deliver_policy=all` and the bus retains 72 h (MD_BINANCE from
+2026-11-21 08:11 UTC, before the dump cutoff of 13:00), so the first start replays everything retained, overlapping the
+dump (absorbed by the PKs). `--backfill-from 2026-11-21T13:00:00Z` (or `SHIP_BACKFILL_FROM`) makes the shipper exit 3 if
+a fresh consumer's stream no longer reaches back that far; then run `python -m tools.fabric_sink load` once more first.
+
+Gate checker: `python -m dataplane.check_p4 --hours 72 [--suffix ""] [--since ISO]` compares hourly counts of QuestDB
+`bn_*<suffix>` and Fabric `market.*` over [now - hours, now - SHIP_INTERVAL_S - margin) and prints `meta.ship_offset`.
+`--since` is the forced-stop test: it also compares per minute from that time on and requires MD_BINANCE `last_ts`
+within `--lag-s` of the window end. Exit 0 pass, 1 mismatch, 2 failed to run.
+
+## DEPLOY (P4)
+
+Prerequisites: branch merged on main; NATS runs; `venv/bin/python -m dataplane provision` shows `fabric_shipper`
+consumers (they exist since P2). All commands from `/root/axioma-analytics`. Nothing is installed or started by merging.
+
+```bash
+# 1. install and start (first start works through the whole retained backlog: about 16 M messages at 100 % of one core)
+sudo cp deploy/dataplane-fabric-shipper.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now dataplane-fabric-shipper
+journalctl -u dataplane-fabric-shipper -n 30 --no-pager      # "deliver_policy=all, retained from seq ...", "starting"
+journalctl -u dataplane-fabric-shipper -f | grep metrics     # per stream: rows, batches, ship_lag_s_last, c.num_pending falling
+# optional guard on the first start: SHIP_BACKFILL_FROM=2026-11-21T13:00:00Z in /etc/dataplane/fabric-shipper.env
+
+# 2. progress in Fabric (meta.ship_offset) and the bus
+venv/bin/python -m dataplane status                          # fabric_shipper pending -> 0, ack pending small
+
+# 3. gate (3 days after the start): hourly counts equal
+venv/bin/python -m dataplane.check_p4 --hours 72
+# QuestDB tables still bn_*_v2 (before the P3 cutover): add --suffix _v2
+
+# 4. forced-stop test: stop for 2 h, start, wait for the catch-up, then check from the stop time
+sudo systemctl stop dataplane-fabric-shipper      # note the UTC time, e.g. 2026-11-24T09:00:00Z
+# ... 2 h later
+sudo systemctl start dataplane-fabric-shipper
+venv/bin/python -m dataplane.check_p4 --since 2026-11-24T09:00:00Z   # after ship lag is back to ~1 min
+
+# rollback: stop the service; the bus keeps 72 h and Fabric keeps what was shipped
+sudo systemctl disable --now dataplane-fabric-shipper
+```
+
+Bad data in a batch (a permanent Fabric error) blocks that stream: the shipper keeps naking and logging
+`fabric copy of <table> failed`, because acking would lose data silently. Fix the cause (usually a column that is too
+narrow: `ALTER TABLE ... ALTER COLUMN`) and the next redelivery succeeds. Alert on `ship_lag_s_last` > 900 and on `copy_errors`.
 
 ## Tests
 
