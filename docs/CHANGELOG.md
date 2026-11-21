@@ -5,6 +5,15 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Bot outage fixed; P3 parallel run started
+- **Incident at 07:18–08:05 UTC.** The cTrader demo server closed every connection, then answered `CANT_ROUTE_REQUEST` at login. The bots treated that as a permanent refusal (exit 2, never restarted), so all five stayed down 47 minutes. They were restarted by hand at 08:05.
+- **Fix merged** (`fix/transient-broker-errors`, 411 tests):
+  - temporary broker errors now retry with backoff from 5 s up to 300 s, and nothing trades meanwhile;
+  - after 30 minutes of continuous failure the bot exits with code 4, which systemd restarts;
+  - real refusals still exit with code 2.
+  - Being deployed by restarting each bot when flat.
+- **P3 merged** (153 tests): `dataplane-qdb-writer` installed and started, and the OPS consumer filter updated. All four Binance collectors now run with `SINK=both`, writing to QuestDB directly and through the bus into the shadow tables `bn_*_v2`. Visibility at start: p50 14 ms, p99 142 ms. The 48 h gate check is scheduled for 2026-11-23 08:30 UTC.
+
 ### OpenClaw removed (owner request)
 - Stopped and uninstalled OpenClaw:
   - gateway user service `openclaw-gateway` (port 18789);

@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 08:15 UTC
+Last updated: 2026-11-21 08:25 UTC
 
 ---
 
@@ -39,8 +39,9 @@ flowchart LR
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
 | `ctrader-collector@acgmarkets-49208255-XAUUSD` | Live XAUUSD depth, 2nd broker | same | `agg_dom` (acgmarkets/136) | running |
-| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` | running |
+| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE, OPS, TR (72 h / 60 GB), consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running, no publishers yet |
+| `dataplane-qdb-writer` | Bus → QuestDB writer (P3 parallel run: writes shadow tables `bn_*_v2`, gap log `dp_gap`, visibility `dp_visibility`) | `dataplane/qdb_writer.py` | QuestDB | running since 2026-11-21 08:11 |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
 | `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
@@ -113,15 +114,16 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
-| Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff instead of exiting (incident 2026-11-21 07:18) | `fix/transient-broker-errors` | **running** | merge, restart the five bots when flat |
+| Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff instead of exiting (incident 2026-11-21 07:18) | merged | deploying: each bot restarted when flat | watch `broker_transient` risk events |
 | Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day, every table PK rowstore so it mirrors to OneLake | `feat/fabric-research-dump` | **running** (rebuilding its 12 columnstore tables as rowstore) | verify incl. mirroring |
 | Platform P0 verify | Unknowns U1–U6 | merged (`docs/DATA_PLATFORM.md` §9) | done: CCI tables don't mirror → all Fabric tables PK rowstore (D3); capacity is a **trial** (FTL64); QuestDB TTL semantics verified (evicts on commit only → backstop job needed) | owner UI checks (§8) |
-| Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | P3 (Binance via bus) |
+| Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | — |
+| Platform P3 Binance via bus | Collectors publish to the bus (`SINK=both` for 48 h), `dataplane-qdb-writer` fills `bn_*_v2`, `check_p3` compares | merged | **48 h parallel run since 2026-11-21 08:16** (visibility p50 14 ms, p99 142 ms at start) | gate 2026-11-23 ~08:30 (scheduled), then cutover to `SINK=bus` and P4 |
 | Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | D1–D10 approved 2026-11-21; P0 verify + P2 bus running |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/fabric-research-dump` (P1), `feat/binance-via-bus` (P3). Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: `feat/fabric-research-dump` (P1). Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
