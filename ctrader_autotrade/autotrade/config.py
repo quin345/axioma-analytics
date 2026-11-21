@@ -121,6 +121,8 @@ class Settings:
     reject_breaker_window_min: int = 10
     flatten_after_disconnect_s: int = 120
     close_on_shutdown: bool = True
+    sweep_interval_s: float = 300    # DEMO safety net: reconcile this often, close/cancel untracked own
+                                     # positions/orders (DESIGN.md section 3, "Late fills"); 0 = off
     daily_reset: str = "00:00"       # HH:MM local time in daily_reset_tz: where every "day" starts
     daily_reset_tz: str = "UTC"      # IANA name, e.g. America/New_York with 17:00 for the forex day
     # [kill] P&L kill switch (DESIGN.md section 5); off unless config.toml enables it
@@ -267,6 +269,9 @@ def validate(s: Settings) -> None:
     _num("kill.check_interval_s", s.kill_check_interval_s)
     if s.kill_check_interval_s < 1:
         raise ConfigError("kill.check_interval_s must be >= 1 (it also paces the server P&L request)")
+    _num("sweep_interval_s", s.sweep_interval_s)
+    if 0 < s.sweep_interval_s < 30:
+        raise ConfigError("sweep_interval_s must be 0 (off) or >= 30 (one reconcile request per sweep)")
     if s.kill_profit_action not in ("kill", "pause"):
         raise ConfigError(f"kill.profit_action must be 'kill' or 'pause', got {s.kill_profit_action!r}")
     if s.kill_since is not None:

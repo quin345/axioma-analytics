@@ -200,7 +200,7 @@ class Bot:
         log.info("shutdown: %s", reason)
         self._ensure_run(None)
         self.journal.log("shutdown", reason=reason, exit_code=self.exit_code)
-        for k in ("slot", "risk", "hours", "kill"):
+        for k in ("slot", "risk", "hours", "kill", "sweep"):
             c = self._calls.pop(k, None)
             if c is not None and c.active():
                 c.cancel()
@@ -222,7 +222,7 @@ class Bot:
         if self.om is None:
             return True
         if flatten:
-            return self.om.open_count() == 0
+            return self.om.open_count() == 0 and not self.om.orphans()
         from .execution import State
         return not any(self.om.state_of(sid) in (State.PENDING_NEW, State.WORKING, State.CANCEL_PENDING)
                        for sid in self.specs)
@@ -336,6 +336,7 @@ class Bot:
             self._arm_risk()
             if self.settings.kill_enabled:
                 self._calls["kill"] = self.clock.call_later(0, self._kill_tick)
+            self._arm_sweep()
             self.clock.call_later(0, self._first_subscribe)
         self.trading_ready = True
 
@@ -906,6 +907,26 @@ class Bot:
             self._pending_outage_s = None
         except Exception:
             log.exception("risk tick failed")
+
+    # ---- safety net: untracked own positions/orders (DESIGN.md section 3, "Late fills") ----
+
+    def _arm_sweep(self) -> None:
+        iv = getattr(self.settings, "sweep_interval_s", 0) or 0
+        if self.mode is RunMode.DEMO and iv > 0 and not self._stopping:
+            self._calls["sweep"] = self.clock.call_later(iv, self._sweep_tick)
+
+    def _sweep_tick(self) -> None:
+        self._calls.pop("sweep", None)
+        if self._stopping:
+            return
+        self._arm_sweep()
+        if not (self.trading_ready and self.om is not None):
+            return
+        try:
+            d = self.om.sweep()
+            d.addErrback(lambda f: log.error("sweep failed: %s", f.getErrorMessage()))
+        except Exception:
+            log.exception("sweep failed")
 
     # ---- P&L kill switch (DESIGN.md section 5) ----
 

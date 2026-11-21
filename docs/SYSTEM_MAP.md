@@ -105,7 +105,7 @@ when it happens.
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment once the fix is in |
-| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | `fix/late-fill-after-cancel` | **running** | merge + restart all five bots |
+| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | `fix/late-fill-after-cancel` | implemented and tested, not merged | review, merge, restart all five bots |
 | Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order

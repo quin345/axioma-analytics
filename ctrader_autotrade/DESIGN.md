@@ -123,6 +123,45 @@ Orders carry `clientOrderId = {instance}-{sym}-{slot start s}-{leg}`, `label = {
 `comment = "{instance} {strategy} z={z_poc} sig={signal_id}"`. The bot manages only orders and positions with
 a label its instance owns. A restart never resends an order and never doubles exposure.
 
+### Late fills and untracked positions (2026-11-21)
+
+Every own position is either tracked by its symbol's state machine or being closed as an **orphan**; never
+neither.
+
+- **Routing.** An execution report reaches a symbol only through its clientOrderId, orderId or positionId.
+  There is no label-only fallback. Lifecycle events (accepted, cancelled, replaced) of a position's protective
+  `STOP_LOSS_TAKE_PROFIT` order never drive an entry or an exit; its fill (the server stop) still closes the
+  position.
+- **Late fill.** This is a fill of an own order (own label or own clientOrderId prefix) that the state machine
+  does not expect. It is never ignored:
+  - more volume of the symbol's own entry while OPEN or closing is added to the tracked position. If the close
+    was already in flight, the remainder is closed right after it.
+  - the symbol's dead entry (cancelled, `order_lost` on reconcile, refused), with the symbol IDLE and
+    `max_positions` not reached, is **resumed**. It goes OPEN with the time exit of its own slot (so a stale one
+    exits at once), keeps the broker stop and writes a normal trade row. If `flatten_all` ran after the entry
+    was sent, it exits at once with that reason.
+  - anything else is **closed at once** as an orphan: a new order on another symbol slot, the symbol busy with
+    another entry or position, or `max_positions` reached. Orphan closes use clientOrderId leg `O` and a
+    `ClosePositionReq` on hedging accounts (resent after 10 s without a fill, up to 5 times) or an opposite
+    market order on netting accounts. The close writes a trade with reason `late_fill`.
+  - a closing deal of an own position that nobody tracks (for example an orphan's own stop) is written as a
+    trade with reason `untracked`, so the daily-loss gate and the kill switch see the P&L.
+- **Reconcile.** After a reply timeout, the bot adopts one own position per symbol: its positionId if known,
+  else the newest on the entry's side. Every other own position on the symbol is closed as an orphan (risk
+  event `untracked_position`, trade reason `untracked`). At startup, a second own position on a symbol is
+  closed the same way (risk event `startup_extra_position`). Protective stop orders are no longer cancelled at
+  startup.
+- **Sweep (safety net).** In DEMO mode, every `sweep_interval_s` (default 300 s; 0 = off) the bot sends one
+  `ProtoOAReconcileReq`. It skips symbols that are in a transitional state or whose state changed while the
+  request was out, and positions younger than 15 s. For the rest it:
+  - closes own positions that are not tracked (risk event `untracked_position`);
+  - cancels own opening orders that are not tracked (`untracked_order`; protective and closing orders are kept);
+  - resends stuck orphan closes;
+  - settles a tracked OPEN position the broker no longer has (`position_vanished`; exit price unknown).
+- **Risk events** (none count toward the reject breaker): `late_fill`, `untracked_close`, `untracked_position`,
+  `untracked_order`, `orphan_close_failed`, `orphan_close_failing`, `orphan_close_retry`, `orphan_unclosable`,
+  `position_vanished`, `sweep_failed`.
+
 ### Instances (2026-11-20)
 
 `[instance]` in the config: `name` (default `ax5m`), `timeframe` (`5m` | `1m`), `legacy_labels`,
@@ -384,3 +423,17 @@ Every signal journals `approx_share` (0 with `kql`).
   `max_loss` (500 account currency per instance), `max_consec_losses` 15 → 60-min pause, the reject breaker,
   `max_trades_day`, the spread guard and every other gate. Reason: the summed-bp latch blocked ax5m at -195 bp
   while the account loss was 16.7, starving the timeframe experiment of data.
+- 2026-11-21: late fills are never ignored, and the label-only routing fallback is gone (section 3, "Late
+  fills"). Root cause of the 2026-11-20 ax1m incident: when a flip closed a position, cTrader cancelled that
+  position's protective stop order. The cancel arrived right after the flip entry was sent and was matched
+  to the new entry by label alone, so the symbol went IDLE and the entry's real fill 0.8 s later was
+  ignored.
+  - Design: resume the dead entry when the symbol is idle and unambiguous; otherwise close at once. The
+    single-position state machine is not extended to several positions per symbol.
+  - Why resume rather than always close: a resumed position is exactly the trade the strategy asked for. It
+    keeps the stop, the time exit and a normal trade row, costs no extra spread, and exits at once when its
+    slot has passed or a flatten came in between.
+  - Why close in every other case: a second concurrent position per symbol would break `position_view`, the
+    flip logic and `max_positions`. Closing at once bounds the exposure to the seconds a close takes, and it
+    is still written as a trade (reason `late_fill`), so the P&L gates see it.
+  - The periodic sweep is the backstop for anything a lost event leaves behind.

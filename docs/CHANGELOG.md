@@ -3,6 +3,33 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-21
+
+### Late-fill fix (branch `fix/late-fill-after-cancel`, not yet deployed)
+- **Root cause** of the 2026-11-20 ax1m BTCUSD defect, from the journal and the log. It was not a broker cancel
+  of the market order:
+  - at 17:19:02 and 17:28:02 a flip closed the old position, then sent the new entry;
+  - cTrader then cancelled the closed position's protective stop order (order 1043235608, created with the
+    17:18 entry 1043235607; and 1043239352);
+  - that cancel carried the own label and was matched to the new entry by label alone, so the symbol went IDLE;
+  - the real ORDER_FILLED about 0.8 s later was "ignored".
+- **Second-order damage, also found:**
+  - at 17:35:27 the orphan's stop fill (position 699530419) was matched by label to the tracked position
+    699530769 and closed it in the books (trade 58 is wrong);
+  - 699530769 stayed open without tracking. It was most likely closed by its own stop moments later, and that
+    event was dropped while the symbol was IDLE.
+- **Fix:**
+  - routing by clientOrderId, orderId or positionId only;
+  - protective-order lifecycle events never drive the state machine;
+  - a late fill resumes the dead entry when the symbol is idle, otherwise the position is closed at once (trade
+    reason `late_fill`);
+  - a closing deal of an untracked position is written as a trade (reason `untracked`);
+  - reconcile and startup close extra own positions per symbol;
+  - a periodic sweep (`sweep_interval_s`, default 300 s) closes or cancels untracked own positions and orders;
+  - startup no longer cancels protective stop orders.
+- Tests: 21 new in `tests/test_late_fill.py`, including the exact incident sequence. Full suite 389 passed,
+  1 skipped (main: 368 passed, 1 skipped).
+
 ## 2026-11-20
 
 ### Daily loss limits off (owner decision)

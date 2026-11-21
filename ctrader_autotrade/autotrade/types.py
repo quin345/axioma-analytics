@@ -180,6 +180,10 @@ class ExecReport:
     deal_create_ms: Optional[int] = None
     deal_volume: Optional[int] = None         # deal.volume (requested by the deal; filled_volume is filledVolume)
     error_desc: Optional[str] = None
+    # order.orderType name ("MARKET", "LIMIT", "STOP_LOSS_TAKE_PROFIT", ...): a position's protective stop is
+    # its own order; its lifecycle events (ACCEPTED/CANCELLED/REPLACED) must never drive an entry or an exit
+    order_type: Optional[str] = None
+    close_entry_price: Optional[float] = None  # deal.closePositionDetail.entryPrice (closing deals only)
 
 
 @dataclass(frozen=True)

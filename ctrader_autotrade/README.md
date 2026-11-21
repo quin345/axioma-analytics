@@ -100,7 +100,12 @@ Closes (`ProtoOAClosePositionReq`) carry no label either: they name the instance
 Each instance reconciles, adopts, flattens (KILL, shutdown, kill switch, `autotrade flatten`) and counts
 ("unrealised (own positions)") only positions/orders with a label it owns. Positions without a label (manual
 trades: the account had one in the last 24 h) are left alone by both unless `claim_unlabelled = true` on the
-default instance. The account must be **hedging** (`autotrade probe`: `account type: HEDGED`); on a netting
+default instance. Execution reports are matched to the bot's state only by clientOrderId, orderId or
+positionId, never by label alone. A fill of an own order that arrives after the bot gave up on it (for example
+CANCELLED then FILLED) is never ignored: the bot resumes the entry if the symbol is idle, otherwise it closes
+the position at once (trade reason `late_fill`). Every `sweep_interval_s` (default 300 s; 0 = off) the bot
+reconciles with the broker and closes or cancels any own position or opening order it does not track (risk
+events `untracked_position`, `untracked_order`; DESIGN.md section 3, "Late fills"). The account must be **hedging** (`autotrade probe`: `account type: HEDGED`); on a netting
 account the 1-minute instance refuses to start (exit 2) unless it has its own account (see below).
 
 Run the second bot:
