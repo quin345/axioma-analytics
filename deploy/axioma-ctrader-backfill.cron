@@ -1,4 +1,6 @@
-# Daily top-up of historical cTrader XAUUSD bid/ask ticks into QuestDB ct_tick (tools/ctrader_backfill).
+# Daily top-up of historical cTrader XAUUSD bid/ask ticks into Fabric market.ct_tick (primary) and QuestDB ct_tick
+# (tools/ctrader_backfill; BACKFILL_QDB=0 turns the QuestDB write off, BACKFILL_FABRIC=0 the Fabric write; each run logs
+# inserted vs duplicate rows).
 # Read-only Open API messages only (whitelist in tools/ctrader_backfill/guard.py), one connection, <= 2 req/s.
 # Re-fetches the last 7 days; days already checkpointed are skipped (checkpoint is gitignored, in the main
 # checkout). Owner-approved 2026-11-21. Install:
