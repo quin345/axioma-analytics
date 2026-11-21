@@ -16,7 +16,7 @@ One-off tool that downloads historical XAUUSD bid/ask ticks from the cTrader Ope
 
 ## Usage (from the repo/worktree root)
     venv/bin/python -m tools.ctrader_backfill --env-file /etc/ctrader-collector/icmarketssc-48664595-XAUUSD.env --from 2025-12-11 --to 2026-11-20
-    tools/ctrader_backfill/run_all.sh            # both brokers, sequentially
+    tools/ctrader_backfill/run_all.sh            # active brokers (icmarketssc; BROKERS=... to override)
     FROM=2026-11-21 tools/ctrader_backfill/run_all.sh   # daily top-up (re-fetches today's partial day)
 
 Resumable: completed (broker, side, UTC day) units are appended to
@@ -25,6 +25,8 @@ within 1 h of "now" is written but not checkpointed ("partial"), so it is fetche
 time; QuestDB `DEDUP UPSERT KEYS(ts, broker, symbol_id, side, price)` makes re-writes harmless.
 The broker-side symbol name is the first entry of `symbols` in the env file
 (`XAUUSD` on icmarketssc, `XAUUSD.pro` on acgmarkets); `ct_tick.symbol` is always `XAUUSD`.
+acgmarkets was backfilled from 2025-12-11 to 2026-11-20 and its collector was retired on 2026-11-21: its rows
+stay in `ct_tick` (and in Fabric) as history, and the daily top-up only fetches icmarketssc.
 
 ## API behaviour (verified by experiment)
 * Response is **newest first**; `tickData[0]` holds the absolute timestamp (ms) and price
