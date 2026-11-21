@@ -11,6 +11,7 @@ from werkzeug.security import safe_join
 
 import analytics
 import db
+import depth_source
 import queries
 import status as system_status
 import trade_reports
@@ -44,6 +45,12 @@ BROKER_ALIASES = {
 
 cfg = load_config()
 reader = KustoReader(cfg)
+# Raw market data for ranges within QuestDB's 23 h horizon (DATA_PLATFORM.md P7d). WEBAPP_RAW_SOURCE=questdb
+# serves /api/series (and every analytic built on it) and /api/tick-gaps from `ct_depth`; anything older, any
+# instrument QuestDB has no recent row for, and any QuestDB error falls back to Kusto. Default: kusto.
+RAW_SOURCE = os.environ.get("WEBAPP_RAW_SOURCE", "").strip().lower() or "kusto"
+qdb = depth_source.make_source(RAW_SOURCE, os.environ.get("QUESTDB_URL", "").strip() or None) \
+    if RAW_SOURCE == "questdb" else None
 # Two Vite builds share this server: the landing page owns `/` (its bundle is
 # served from landing/dist/assets at /assets) and the terminal lives under
 # /terminal/ (built with base "/terminal/", so its bundle asks for
@@ -457,8 +464,39 @@ def _instrument_args():
     return _symbol_arg(), _account_arg()
 
 
+def _qdb_window(symbol_id, minutes, account):
+    """The (start, end) of the instrument's trailing `minutes` in QuestDB, or None to use Kusto.
+
+    Mirrors queries._window: anchored on the instrument's newest tick, half-open on the left
+    (`timestamp > end - minutes and <= end`). Only when the whole window lies inside the 23 h horizon.
+    """
+    if qdb is None or not account:
+        return None
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=depth_source.QUESTDB_HORIZON_HOURS) + timedelta(minutes=minutes)
+    if since > now:
+        return None
+    try:
+        newest = qdb.newest_tick(account, symbol_id, since)
+    except depth_source.DepthSourceError:
+        app.logger.warning("QuestDB unreachable; reading the window from Kusto", exc_info=True)
+        return None
+    if newest is None:
+        return None
+    one = timedelta(microseconds=1)
+    return newest - timedelta(minutes=minutes) + one, newest + one
+
+
 def _series_rows(symbol_id, minutes, account=None, bin_seconds=BIN_SECONDS):
-    rows = reader.run(queries.series(cfg.table, symbol_id, minutes, bin_seconds, account))
+    rows = None
+    window = _qdb_window(symbol_id, minutes, account)
+    if window is not None:
+        try:
+            rows = qdb.series(account, symbol_id, window[0], window[1], bin_seconds)
+        except depth_source.DepthSourceError:
+            app.logger.warning("QuestDB series failed; reading from Kusto", exc_info=True)
+    if rows is None:
+        rows = reader.run(queries.series(cfg.table, symbol_id, minutes, bin_seconds, account))
     for row in rows:
         row["best_bid"] = _scale(row["best_bid"])
         row["best_ask"] = _scale(row["best_ask"])
@@ -546,7 +584,15 @@ def activity_days():
 def tick_gaps():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 60, 1, 1440)
-    rows = reader.run(queries.tick_times(cfg.table, symbol_id, minutes, account))
+    rows = None
+    window = _qdb_window(symbol_id, minutes, account)
+    if window is not None:
+        try:
+            rows = qdb.ticks(account, symbol_id, window[0], window[1])
+        except depth_source.DepthSourceError:
+            app.logger.warning("QuestDB ticks failed; reading from Kusto", exc_info=True)
+    if rows is None:
+        rows = reader.run(queries.tick_times(cfg.table, symbol_id, minutes, account))
     return jsonify(analytics.tick_gaps(rows))
 
 
