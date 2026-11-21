@@ -90,7 +90,15 @@ collection is `webapp/status.py`; permissions and operations are in
                            log, last_log, last_log_age_s, last_wrote, last_wrote_rows,
                            last_run_errors, table_written, table_age_s} ],
                   sources: [ {path, readable, relevant_lines?} ]},
-    app:         [ axioma.service, nginx.service, cron.service (unit fields), {name: "record store"} ] } }
+    app:         [ axioma.service, nginx.service, cron.service (unit fields), {name: "record store"} ],
+    bus:                [ {name: "nats" | "stream <S>" | "consumer <S>/<C>", status, detail, msgs, bytes,
+                           max_bytes, fill, oldest_age_s, pending, ack_pending, ack_floor_age_s} ],
+    qdb_writer:         [ dataplane-qdb-writer.service, {name: "visibility", p50_ms, p99_ms, probes},
+                          {name: "gaps", gaps} ],
+    binance_collectors: [ {name (symbol), status, detail, unit_status, data_status, last_row_age_s} ],
+    fabric_shipper:     [ dataplane-fabric-shipper.service, {name: "ship offset (MD_BINANCE)", updated_age_s, offsets} ],
+    qdb_retention:      [ {name (table), status, detail, oldest_age_s, oldest} ],
+    fabric:             [ {name: "last shipped event (MD_BINANCE)", data_age_s, last_load_age_s, last_ts} ] } }
 ```
 
 `status` is `ok`, `warn`, `down`, `unknown` (the check itself failed) or `n/a`
@@ -111,6 +119,29 @@ Rules (constants at the top of `webapp/status.py`):
 | | | | job not in cron: `n/a` |
 | cron job `trades-report <instance>` (daily 00:20 UTC, `/etc/cron.d/axioma-trades-report`) | newest `reports/<instance>/YYYY-MM-DD.json` is today's or yesterday's (UTC) | 2 days old; no daily file yet | 3 or more days old, or `cron.service` not active; reports exist but the job is not in cron: `n/a` |
 | autotrader | unit ok | `PAUSE` file; no decision for 3 slots + 60 s while active; last data gate not `ok` within 2 slots | `KILL` file; unit down |
+
+Data platform checks (docs/DATA_PLATFORM.md section 3.6; constants in the "Data platform" block of
+`status.py`):
+
+| Check | ok | warn | down |
+| --- | --- | --- | --- |
+| bus (`nats`) | monitor `/healthz` ok | | monitor unreachable or unhealthy |
+| bus stream | < 50 % of `max_bytes` | 50-80 % | >= 80 % (oldest events are being discarded); never used: `n/a` |
+| bus consumer (`qdb_writer`, `fabric_shipper`, `es_forwarder`) | nothing pending, or ack floor moved < 1 min (writer) / 15 min (others) ago | 1-5 min / 15 min-2 h | >= 5 min / 2 h; a consumer that never acked is judged by the stream's oldest message |
+| qdb-writer `visibility` | p99 < 500 ms over 15 min | p99 >= 500 ms, or no probes | p99 >= 5 s, QuestDB unreachable |
+| qdb-writer `gaps` | none confirmed in 24 h | | any (`dp_gap`) |
+| `binance-collector@<SYM>` | unit ok and newest `bn_book_ticker` row < 30 s | 30-120 s | >= 120 s or no row in 30 min |
+| fabric-shipper `ship offset` | `meta.ship_offset` updated < 5 min ago | 5 min-2 h | >= 2 h |
+| QuestDB retention (per table) | oldest partition <= 24 h | > 24 h once `RETENTION_ENFORCED` (after P9) | `n/a` until then |
+| Fabric `last shipped event` | newest shipped event < 15 min old | 15 min-2 h | >= 2 h |
+
+The Fabric checks read `meta.ship_offset` over one short-lived connection (12 s timeout, cached
+60 s). The web service runs as `axioma` and cannot read `.env`: it needs `FABRIC_SERVER`,
+`FABRIC_DATABASE`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` in its environment (the last two
+come from `EnvironmentFile`; the first two are not exported from the hyphenated `ADONET-...` key).
+Without them the Fabric checks show `n/a (no credentials in the service environment)`. The bus is
+read from the NATS monitor (127.0.0.1:8222) and QuestDB from 127.0.0.1:9000 (3 s timeouts; the
+partition scan is cached 5 min; a dead QuestDB is asked once per collection).
 
 Cost per collection: three `systemctl` calls (`list-units`, `list-unit-files`,
 one `show` for every unit; 3 s timeout each, argument lists only, unit names

@@ -6,6 +6,8 @@ Collects, read-only, the state of
   * the KQL database and the depth events flowing into it,
   * the cron jobs that export bars into the local record store,
   * the other systemd units the app depends on (axioma, nginx, cron),
+  * the data platform: the NATS bus (streams, consumers), the QuestDB writer, the Binance
+    collectors, the Fabric shipper, QuestDB retention and Fabric (docs/DATA_PLATFORM.md section 3.6),
 and serves them as one JSON payload (`GET /api/status`, page at `/status`).
 
 Design rules
@@ -26,18 +28,21 @@ The status rules are the constants below; README.md "System status" documents th
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import tomllib
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 # --- Status values ---------------------------------------------------------------
 OK, WARN, DOWN, UNKNOWN, NA = "ok", "warn", "down", "unknown", "n/a"
@@ -96,9 +101,39 @@ SESSION_SYMBOL_PREFIXES = ("XAU", "XAG", "GOLD", "SILVER")
 DAILY_BREAK_UTC = ((20, 55), (23, 10))          # [start, end) every weekday
 WEEKEND_UTC = ((4, 20, 55), (6, 23, 10))         # Fri 20:55 -> Sun 23:10 (Mon=0)
 
+# --- Data platform (bus, writer, collectors, shipper, retention, Fabric) -----------
+NATS_MONITOR = "http://127.0.0.1:8222"
+QUESTDB_HTTP = "http://127.0.0.1:9000"
+HTTP_TIMEOUT_S = 3.0            # NATS monitor and QuestDB round trips
+FABRIC_TIMEOUT_S = 12.0         # connect + one query
+FABRIC_CACHE_S = 60.0           # Fabric is queried at most this often (the page polls)
+RETENTION_CACHE_S = 300.0       # the per-table partition scan changes slowly
+BUS_BYTES_WARN, BUS_BYTES_DOWN = 0.5, 0.8     # stream bytes / max_bytes (section 3.6)
+# durable consumer -> (warn, down) seconds since its ack floor last moved while it has work pending
+BUS_CONSUMERS = {"qdb_writer": (60, 300), "fabric_shipper": (900, 7200), "es_forwarder": (900, 7200)}
+QDB_SUFFIX = ""                 # qdb-writer TABLE_SUFFIX of the live bn_* tables
+VISIBILITY_WINDOW_MIN = 15
+VISIBILITY_P99_WARN_MS = 500    # p99 (row queryable - recv_ts) above this -> warn
+VISIBILITY_P99_DOWN_MS = 5000
+GAP_WINDOW_H = 24
+COLLECTOR_LIVE_S = 30           # newest bn_book_ticker row younger than this -> ok
+COLLECTOR_STALE_S = 120         # up to this -> warn; older (or none in 30 min) -> down
+SHIP_OK_S = 300                 # meta.ship_offset updated this recently -> ok
+SHIP_DOWN_S = 2 * 3600          # ... older than this -> down (between: warn)
+FABRIC_LAG_WARN_S, FABRIC_LAG_DOWN_S = 900, 2 * 3600   # newest shipped event older than this
+RETENTION_TARGET_S = 24 * 3600
+# Until the retention job (P9) runs, a table above the target is `n/a` (known, not yet enforced);
+# flip to True after P9 so it turns into a warning.
+RETENTION_ENFORCED = False
+RETENTION_TABLE_RE = re.compile(r"^(bn|ct|dp)_[a-z0-9_]+$")
+RETENTION_SKIP = ("ct_backfill_log",)   # permanent bookkeeping, not market data
+PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-fabric-shipper.service")
+BN_COLLECTOR_PREFIX = "binance-collector@"
+
 # --- Unit whitelist ---------------------------------------------------------------
 UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
-UNIT_PREFIXES = ("ctrader-collector@", "ctrader-autotrade", "axioma", "nginx", "cron")
+UNIT_PREFIXES = ("ctrader-collector@", "ctrader-autotrade", "axioma", "nginx", "cron",
+                 "binance-collector@", "dataplane-")
 COLLECTOR_PREFIX = "ctrader-collector@"
 AUTOTRADE_PREFIX = "ctrader-autotrade"
 APP_UNITS = ("axioma.service", "nginx.service", "cron.service")
@@ -145,6 +180,12 @@ class Sources:
     app_db: str = ""
     broker: Callable = lambda name: name
     paths: Paths = field(default_factory=Paths)
+    # data platform (None = not wired: those checks show n/a). http_json(url) -> parsed JSON from the
+    # local NATS monitor; qdb(sql) -> dataset rows from QuestDB; fabric(sql) -> rows from Fabric SQL
+    # (raises FabricUnavailable when there are no credentials/driver)
+    http_json: Optional[Callable] = None
+    qdb: Optional[Callable] = None
+    fabric: Optional[Callable] = None
 
 
 # --- Default (real) sources -------------------------------------------------------
@@ -205,12 +246,105 @@ def call_with_timeout(fn, timeout, *args):
     return box["value"]
 
 
+class FabricUnavailable(RuntimeError):
+    """No Fabric credentials / driver here: the Fabric checks show n/a instead of an error."""
+
+
+def _local_url(url):
+    if not url.startswith(("http://127.0.0.1:", "http://localhost:")):
+        raise CommandError("url not allowed")
+    return url
+
+
+def http_json(url, timeout=HTTP_TIMEOUT_S):
+    """GET a local (loopback only) URL and parse the JSON body."""
+    with urllib.request.urlopen(_local_url(url), timeout=timeout) as response:
+        return json.load(response)
+
+
+def qdb_query(sql, base=QUESTDB_HTTP, timeout=HTTP_TIMEOUT_S):
+    """Rows of one read-only SQL statement through QuestDB's HTTP /exec."""
+    url = _local_url(f"{base}/exec?{urlencode({'query': sql})}")
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        body = json.load(response)
+    if "error" in body:
+        raise RuntimeError("questdb rejected the query")
+    return body.get("dataset", [])
+
+
+def fabric_query(sql, timeout=FABRIC_TIMEOUT_S):
+    """Rows of one read-only statement on Fabric SQL; one short-lived connection, time-bounded.
+    The webapp runs as a user that cannot read .env: the connection settings come from the process
+    environment (FABRIC_SERVER / FABRIC_DATABASE / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        from tools.fabric_sink import config as fabric_config
+    except Exception as exc:  # noqa: BLE001
+        raise FabricUnavailable("Fabric client not installed") from exc
+    try:
+        conf = fabric_config.load_config()
+    except fabric_config.ConfigError as exc:
+        raise FabricUnavailable("no credentials in the service environment") from exc
+
+    def go():
+        try:
+            import mssql_python
+            conn = mssql_python.connect(conf.connection_string(), autocommit=True)
+        except ImportError as exc:
+            raise FabricUnavailable("mssql-python not installed") from exc
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(sql)
+                return [tuple(r) for r in cur.fetchall()]
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+
+    return call_with_timeout(go, timeout)
+
+
+class TtlCache:
+    """Memoise fn(*args) for `ttl` seconds, failures included (a dead backend is not retried on
+    every poll). Thread-safe; callers for the same key wait for the one slow call."""
+
+    def __init__(self, fn, ttl, clock=time.monotonic):
+        self.fn, self.ttl, self.clock = fn, ttl, clock
+        self._lock = threading.Lock()
+        self._entries = {}
+
+    def __call__(self, *args):
+        with self._lock:
+            hit = self._entries.get(args)
+            if hit is not None and self.clock() - hit[0] < self.ttl:
+                kind, value = hit[1]
+            else:
+                try:
+                    kind, value = "ok", self.fn(*args)
+                except Exception as exc:  # noqa: BLE001
+                    kind, value = "error", exc
+                self._entries[args] = (self.clock(), (kind, value))
+        if kind == "error":
+            raise value
+        return value
+
+
+def _questdb():
+    """Cheap queries run live; the per-table partition scan (retention) is cached longer."""
+    slow = TtlCache(qdb_query, RETENTION_CACHE_S)
+    return lambda sql: (slow if "table_partitions(" in sql or "tables()" in sql else qdb_query)(sql)
+
+
 def default_sources(kusto, kql_table, kql_database, app_db, symbol_names, broker=lambda n: n, reports_dir=None):
     return Sources(run=run_command, read_text=read_text, listdir=os.listdir,
                    mtime=os.path.getmtime, exists=os.path.exists, now=time.time,
                    kusto=kusto, sqlite=sqlite_query, symbol_names=symbol_names,
                    kql_table=kql_table, kql_database=kql_database, app_db=app_db, broker=broker,
-                   paths=Paths(reports_dir=reports_dir) if reports_dir else Paths())
+                   paths=Paths(reports_dir=reports_dir) if reports_dir else Paths(),
+                   http_json=http_json, qdb=_questdb(), fabric=TtlCache(fabric_query, FABRIC_CACHE_S))
 
 
 # --- Small helpers ----------------------------------------------------------------
@@ -1100,6 +1234,318 @@ def app_section(sources, units, now):
     return out
 
 
+# --- Data platform ----------------------------------------------------------------
+# Sections (each a list of items): bus, qdb_writer, binance_collectors, fabric_shipper,
+# qdb_retention, fabric. A backend that is not wired or has no credentials is `n/a`; one that
+# should answer and does not is `down` (bus, QuestDB) or `unknown` (Fabric).
+
+def _stamp(value):
+    """Epoch seconds from a timestamp string; None for empty / zero timestamps ('0001-01-01...')."""
+    stamp = parse_time(value)
+    return stamp if stamp is not None and stamp > 1e9 else None
+
+
+def _bytes(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def _count(n):
+    return f"{n:,}"
+
+
+def discover_platform(sources):
+    """Loaded binance-collector@ instances plus the enabled ones in the wants directories."""
+    names, notes = set(), []
+    try:
+        out = sources.run([SYSTEMCTL, "list-units", "--all", "--plain", "--no-legend", "--no-pager",
+                           "--full", "--type=service", BN_COLLECTOR_PREFIX + "*"])
+        for line in out.splitlines():
+            token = _first_unit_token(line)
+            if token and token.startswith(BN_COLLECTOR_PREFIX):
+                names.add(token)
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"list-units binance-collector: {type(exc).__name__}")
+    for wants in sources.paths.wants_dirs:
+        try:
+            names.update(n for n in sources.listdir(wants) if n.startswith(BN_COLLECTOR_PREFIX))
+        except Exception:  # noqa: BLE001
+            pass
+    return sorted(n for n in names if valid_unit(n)), notes
+
+
+def _unit_or_missing(units, name, now):
+    props = units.get(name)
+    return unit_item(name, props, now) if props else item(name, UNKNOWN, "unit not shown")
+
+
+def bus_section(sources, now):
+    """The NATS JetStream bus through the local monitor port (`/healthz`, `/jsz`)."""
+    if sources.http_json is None:
+        return [item("nats", NA, "bus monitor not configured")]
+    try:
+        health = sources.http_json(f"{NATS_MONITOR}/healthz")
+        jsz = sources.http_json(f"{NATS_MONITOR}/jsz?streams=true&consumers=true&config=true")
+    except Exception as exc:  # noqa: BLE001
+        return [item("nats", DOWN, f"bus unreachable ({type(exc).__name__}): collectors cannot publish")]
+    up = isinstance(health, dict) and health.get("status") == "ok"
+    out = [item("nats", OK if up else DOWN, "container up, monitor healthy" if up
+                else f"monitor health is {health.get('status') if isinstance(health, dict) else '?'}",
+                streams=jsz.get("streams"), consumers=jsz.get("consumers"), messages=jsz.get("messages"),
+                bytes=jsz.get("bytes"))]
+    details = []
+    for account in jsz.get("account_details") or []:
+        details += account.get("stream_detail") or []
+    for stream in sorted(details, key=lambda d: d.get("name", "")):
+        out += _stream_items(stream, now)
+    if not details:
+        out.append(item("streams", WARN, "no streams on the bus"))
+    return out
+
+
+def _stream_items(stream, now):
+    name = stream.get("name", "?")
+    state, config = stream.get("state") or {}, stream.get("config") or {}
+    messages, size = state.get("messages", 0), state.get("bytes", 0)
+    cap, max_age = config.get("max_bytes") or 0, (config.get("max_age") or 0) / 1e9
+    first = _stamp(state.get("first_ts")) if messages else None
+    oldest = None if first is None else max(0.0, now - first)
+    used = state.get("last_seq", 0) > 0
+    raw = dict(msgs=messages, bytes=size, max_bytes=cap if cap > 0 else None, oldest_age_s=oldest,
+               max_age_s=max_age or None, last_seq=state.get("last_seq"))
+    if not used:
+        items = [item(f"stream {name}", NA, "no messages yet", **raw)]
+    else:
+        fill = size / cap if cap > 0 else None
+        status = OK
+        if fill is not None and fill >= BUS_BYTES_DOWN:
+            status = DOWN
+        elif fill is not None and fill >= BUS_BYTES_WARN:
+            status = WARN
+        text = f"{_bytes(size)}"
+        text += f" of {_bytes(cap)} ({fill * 100:.0f}%)" if fill is not None else " (no byte cap)"
+        text += f", {_count(messages)} msgs, oldest {human_age(oldest)}"
+        text += f" (retention {human_age(max_age)})" if max_age else ""
+        if status != OK:
+            text += f"; above {int((BUS_BYTES_DOWN if status == DOWN else BUS_BYTES_WARN) * 100)}% of the cap: oldest events will be discarded"
+        raw["fill"] = None if fill is None else round(fill, 4)
+        items = [item(f"stream {name}", status, text, **raw)]
+    for consumer in stream.get("consumer_detail") or []:
+        if consumer.get("name") in BUS_CONSUMERS:
+            items.append(_consumer_item(name, consumer, used, now, oldest))
+    return items
+
+
+def _consumer_item(stream, consumer, used, now, oldest=None):
+    name = consumer["name"]
+    warn_s, down_s = BUS_CONSUMERS[name]
+    pending, in_flight = consumer.get("num_pending", 0), consumer.get("num_ack_pending", 0)
+    floor = _stamp((consumer.get("ack_floor") or {}).get("last_active"))
+    # never acked anything: the work has been waiting since the stream's oldest message at most
+    age = oldest if floor is None else max(0.0, now - floor)
+    raw = dict(pending=pending, ack_pending=in_flight, redelivered=consumer.get("num_redelivered", 0),
+               ack_floor_age_s=age, warn_after_s=warn_s, down_after_s=down_s)
+    label = f"consumer {stream}/{name}"
+    if not used:
+        return item(label, NA, "stream has no messages yet", **raw)
+    work = pending + in_flight
+    if work == 0:
+        return item(label, OK, "caught up", **raw)
+    backlog = f"{_count(pending)} pending, {_count(in_flight)} in flight"
+    if age is None:
+        return item(label, WARN, f"{backlog}; no ack yet", **raw)
+    if floor is None:
+        backlog += "; no ack yet"
+    if age >= down_s:
+        return item(label, DOWN, f"{backlog}; {'ack floor stuck' if floor else 'waiting'} {human_age(age)} (limit {human_age(down_s)})", **raw)
+    if age >= warn_s:
+        return item(label, WARN, f"{backlog}; {'ack floor stuck' if floor else 'waiting'} {human_age(age)} (limit {human_age(warn_s)})", **raw)
+    return item(label, OK, backlog + ("" if floor is None else f"; ack floor moved {human_age(age)} ago"), **raw)
+
+
+def _percentile(sorted_values, p):
+    if not sorted_values:
+        return None
+    k = (len(sorted_values) - 1) * p
+    lo, hi = int(k), min(int(k) + 1, len(sorted_values) - 1)
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (k - lo)
+
+
+def qdb_writer_section(sources, units, qdb, now):
+    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now)]
+    if qdb is None:
+        return out + [item("visibility", NA, "QuestDB not configured"), item("gaps", NA, "QuestDB not configured")]
+    try:
+        rows = qdb(f"SELECT latency_us FROM dp_visibility WHERE ts > dateadd('m', -{VISIBILITY_WINDOW_MIN}, now()) "
+                   "ORDER BY latency_us")
+        values = sorted(float(r[0]) / 1000.0 for r in rows if r and r[0] is not None)
+        if not values:
+            out.append(item("visibility", WARN, f"no probes in the last {VISIBILITY_WINDOW_MIN} min", probes=0))
+        else:
+            p50, p99 = _percentile(values, 0.5), _percentile(values, 0.99)
+            status = DOWN if p99 >= VISIBILITY_P99_DOWN_MS else WARN if p99 >= VISIBILITY_P99_WARN_MS else OK
+            out.append(item("visibility", status,
+                            f"p99 {p99:.0f} ms (limit {VISIBILITY_P99_WARN_MS} ms), p50 {p50:.0f} ms, "
+                            f"{len(values)} probes in {VISIBILITY_WINDOW_MIN} min",
+                            p50_ms=round(p50, 1), p99_ms=round(p99, 1), probes=len(values)))
+    except Exception as exc:  # noqa: BLE001
+        out.append(item("visibility", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
+    try:
+        gaps = int(qdb(f"SELECT count() FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now())")[0][0])
+        out.append(item("gaps", OK if gaps == 0 else DOWN,
+                        f"no confirmed gaps in {GAP_WINDOW_H} h" if gaps == 0
+                        else f"{gaps} confirmed gap(s) in {GAP_WINDOW_H} h (see dp_gap)", gaps=gaps))
+    except Exception as exc:  # noqa: BLE001
+        out.append(item("gaps", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
+    return out
+
+
+def binance_collectors_section(sources, units, qdb, names, now):
+    ticker = f"bn_book_ticker{QDB_SUFFIX}"
+    newest, error = {}, None
+    if qdb is not None:
+        try:
+            for symbol, last in qdb(f"SELECT symbol, max(ts) FROM {ticker} WHERE ts > dateadd('m', -30, now())"):
+                newest[symbol] = _stamp(last)
+        except Exception as exc:  # noqa: BLE001
+            error = exc
+    out = []
+    for unit in names:
+        symbol = unit[len(BN_COLLECTOR_PREFIX):-len(".service")]
+        u = _unit_or_missing(units, unit, now)
+        fields = dict(symbol=symbol, unit_status=u["status"], unit_detail=u["detail"],
+                      ActiveState=u.get("ActiveState"), uptime_s=u.get("uptime_s"), NRestarts=u.get("NRestarts"))
+        if u["status"] == NA:       # disabled and stopped on purpose
+            out.append(item(symbol, NA, u["detail"], **fields))
+            continue
+        if qdb is None:
+            data, text = NA, f"{ticker}: QuestDB not configured"
+        elif error is not None:
+            data, text = DOWN, f"QuestDB unreachable ({type(error).__name__})"
+        elif newest.get(symbol) is None:
+            data, text = DOWN, f"no {ticker} row in the last 30 min"
+        else:
+            age = max(0.0, now - newest[symbol])
+            data = OK if age < COLLECTOR_LIVE_S else WARN if age < COLLECTOR_STALE_S else DOWN
+            text = f"{ticker} newest row {human_age(age)} old"
+            fields["last_row_age_s"] = round(age, 1)
+        fields["data_status"] = data
+        out.append(item(symbol, worst([u["status"], data]), f"unit: {u['detail']}; data: {text}", **fields))
+    if not names:
+        out.append(item("binance-collector", NA, "no binance-collector@ units found"))
+    return out
+
+
+def ship_offsets(sources):
+    """{(stream, consumer): {...}} from Fabric meta.ship_offset; raises FabricUnavailable / other."""
+    rows = sources.fabric(
+        "SELECT stream, consumer, last_seq, last_ts, [rows], DATEDIFF(second, updated_at, SYSUTCDATETIME()), "
+        "DATEDIFF(second, last_ts, SYSUTCDATETIME()) FROM meta.ship_offset")
+    return {(r[0], r[1]): {"last_seq": r[2], "last_ts": None if r[3] is None else str(r[3]), "rows": r[4],
+                           "updated_age_s": r[5], "data_age_s": r[6]} for r in rows}
+
+
+def _fabric_item(name, exc):
+    if isinstance(exc, FabricUnavailable):
+        return item(name, NA, f"n/a ({exc})")
+    if isinstance(exc, TimeoutError):
+        return item(name, UNKNOWN, f"Fabric did not answer ({exc})")
+    return item(name, UNKNOWN, f"Fabric query failed ({type(exc).__name__})")
+
+
+def fabric_shipper_section(sources, units, now):
+    out = [_unit_or_missing(units, "dataplane-fabric-shipper.service", now)]
+    name = "ship offset (MD_BINANCE)"
+    if sources.fabric is None:
+        return out + [item(name, NA, "n/a (Fabric not configured)")]
+    try:
+        offsets = ship_offsets(sources)
+    except Exception as exc:  # noqa: BLE001
+        return out + [_fabric_item(name, exc)]
+    row = offsets.get(("MD_BINANCE", "fabric_shipper"))
+    listing = {f"{s}/{c}": v for (s, c), v in offsets.items()}
+    if row is None:
+        return out + [item(name, WARN, "no meta.ship_offset row for MD_BINANCE yet", offsets=listing)]
+    age = row["updated_age_s"]
+    status = OK if age < SHIP_OK_S else WARN if age < SHIP_DOWN_S else DOWN
+    limit = SHIP_DOWN_S if status == DOWN else SHIP_OK_S
+    return out + [item(name, status, f"offset updated {human_age(age)} ago (limit {human_age(limit)}), "
+                                    f"{_count(row['rows'] or 0)} rows shipped", updated_age_s=age,
+                       last_seq=row["last_seq"], offsets=listing)]
+
+
+def retention_section(sources, qdb):
+    if qdb is None:
+        return [item("questdb retention", NA, "QuestDB not configured")]
+    try:
+        tables = sorted(r[0] for r in qdb("SELECT table_name FROM tables()")
+                        if RETENTION_TABLE_RE.match(r[0]) and not r[0].endswith("_v2") and r[0] not in RETENTION_SKIP)
+        found = []
+        for table in tables:
+            rows = qdb(f"SELECT min(minTimestamp) FROM table_partitions('{table}')")
+            found.append((table, _stamp(rows[0][0]) if rows and rows[0][0] else None))
+    except Exception as exc:  # noqa: BLE001
+        return [item("questdb retention", DOWN, f"QuestDB unreachable ({type(exc).__name__})")]
+    out = []
+    now = sources.now()
+    for table, oldest in sorted(found, key=lambda f: (f[1] is None, f[1] or 0)):
+        if oldest is None:
+            out.append(item(table, NA, "no partitions (empty)"))
+            continue
+        age = max(0.0, now - oldest)
+        text = f"oldest partition {human_age(age)} old (target {human_age(RETENTION_TARGET_S)})"
+        if age <= RETENTION_TARGET_S:
+            status = OK
+        elif RETENTION_ENFORCED:
+            status = WARN
+        else:
+            status, text = NA, text + "; retention not enforced yet"
+        out.append(item(table, status, text, oldest_age_s=round(age), oldest=iso(oldest)))
+    if not out:
+        out.append(item("questdb retention", NA, "no market tables found"))
+    return out
+
+
+def fabric_section(sources):
+    name = "last shipped event (MD_BINANCE)"
+    if sources.fabric is None:
+        return [item(name, NA, "n/a (Fabric not configured)")]
+    try:
+        offsets = ship_offsets(sources)
+    except Exception as exc:  # noqa: BLE001
+        return [_fabric_item(name, exc)]
+    row = offsets.get(("MD_BINANCE", "fabric_shipper"))
+    if row is None or row["data_age_s"] is None:
+        return [item(name, WARN, "nothing shipped yet")]
+    age = row["data_age_s"]
+    status = OK if age < FABRIC_LAG_WARN_S else WARN if age < FABRIC_LAG_DOWN_S else DOWN
+    limit = FABRIC_LAG_DOWN_S if status == DOWN else FABRIC_LAG_WARN_S
+    return [item(name, status, f"newest shipped event {human_age(age)} old (limit {human_age(limit)}), "
+                               f"last load {human_age(row['updated_age_s'])} ago", last_ts=row["last_ts"],
+                 data_age_s=age, last_load_age_s=row["updated_age_s"])]
+
+
+def guard_qdb(qdb):
+    """A QuestDB reader that raises the first failure again at once (one timeout per collection)."""
+    if qdb is None:
+        return None
+    state = {}
+
+    def call(sql):
+        if "error" in state:
+            raise state["error"]
+        try:
+            return qdb(sql)
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, (OSError, TimeoutError)):
+                state["error"] = exc
+            raise
+    return call
+
+
 # --- Collection -------------------------------------------------------------------
 
 def collect(sources):
@@ -1112,9 +1558,15 @@ def collect(sources):
     except Exception as exc:  # noqa: BLE001
         names, env_instances = [], None
         notes.append(f"discovery: {type(exc).__name__}")
+    platform_names, platform_notes = [], []
+    try:
+        platform_names, platform_notes = discover_platform(sources)
+        notes += platform_notes
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"platform discovery: {type(exc).__name__}")
     units, units_error = {}, None
     try:
-        units = show_units(sources, list(names) + list(APP_UNITS))
+        units = show_units(sources, list(names) + list(APP_UNITS) + list(PLATFORM_UNITS) + platform_names)
     except Exception as exc:  # noqa: BLE001
         units_error = exc
     try:
@@ -1172,6 +1624,21 @@ def collect(sources):
         need_units()
         return app_section(sources, units, now)
 
+    qdb = guard_qdb(sources.qdb)
+
+    def need_units_then(build):
+        def run():
+            need_units()
+            return build()
+        return run
+
+    guarded("bus", lambda: bus_section(sources, now), True)
+    guarded("qdb_writer", need_units_then(lambda: qdb_writer_section(sources, units, qdb, now)), True)
+    guarded("binance_collectors",
+            need_units_then(lambda: binance_collectors_section(sources, units, qdb, platform_names, now)), True)
+    guarded("fabric_shipper", need_units_then(lambda: fabric_shipper_section(sources, units, now)), True)
+    guarded("qdb_retention", lambda: retention_section(sources, qdb), True)
+    guarded("fabric", lambda: fabric_section(sources), True)
     guarded("collectors", collectors, True)
     guarded("autotraders", autotraders, True)
     guarded("cron", cron, False)
@@ -1215,7 +1682,9 @@ def scrub(payload, secrets):
 
 def failure_payload(now, exc):
     return {"checked_at": iso(now), "overall": WARN, "notes": [f"collection failed: {type(exc).__name__}"],
-            "sections": {key: [failed(key, exc)] for key in ("units", "collectors", "autotraders", "app")}
+            "sections": {key: [failed(key, exc)] for key in ("units", "collectors", "autotraders", "app", "bus",
+                                                             "qdb_writer", "binance_collectors", "fabric_shipper",
+                                                             "qdb_retention", "fabric")}
             | {"kql": dict(failed("kql", exc), streams=[]), "cron": dict(failed("cron", exc), jobs=[])}}
 
 
