@@ -5,11 +5,13 @@ transaction time T, `event_ts` = E, `recv_ts` = local receive time):
     bn_book_ticker(ts, event_ts, recv_ts, symbol, update_id, bid_px, bid_qty, ask_px, ask_qty)
     bn_agg_trade(ts, event_ts, recv_ts, symbol, agg_id, price, qty, first_trade_id,
                  last_trade_id, is_buyer_maker)
-    bn_depth_update(ts, event_ts, recv_ts, symbol, first_update_id, final_update_id,
-                    prev_final_update_id, side, price, qty)
-    bn_depth_snapshot(ts, recv_ts, symbol, snapshot_id, side, level, price, qty)
-    bn_book_l2(ts, event_ts, recv_ts, symbol, final_update_id, bid_px_1..10, bid_qty_1..10,
-               ask_px_1..10, ask_qty_1..10, bid_qty_sum_10, ask_qty_sum_10, mid, microprice)
+    bn_depth_snapshot(ts, recv_ts, symbol, snapshot_id, side, level, price, qty)  (top 5 per side)
+    bn_book_l5(ts, event_ts, recv_ts, symbol, final_update_id, bid_px_1..5, bid_qty_1..5,
+               ask_px_1..5, ask_qty_1..5, bid_qty_sum_5, ask_qty_sum_5, mid, microprice)
+               -- the live book table since 2026-11-21; a row only when the top 5 changed
+    bn_depth_update(...) and bn_book_l2(... 10 levels ..., bid_qty_sum_10, ask_qty_sum_10, ...)
+               -- RETIRED 2026-11-21: not written any more, old rows age out of QuestDB (TTL);
+                  bn_book_l2 is still read as a fallback for earlier windows (first 5 levels)
     bn_mark_price(ts, recv_ts, symbol, mark_px, index_px, est_settle_px, funding_rate, next_funding_ts)
     bn_collector_event(ts, symbol, kind, detail)
 
@@ -34,6 +36,9 @@ _COLUMNS = {
     "bn_book_l2": (["ts", "event_ts", "recv_ts", "final_update_id"]
                    + [f"{s}_{k}_{m}" for s in ("bid", "ask") for k in ("px", "qty") for m in range(1, 11)]
                    + ["bid_qty_sum_10", "ask_qty_sum_10", "mid", "microprice"]),
+    "bn_book_l5": (["ts", "event_ts", "recv_ts", "final_update_id"]
+                   + [f"{s}_{k}_{m}" for s in ("bid", "ask") for k in ("px", "qty") for m in range(1, 6)]
+                   + ["bid_qty_sum_5", "ask_qty_sum_5", "mid", "microprice"]),
     "bn_mark_price": ["ts", "recv_ts", "mark_px", "index_px", "est_settle_px", "funding_rate"],
     "bn_collector_event": ["ts", "kind", "detail"],
 }
@@ -169,18 +174,26 @@ def load_book_ticker_compact(start, end, symbol="XAUUSDT", bucket_us=10_000, chu
 
 
 def load_l2_features(start, end, symbol="XAUUSDT", chunk="1h"):
-    """bn_book_l2 reduced to per-update features (mlofi, depth_imb, micro_dev), chunk by chunk,
-    so two weeks fit in memory (raw L2 is 48 columns at ~8 rows/s)."""
+    """bn_book_l5 (the live table since 2026-11-21) reduced to per-update features (mlofi,
+    depth_imb, micro_dev), chunk by chunk. A chunk with no bn_book_l5 rows falls back to the
+    retired bn_book_l2 (only while its rows are still inside the QuestDB TTL), using its first
+    5 levels so both sources give the same 5-level features. Changed-top-only rows: see
+    ofi.l2_feature_frame."""
     from .ofi import l2_feature_frame
-    cols = _COLUMNS["bn_book_l2"]
+    cols5 = _COLUMNS["bn_book_l5"]
+    cols2 = [c for c in _COLUMNS["bn_book_l2"] if not c.endswith(tuple(f"_{m}" for m in range(6, 11)))
+             and not c.endswith("_sum_10")]
+    has5, has2 = table_exists("bn_book_l5"), table_exists("bn_book_l2")
     parts, prev = [], None
     for a in pd.date_range(pd.Timestamp(start), pd.Timestamp(end), freq=chunk, inclusive="left"):
         b = min(a + pd.Timedelta(chunk), pd.Timestamp(end))
-        d = sql_csv(_select("bn_book_l2", cols, a, b, symbol))
+        d = sql_csv(_select("bn_book_l5", cols5, a, b, symbol)) if has5 else pd.DataFrame()
+        if d.empty and has2:
+            d = sql_csv(_select("bn_book_l2", cols2, a, b, symbol))
         if d.empty:
             continue
         d = d.sort_values("t_us", kind="stable").reset_index(drop=True)
-        parts.append(l2_feature_frame(d, prev))
+        parts.append(l2_feature_frame(d, prev, levels=5))
         prev = d.iloc[[-1]]
     if not parts:
         return pd.DataFrame(columns=["t_us", "mlofi", "depth_imb", "micro_dev", "e_us", "r_us"])

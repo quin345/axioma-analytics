@@ -9,7 +9,8 @@ from collections import namedtuple
 
 Row = namedtuple("Row", "table symbols columns at_us")
 
-# Parsed: kind is "bookTicker" | "aggTrade" | "markPrice" | "depth" | None (unknown).
+# Parsed: kind is "bookTicker" | "aggTrade" | "markPrice" | "depth" | None (unknown). A "depth"
+# message has no rows; its DepthEvent only feeds BookSync.
 Parsed = namedtuple("Parsed", "kind symbol rows depth")
 
 DepthEvent = namedtuple("DepthEvent", "symbol T E U u pu bids asks recv_us")
@@ -55,28 +56,20 @@ def parse_message(raw, recv_ns):
     if e == "depthUpdate":
         ev = DepthEvent(sym, int(d["T"]), int(d["E"]), int(d["U"]), int(d["u"]), int(d["pu"]),
                         _levels(d["b"]), _levels(d["a"]), recv_us)
-        return Parsed("depth", sym, depth_update_rows(ev), ev)
+        return Parsed("depth", sym, [], ev)      # no bn_depth_update rows: the diff only feeds BookSync
     return Parsed(None, sym, [], None)
 
 
-def depth_update_rows(ev):
-    rows = []
-    for side, levels in (("bid", ev.bids), ("ask", ev.asks)):
-        for px, qty in levels:
-            rows.append(Row("bn_depth_update", {"symbol": ev.symbol, "side": side}, {
-                "event_ts": _us(ev.E), "recv_ts": ev.recv_us, "first_update_id": ev.U,
-                "final_update_id": ev.u, "prev_final_update_id": ev.pu,
-                "price": px, "qty": qty}, _us(ev.T)))
-    return rows
+SNAPSHOT_LEVELS = 5
 
 
 def snapshot_rows(symbol, snap, recv_us):
-    """REST /fapi/v1/depth response -> bn_depth_snapshot rows (level 1 = best)."""
+    """REST /fapi/v1/depth response -> bn_depth_snapshot rows (level 1 = best, top 5 per side)."""
     ts = _us(snap.get("T") or snap.get("E") or recv_us // 1000)
     rows = []
     for side, key, rev in (("bid", "bids", True), ("ask", "asks", False)):
         lv = sorted(_levels(snap[key]), key=lambda x: x[0], reverse=rev)
-        for i, (px, qty) in enumerate(lv, 1):
+        for i, (px, qty) in enumerate(lv[:SNAPSHOT_LEVELS], 1):
             rows.append(Row("bn_depth_snapshot", {"symbol": symbol, "side": side}, {
                 "recv_ts": recv_us, "snapshot_id": int(snap["lastUpdateId"]),
                 "level": i, "price": px, "qty": qty}, ts))

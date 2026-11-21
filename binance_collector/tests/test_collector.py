@@ -1,5 +1,6 @@
 """Offline tests: parsing, book sync, ILP formatting, DDL."""
 import json
+import pytest
 
 from binance_collector.book import BookSync, LocalBook, compare_top, shadow_from_snapshot
 from binance_collector.parse import DepthEvent, parse_message, snapshot_rows
@@ -51,17 +52,13 @@ def test_parse_mark_price_uses_event_time():
     assert r.columns["next_funding_ts"] == 1795190400000000
 
 
-def test_parse_depth_update_one_row_per_level():
+def test_parse_depth_update_gives_an_event_but_no_rows():
     p = parse_message(wrap("xauusdt@depth@100ms", {
         "e": "depthUpdate", "E": 1795184765099, "T": 1795184765097, "s": "XAUUSDT", "U": 10, "u": 15,
         "pu": 9, "b": [["3564.54", "0.000"], ["3564.50", "2"]], "a": [["3570", "1.5"]]}), RECV_NS)
     assert p.kind == "depth" and p.depth.u == 15 and p.depth.pu == 9
-    assert len(p.rows) == 3
-    r0 = p.rows[0]
-    assert r0.table == "bn_depth_update" and r0.symbols == {"symbol": "XAUUSDT", "side": "bid"}
-    assert r0.at_us == 1795184765097000 and r0.columns["event_ts"] == 1795184765099000
-    assert r0.columns["qty"] == 0.0 and r0.columns["final_update_id"] == 15
-    assert p.rows[2].symbols["side"] == "ask"
+    assert p.rows == []            # bn_depth_update is no longer written; the diff only feeds BookSync
+    assert p.depth.bids == [(3564.54, 0.0), (3564.5, 2.0)] and p.depth.asks == [(3570.0, 1.5)]
 
 
 def test_parse_unknown_and_snapshot_rows():
@@ -71,6 +68,10 @@ def test_parse_unknown_and_snapshot_rows():
     bids = [r for r in rows if r.symbols["side"] == "bid"]
     assert [(r.columns["level"], r.columns["price"]) for r in bids] == [(1, 3.0), (2, 1.0)]
     assert rows[0].at_us == 1_000_000 and rows[0].columns["snapshot_id"] == 7
+    big = {"lastUpdateId": 8, "T": 1000, "bids": [[str(500 - i), "1"] for i in range(1000)],
+           "asks": [[str(501 + i), "1"] for i in range(1000)]}
+    rows = snapshot_rows("XAUUSDT", big, 5)          # 1000 levels per side in, top 5 per side stored
+    assert len(rows) == 10 and {r.columns["level"] for r in rows} == {1, 2, 3, 4, 5}
 
 
 # ---- book sync ---------------------------------------------------------------
@@ -121,7 +122,7 @@ def test_pu_gap_triggers_resync():
     assert ok and s.last_u == 16
 
 
-def test_l2_row_top_n_and_microprice():
+def test_l5_row_top_n_and_microprice():
     s = BookSync("XAUUSDT", levels=2)
     bids = [(100.0 - i, 1.0 + i) for i in range(5)]
     asks = [(101.0 + i, 2.0 + i) for i in range(5)]
@@ -129,10 +130,10 @@ def test_l2_row_top_n_and_microprice():
     status, row = s.on_event(ev(1, 2, 0, T=2000))
     assert status == "applied"
     c = row.columns
-    assert row.table == "bn_book_l2" and row.at_us == 2_000_000 and c["event_ts"] == 2_001_000
+    assert row.table == "bn_book_l5" and row.at_us == 2_000_000 and c["event_ts"] == 2_001_000
     assert (c["bid_px_1"], c["bid_px_2"], c["ask_px_2"]) == (100.0, 99.0, 102.0)
     assert "bid_px_3" not in c
-    assert c["bid_qty_sum_10"] == 1.0 + 2.0 and c["ask_qty_sum_10"] == 2.0 + 3.0
+    assert c["bid_qty_sum_5"] == 1.0 + 2.0 and c["ask_qty_sum_5"] == 2.0 + 3.0
     assert c["mid"] == 100.5
     assert abs(c["microprice"] - (101.0 * 1.0 + 100.0 * 2.0) / 3.0) < 1e-12
 
@@ -182,9 +183,8 @@ def test_ilp_skips_non_finite_and_batches():
 EXPECTED_KEYS = {
     "bn_book_ticker": "ts, symbol, update_id",
     "bn_agg_trade": "ts, symbol, agg_id",
-    "bn_depth_update": "ts, symbol, final_update_id, side, price",
     "bn_depth_snapshot": "ts, symbol, snapshot_id, side, level",
-    "bn_book_l2": "ts, symbol, final_update_id",
+    "bn_book_l5": "ts, symbol, final_update_id",
     "bn_mark_price": "ts, symbol",
 }
 
@@ -194,8 +194,43 @@ def test_ddl_dedup_keys_and_layout():
     for name, keys in EXPECTED_KEYS.items():
         ddl = TABLES[name]
         assert f"DEDUP UPSERT KEYS({keys})" in ddl, name
-        assert "TIMESTAMP(ts) PARTITION BY DAY WAL" in ddl and ddl.startswith(f"CREATE TABLE IF NOT EXISTS {name} ")
+        part = "HOUR TTL 23 HOURS" if name == "bn_book_l5" else "DAY"
+        assert f"TIMESTAMP(ts) PARTITION BY {part} WAL" in ddl and ddl.startswith(f"CREATE TABLE IF NOT EXISTS {name} ")
     assert "DEDUP" not in TABLES["bn_collector_event"]
-    l2 = TABLES["bn_book_l2"]
-    for col in ("bid_px_1", "bid_px_10", "ask_qty_10", "bid_qty_sum_10", "microprice", "mid"):
-        assert f"{col} DOUBLE" in l2
+    assert "bn_depth_update" not in TABLES and "bn_book_l2" not in TABLES
+    l5 = TABLES["bn_book_l5"]
+    for col in ("bid_px_1", "bid_px_5", "ask_qty_5", "bid_qty_sum_5", "ask_qty_sum_5", "microprice", "mid"):
+        assert f"{col} DOUBLE" in l5
+    assert "bid_px_6" not in l5
+
+
+def test_book_levels_config_default_and_range():
+    from binance_collector.config import load
+    assert load({}).book_levels == 5
+    for bad in ("0", "6", "10"):
+        with pytest.raises(SystemExit):
+            load({"BOOK_LEVELS": bad})
+
+
+def test_l5_emitted_only_when_the_top_five_change_and_always_after_a_resync():
+    s = BookSync("XAUUSDT", levels=5)
+    bids = [(100.0 - i, 1.0) for i in range(8)]
+    asks = [(101.0 + i, 1.0) for i in range(8)]
+    ok, rows = s.load_snapshot(1, bids, asks)
+    assert ok and rows == []
+    st, row = s.on_event(ev(1, 2, 0))                      # no change vs nothing emitted yet: first row
+    assert st == "applied" and row is not None
+    st, row = s.on_event(ev(3, 4, 2, bids=[(100.0, 1.0)]))   # same px/qty re-sent
+    assert (st, row) == ("applied", None)
+    st, row = s.on_event(ev(5, 6, 4, bids=[(93.0, 9.0)]))    # 8th level, outside the top 5
+    assert (st, row) == ("applied", None)
+    st, row = s.on_event(ev(7, 8, 6, asks=[(105.0, 4.0)]))   # 5th ask qty changes
+    assert st == "applied" and row.columns["ask_qty_5"] == 4.0
+    st, row = s.on_event(ev(9, 10, 8, bids=[(96.5, 1.0)]))   # a new level enters the top 5
+    assert row is not None and row.columns["bid_px_5"] == 96.5
+    st, _ = s.on_event(ev(20, 21, 15))                       # pu gap -> resync
+    assert st == "gap"
+    ok, rows = s.load_snapshot(30, bids, asks)
+    assert ok and rows == []
+    st, row = s.on_event(ev(29, 31, 30))                     # unchanged book, still emitted: first after resync
+    assert st == "applied" and row is not None

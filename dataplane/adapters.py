@@ -12,6 +12,9 @@ from datetime import datetime, timezone
 Event = namedtuple("Event", "type key payload ts_exch ts_event ts_exch_src", defaults=(None,))
 
 
+SNAPSHOT_LEVELS = 5      # = binance_collector.parse.SNAPSHOT_LEVELS
+
+
 def _us(ms):
     return int(ms) * 1000
 
@@ -48,26 +51,24 @@ def binance_from_ws(raw, recv_ns):
             "symbol": sym, "mark_px": float(d["p"]), "index_px": float(d["i"]),
             "est_settle_px": float(d["P"]), "funding_rate": float(d["r"]),
             "next_funding_ts": _us(d["T"])}, _us(d["E"]), _us(d["E"]))]
-    if e == "depthUpdate":
-        return [Event("binance.depth_update", f"{sym}:{int(d['u'])}", {
-            "symbol": sym, "first_update_id": int(d["U"]), "final_update_id": int(d["u"]),
-            "prev_final_update_id": int(d["pu"]), "bids": _levels(d["b"]),
-            "asks": _levels(d["a"])}, _us(d["T"]), _us(d["E"]))]
+    # depthUpdate is deliberately not published (no binance.depth_update since 2026-11-21): the
+    # collector uses the diffs only to maintain its local book (-> binance.book_l5).
     return []
 
 
 def binance_snapshot(symbol, snap, recv_us):
-    """REST /fapi/v1/depth response -> Event. Levels are sorted best first."""
+    """REST /fapi/v1/depth response -> Event. Levels are sorted best first; only the top 5 per side
+    are kept (the full snapshot is used in memory by the collector for sync)."""
     ts = _us(snap.get("T") or snap.get("E") or recv_us // 1000)
     sid = int(snap["lastUpdateId"])
-    bids = sorted(_levels(snap["bids"]), key=lambda x: x[0], reverse=True)
-    asks = sorted(_levels(snap["asks"]), key=lambda x: x[0])
+    bids = sorted(_levels(snap["bids"]), key=lambda x: x[0], reverse=True)[:SNAPSHOT_LEVELS]
+    asks = sorted(_levels(snap["asks"]), key=lambda x: x[0])[:SNAPSHOT_LEVELS]
     return Event("binance.depth_snapshot", f"{symbol}:{sid}:{recv_us}",
                  {"symbol": symbol, "snapshot_id": sid, "bids": bids, "asks": asks}, ts, None)
 
 
-def binance_book_l2(row):
-    """The collector's derived L2 row (binance_collector.book.BookSync.l2_row, table bn_book_l2) -> Event.
+def binance_book_l5(row):
+    """The collector's derived top-5 row (binance_collector.book.BookSync.l5_row, table bn_book_l5) -> Event.
 
     Duck-typed on the row (.symbols, .columns, .at_us) so dataplane does not import the collector.
     ts_exch = T (the row's designated ts), ts_event = E; the caller passes row.columns['recv_ts']
@@ -82,11 +83,11 @@ def binance_book_l2(row):
             out.append([c[f"{side}_px_{i}"], c[f"{side}_qty_{i}"]])
             i += 1
     payload = {"symbol": sym, "final_update_id": int(c["final_update_id"]), "bids": bids, "asks": asks,
-               "bid_qty_sum_10": c["bid_qty_sum_10"], "ask_qty_sum_10": c["ask_qty_sum_10"]}
+               "bid_qty_sum_5": c["bid_qty_sum_5"], "ask_qty_sum_5": c["ask_qty_sum_5"]}
     for k in ("mid", "microprice"):
         if k in c:
             payload[k] = c[k]
-    return Event("binance.book_l2", f"{sym}:{payload['final_update_id']}", payload,
+    return Event("binance.book_l5", f"{sym}:{payload['final_update_id']}", payload,
                  row.at_us, c["event_ts"])
 
 

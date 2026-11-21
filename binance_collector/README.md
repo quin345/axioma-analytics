@@ -1,8 +1,9 @@
 # binance_collector
 
 Collects Binance USD-M futures market data (default XAUUSDT) into the local QuestDB:
-L2 depth diffs, a locally maintained order book (Binance's snapshot + `pu` chain procedure),
-bookTicker, aggTrade and markPrice. Tables and columns: [SCHEMA.md](SCHEMA.md).
+a top-5 order book (`bn_book_l5`, from a locally maintained full book: Binance's snapshot + `pu`
+chain procedure, fed by the depth diffs, which are not stored), bookTicker, aggTrade and markPrice.
+The same shape applies to every symbol (XAUUSDT, XAGUSDT, PAXGUSDT, XAUTUSDT, BTCUSDT). Tables and columns: [SCHEMA.md](SCHEMA.md).
 
 Two websocket connections (Binance split them): `/public` (depth@100ms, bookTicker) and `/market`
 (aggTrade, markPrice@1s). Each reconnects with exponential backoff + jitter, proactively every 23 h,
@@ -19,15 +20,15 @@ down rows queue (max 2M, then oldest are dropped and counted). Failing for more 
 |---|---|---|
 | BINANCE_SYMBOLS | XAUUSDT | comma list |
 | QUESTDB_HTTP | http://127.0.0.1:9000 | ILP over HTTP + /exec |
-| BOOK_LEVELS | 10 | 1..10 |
+| BOOK_LEVELS | 5 | 1..5 (levels of `bn_book_l5`) |
 | SNAPSHOT_INTERVAL_S | 900 | drift check / re-snapshot |
 | SINK | questdb | `questdb` (direct, today) \| `both` (also publish to the NATS bus: P3 parallel run) \| `bus` (bus only, `dataplane.qdb_writer` writes QuestDB) |
 | NATS_URL | nats://127.0.0.1:4222 | bus (SINK both/bus) |
-| QDB_SKIP_TABLES | empty | comma list of tables the direct QuestDB sink does not write (bus publishing unaffected); logged at start, skipped rows counted as `qdb_skipped` in `sink stats`. BTCUSDT runs `bn_depth_update` here (owner decision 2026-11-21, host capacity; see `dataplane/README.md` P3). Rollback: unset and restart |
+| QDB_SKIP_TABLES | empty | comma list of tables the direct QuestDB sink does not write (bus publishing unaffected); logged at start, skipped rows counted as `qdb_skipped` in `sink stats`. No longer needed for `bn_depth_update` (no longer written at all). Rollback: unset and restart |
 | BUS_BUFFER_MSGS / BUS_BUFFER_MB | 300000 / 160 | bounded publish buffer, oldest dropped beyond it |
 
-Bus mode: see `dataplane/README.md` (P3 and DEPLOY). `bn_book_l2` is published as its own type
-(`binance.book_l2`); counters are logged every 60 s (`sink stats`). Rollback is `SINK=questdb` and a restart.
+Bus mode: see `dataplane/README.md` (P3 and DEPLOY). `bn_book_l5` is published as its own type
+(`binance.book_l5`; `bn_depth_update` and `bn_book_l2` are no longer produced); counters are logged every 60 s (`sink stats`). Rollback is `SINK=questdb` and a restart.
 
 ## Ops
     systemctl status binance-collector@XAUUSDT

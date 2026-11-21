@@ -49,16 +49,16 @@ CT_ROW = {
 CT_TS_MS = 1795168801234
 
 
-# Real path for the derived book_l2 message: the collector's BookSync replays the golden depth diff
-# on top of this snapshot (lastUpdateId 12 lies inside the diff's U=10..u=15) and emits the L2 row.
+# Real path for the derived book_l5 message: the collector's BookSync replays the golden depth diff
+# on top of this snapshot (lastUpdateId 12 lies inside the diff's U=10..u=15) and emits the top-5 row.
 BOOK_SNAPSHOT = {"bids": [["3564.50", "1"], ["3564.40", "3"], ["3564.54", "5"]],
                  "asks": [["3570.00", "2"], ["3571.00", "4"]]}
 
 
-def book_l2_row():
+def book_l5_row():
     from binance_collector.book import BookSync
     from binance_collector.parse import _levels, parse_message
-    sync = BookSync("XAUUSDT", 10)
+    sync = BookSync("XAUUSDT", 5)
     sync.on_event(parse_message(WS["binance.depth_update"], RECV_NS).depth)
     ok, rows = sync.load_snapshot(12, _levels(BOOK_SNAPSHOT["bids"]), _levels(BOOK_SNAPSHOT["asks"]))
     assert ok and len(rows) == 1
@@ -69,9 +69,12 @@ def events():
     """name -> (Event, ts_recv_us, src)."""
     out = {}
     for name, raw in WS.items():
+        if name == "binance.depth_update":     # no longer published (the diff only feeds the book)
+            assert adapters.binance_from_ws(raw, RECV_NS) == []
+            continue
         out[name] = (adapters.binance_from_ws(raw, RECV_NS)[0], RECV_US, SRC)
     out["binance.depth_snapshot"] = (adapters.binance_snapshot("XAUUSDT", SNAPSHOT, RECV_US), RECV_US, SRC)
-    out["binance.book_l2"] = (adapters.binance_book_l2(book_l2_row()), RECV_US, SRC)
+    out["binance.book_l5"] = (adapters.binance_book_l5(book_l5_row()), RECV_US, SRC)
     out["binance.collector_event"] = (adapters.binance_collector_event(
         "XAUUSDT", "resync", "pu=9 != previous u=8", RECV_US), RECV_US, SRC)
     out["ctrader.depth"] = (adapters.ctrader_depth(CT_ROW, CT_TS_MS), RECV_US, "ctrader-collector@acgmarkets-136")

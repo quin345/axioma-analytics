@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 13:05 UTC
+Last updated: 2026-11-21 (binance L5 shape, branch feat/binance-l5, awaiting merge and deploy)
 
 ---
 
@@ -67,13 +67,13 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 |---|---|---|---|---|
 | Kusto `dom_ctrader` | Fabric Eventhouse (URI in `.env`) | `agg_dom` (top of book + depth per event; acgmarkets/136 history 2026-11-05 → 2026-11-21 08:20, collector retired), `dom_book_snapshot`, `metrics_5m` | Event Hub → Eventstream | bots, export_flat, research, webapp |
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
-| QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_depth_update`, `bn_depth_snapshot`, `bn_book_l2`, `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | binance collectors, tick backfill, trade-warehouse sync | research, scorecard, execution report |
+| QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_book_l5` (top 5 levels, a row only when they change; HOUR partitions, TTL 23 h), `bn_depth_snapshot` (top 5 levels per side), `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); every collected symbol, XAUUSDT included, has this shape: top 5 levels + trades; `bn_depth_update` and `bn_book_l2` are no longer written (old tables age out); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | binance collectors, tick backfill, trade-warehouse sync | research, scorecard, execution report |
 | Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
 | Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache` (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
-**Host capacity (2026-11-21 13:00):** BTCUSDT `bn_depth_update` is no longer written to QuestDB (collector `QDB_SKIP_TABLES`, writer `QDB_SKIP=BTCUSDT:bn_depth_update`); the bus and Fabric still get it. Load ≈ 17–19 on 8 cores, QuestDB ≈ 6 cores, no WAL apply backlog. Writer visibility is usually < 0.5 s, but two ~2-minute stalls (11:34 and 12:37, up to 120 s) put the rolling p99 at 109 s, so the P3 gate (< 0.5 s) fails as things stand. Cause not yet known (hourly partition roll or TTL eviction suspected). See §8.
+**Host capacity (2026-11-21 13:00):** `bn_depth_update` is gone for all symbols (the shape is top 5 levels + trades, see the QuestDB row; the earlier BTCUSDT-only skip is obsolete). Load ≈ 17–19 on 8 cores, QuestDB ≈ 6 cores, no WAL apply backlog. Writer visibility is usually < 0.5 s, but two ~2-minute stalls (11:34 and 12:37, up to 120 s) put the rolling p99 at 109 s, so the P3 gate (< 0.5 s) fails as things stand. Cause not yet known (hourly partition roll or TTL eviction suspected). See §8.
 
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 

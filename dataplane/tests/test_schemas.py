@@ -8,13 +8,13 @@ from . import golden_cases as g
 
 
 def test_additive_payload_fields_stay_valid():
-    d = g.envelope("binance.depth_update").to_dict()
+    d = g.envelope("binance.book_l5").to_dict()
     d["payload"]["new_field"] = 1
     assert schema_check.check(d) == []
 
 
 @pytest.mark.parametrize("name,field", [
-    ("binance.book_ticker", "update_id"), ("binance.depth_update", "bids"), ("binance.agg_trade", "is_buyer_maker"),
+    ("binance.book_ticker", "update_id"), ("binance.book_l5", "bids"), ("binance.agg_trade", "is_buyer_maker"),
     ("binance.mark_price", "next_funding_ts"), ("binance.depth_snapshot", "snapshot_id"),
     ("binance.collector_event", "kind"), ("ctrader.depth", "eventId"), ("ctrader.spot", "seq")])
 def test_missing_payload_field_is_invalid(name, field):

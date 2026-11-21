@@ -72,14 +72,18 @@ Limits (conf): `max_file_store` 200 GB (streams reserve 163 GB, MD_BINANCE 150 G
 | type | stream | key | row tables (QuestDB) |
 |---|---|---|---|
 | `binance.book_ticker` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_book_ticker` |
-| `binance.depth_update` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_depth_update` (one row per level) |
 | `binance.agg_trade` | MD_BINANCE | `<SYMBOL>:<a>` | `bn_agg_trade` |
 | `binance.mark_price` | MD_BINANCE | `<SYMBOL>:<E>` | `bn_mark_price` |
-| `binance.depth_snapshot` | MD_BINANCE | `<SYMBOL>:<lastUpdateId>:<ts_recv>` | `bn_depth_snapshot` (one row per level) |
-| `binance.book_l2` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_book_l2` (derived by the collector, P3) |
+| `binance.depth_snapshot` | MD_BINANCE | `<SYMBOL>:<lastUpdateId>:<ts_recv>` | `bn_depth_snapshot` (one row per level, top 5 per side) |
+| `binance.book_l5` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_book_l5` (top 5 levels, derived by the collector, only when they changed) |
 | `binance.collector_event` | OPS | `<symbol>:<kind>:<ts_recv>` | `bn_collector_event` (`ops_collector_event` after P9) |
 | `ctrader.depth` | MD_CTRADER | `<account>-<symbolId>-<eventSeq>` (= `eventId`) | `ct_depth` |
 | `ctrader.spot` | MD_CTRADER | `<account>-<symbolId>-<ts_exch_ms>-<seq>` | `ct_spot` |
+
+`binance.depth_update` and `binance.book_l2` are retired (2026-11-21, the market-data shape is top 5 levels + trades):
+the collector no longer publishes them, `types.LEGACY` keeps them decodable for messages still retained in the stream,
+and the writer acks and skips them (no row builder, `skipped_msgs`). `binance.depth_snapshot` keeps schema v1 (its
+`bids`/`asks` arrays are simply 5 long now); `binance.book_l5` is a new type at v1.
 
 Row builders are pure: `rows.qdb_rows(env)` gives rows byte-identical to what `binance_collector`
 writes today (tests compare against `binance_collector.parse` and `binance_collector.sink`).
@@ -90,13 +94,14 @@ Decisions made where the doc is silent (all additive, none contradicts it):
 
 - `binance.mark_price`: `ts_exch = ts_event = E`. Binance `T` is the next funding time, so it is carried
   as payload `next_funding_ts`; today's row `ts` is `E`.
-- `binance.book_ticker` / `agg_trade` / `depth_update`: `ts_exch = T`, `ts_event = E`, as in `parse.py`.
+- `binance.book_ticker` / `agg_trade`: `ts_exch = T`, `ts_event = E`, as in `parse.py`.
 - `ctrader.depth`: payload is exactly today's Event Hub body (so the es-forwarder re-sends it unchanged);
   `ts_exch` is the last spot timestamp, `ts_exch_src = "last_spot"`; `ts_recv` lives in the envelope.
   The es-forwarder adds the `ts_recv` column to `agg_dom` only once D5 is wired in the collector (P5).
 - `ctrader.spot` has no natural sequence, so the collector keeps a per-stream counter `seq`.
-- `binance.book_l2` is a bus type (decision of P3, docs/DATA_PLATFORM.md section 4): the collector derives it
-  from its synced book and publishes one message per applied depth diff, so consumers stay stateless.
+- `binance.book_l5` is a bus type (successor of `book_l2`, decision of P3, docs/DATA_PLATFORM.md section 4): the
+  collector derives it from its synced book and publishes a message per applied depth diff that changed the top 5
+  prices or quantities (and the first after every (re)sync), so consumers stay stateless.
 - QuestDB/ILP column names for the existing `bn_*` tables stay `event_ts` / `recv_ts`. The new tables
   and all Fabric tables use `ts_event` / `ts_recv` (section 3.2 naming).
 
@@ -181,7 +186,7 @@ its restart policy) and SIGKILLs a consumer at 60 %.
 ## P3: Binance via the bus
 
 ```
-binance_collector  --SINK=both|bus-->  NATS MD_BINANCE (markets, book_l2, snapshots) + OPS (collector events)
+binance_collector  --SINK=both|bus-->  NATS MD_BINANCE (markets, book_l5, snapshots) + OPS (collector events)
                                           |  durable pull consumers `qdb_writer`
                                           v
                               dataplane.qdb_writer  -->  QuestDB bn_*<TABLE_SUFFIX>  (+ dp_gap, dp_visibility, dp_writer_event)
@@ -206,7 +211,7 @@ the QuestDB path. `src` = `binance-collector@<SYM>`. Market data and events use 
 | `WRITER_CONSUMERS` | `MD_BINANCE:qdb_writer,OPS:qdb_writer` | `stream:durable` pairs |
 | `GAP_GRACE_S` | 30 | a pseq hole is confirmed (logged, `dp_gap`) only if still open after this |
 | `PROBE_INTERVAL_S` | 2 | visibility probe (0 = off) |
-| `QDB_SKIP` | empty | comma list of `<SYMBOL>:<table>` (e.g. `BTCUSDT:bn_depth_update`): those rows are not written, the message is still acked (counted as `skipped_rows`) |
+| `QDB_SKIP` | empty | comma list of `<SYMBOL>:<table>` (e.g. `BTCUSDT:bn_agg_trade`; the retired `bn_depth_update` / `bn_book_l2` are still accepted and ignored): those rows are not written, the message is still acked (counted as `skipped_rows`) |
 
 - Creates its tables at start (`CREATE TABLE IF NOT EXISTS`, the DDL of `binance_collector/schema.py`; the shadow
   tables only differ by name). `bn_collector_event` is created WITH `DEDUP UPSERT KEYS(ts, symbol, kind)` (the
@@ -242,14 +247,13 @@ exit 0 = pass, 1 = a check failed, 2 = could not run:
 both sides (`AND symbol NOT IN (...)`), other symbols of the same table are still compared; `--skip-tables` drops
 a whole table. Run the gate with the same value as the writer and the collector.
 
-**BTCUSDT raw depth is not stored in QuestDB (owner decision 2026-11-21).** To free host capacity,
-`bn_depth_update` rows of BTCUSDT are neither written by the collector (`QDB_SKIP_TABLES=bn_depth_update` in
-`/etc/binance-collector/BTCUSDT.env`, direct sink) nor by the writer (`QDB_SKIP=BTCUSDT:bn_depth_update` in
-`/etc/dataplane/qdb-writer.env`). They are still published to `MD_BINANCE`, so Fabric gets them later through the
-P4 shipper. Every other table of BTCUSDT (`bn_book_ticker`, `bn_book_l2`, `bn_agg_trade`, `bn_mark_price`,
-`bn_depth_snapshot`, `bn_collector_event`) and all other symbols are unchanged. History written before the
-change stays in `bn_depth_update` / `_v2`; the gate window should start after the change (`--since`) or use
-`--skip BTCUSDT:bn_depth_update`, which excludes the symbol for the whole window.
+**Market-data shape since 2026-11-21 (owner decision, all symbols incl. XAUUSDT): top 5 book levels + trades.**
+`bn_depth_update` is no longer emitted (not to QuestDB, not to the bus), `bn_book_l2` is replaced by `bn_book_l5`
+(5 levels, a row only when the top 5 changed; created `PARTITION BY HOUR TTL 23 HOURS`), `bn_depth_snapshot` keeps the
+top 5 levels per side. The earlier BTCUSDT-only skip (`QDB_SKIP_TABLES=bn_depth_update`, `QDB_SKIP=BTCUSDT:bn_depth_update`)
+is obsolete and can be removed from the env files. Old `bn_depth_update` / `bn_book_l2` (and `_v2`) tables are not
+dropped; they age out (or are dropped by hand). `check_p3` no longer lists them; it compares only tables present on
+both sides, so start the window at the switch (`--since`; `bn_book_l5` before that is absent on both sides and left out).
 
 The window is `[end - hours, end)`, `end = now - 120 s` rounded to the minute. Rows before the SINK=both restart
 are not in the shadow tables, so use `--since` = that restart (rounded up to a minute) when the run is shorter
@@ -313,7 +317,7 @@ sudo sed -i '/^SINK=/d' $f && echo 'SINK=bus' | sudo tee -a $f
 sudo systemctl restart binance-collector@XAUUSDT
 # 4. verify, then (after a day, nothing depends on them) drop the shadow tables
 venv/bin/python -m dataplane.check_p3 --suffix "" --hours 1 --checks visibility,gaps
-for t in bn_book_ticker bn_agg_trade bn_depth_update bn_depth_snapshot bn_book_l2 bn_mark_price bn_collector_event; do
+for t in bn_book_ticker bn_agg_trade bn_depth_snapshot bn_book_l5 bn_mark_price bn_collector_event; do
   curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=DROP TABLE ${t}_v2"; done
 ```
 

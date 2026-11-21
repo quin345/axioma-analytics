@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Binance market data shrunk to top 5 levels + trades (branch `feat/binance-l5`, not yet deployed)
+- Owner request to save memory, disk and CPU (QuestDB ≈ 6 of 8 cores, mostly WAL + DEDUP apply). Applies to every collected symbol, XAUUSDT included (also BTCUSDT, PAXGUSDT, XAGUSDT, XAUTUSDT); no per-symbol exceptions.
+- `bn_depth_update` is no longer emitted (not to QuestDB, not to the bus). The collector still consumes `@depth@100ms` to keep its full local book in sync (BookSync, drift check vs REST top 20 unchanged).
+- `bn_book_l2` (10 levels, a row per diff) is replaced by `bn_book_l5`: 5 levels, a row only when a top-5 price or quantity changed versus the last emitted row of that symbol, the first row after every (re)sync always. `BOOK_LEVELS` default 5, range 1..5, so no env file needs an override. Created `PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(ts, symbol, final_update_id)`; the old tables are not dropped and age out.
+- `bn_depth_snapshot` stores only the top 5 levels per side (the 1000-level snapshot is still used in memory). `bn_book_ticker`, `bn_agg_trade`, `bn_mark_price`, `bn_collector_event` unchanged (ax5m-bn reads `bn_book_ticker`).
+- Dataplane: new bus type `binance.book_l5` v1 (`bid_qty_sum_5`/`ask_qty_sum_5`); `binance.depth_update` and `binance.book_l2` are legacy (still decodable, no longer produced, skipped by the qdb-writer); Arrow/Fabric specs and `check_p3` follow (it compares only tables present on both sides). The BTCUSDT-only skip (`QDB_SKIP_TABLES`, `QDB_SKIP`) is obsolete; `QDB_SKIP` still accepts the retired table names so an old env file cannot stop the writer.
+- Research readers of live `bn_depth_update` / `bn_book_l2` need follow-up for data after the switch (listed in the task report).
+
 ### Capacity: BTC raw depth out of QuestDB; bus retention raised
 - Owner chose "Drop BTC raw updates". BTCUSDT `bn_depth_update` stopped going to QuestDB at 09:35:47 (both the collector's direct write and the `_v2` writer). The NATS bus and the Fabric path keep it.
 - MD_BINANCE logical size grows ~38 GB/day, so the stream cap went from 50 GB to 150 GB (holds the full 72 h) and NATS `max_file_store` from 80 GB to 200 GB. NATS was recreated; all 3.16 M messages were kept.

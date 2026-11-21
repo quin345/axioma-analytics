@@ -444,6 +444,11 @@ Design:
 | (batch) | export_flat | — (SQLite `metrics_*` for the webapp) | `bars.metrics_<tf>` | research, webapp |
 | (batch) | dump / archive fetchers | — | `archive.*` | research |
 
+> **Superseded 2026-11-21:** the market-data shape is now top 5 levels + trades. `binance.depth_update` is no longer
+> produced and `binance.book_l2` became `binance.book_l5` (5 levels, `bn_book_l5`, emitted only when the top 5 change,
+> `bid_qty_sum_5`/`ask_qty_sum_5`); `bn_depth_snapshot` keeps the top 5 levels. Rows of this section that name the old
+> types are history. See `dataplane/README.md` and `binance_collector/SCHEMA.md`.
+
 **`binance.book_l2` (decided in P3).** The collector derives it from the order book it already keeps (the
 snapshot plus `pu`-chain procedure, `binance_collector/book.py`) and publishes it as its own type
 `binance.book_l2` (one message per applied depth diff, top 10 levels per side, best first, plus the

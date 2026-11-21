@@ -8,7 +8,9 @@ import pytest
 
 from .. import schema_check
 from ..envelope import Envelope, validate
-from ..types import TYPES
+from ..types import LEGACY, TYPES
+
+CURRENT = sorted(set(TYPES) - LEGACY)
 from . import golden_cases
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -18,7 +20,7 @@ def _path(name):
     return GOLDEN / f"{name}.v1.json"
 
 
-@pytest.mark.parametrize("name", sorted(TYPES))
+@pytest.mark.parametrize("name", CURRENT)
 def test_golden_sample(name):
     env = golden_cases.envelope(name)
     text = json.dumps(env.to_dict(), indent=2, sort_keys=False) + "\n"
@@ -28,7 +30,7 @@ def test_golden_sample(name):
     assert _path(name).read_text() == text
 
 
-@pytest.mark.parametrize("name", sorted(TYPES))
+@pytest.mark.parametrize("name", CURRENT)
 def test_golden_valid_against_schemas(name):
     d = json.loads(_path(name).read_text())
     assert schema_check.check(d) == []
@@ -41,4 +43,5 @@ def test_every_type_has_a_schema_and_a_golden_sample():
     have = set(schema_check.available())
     for name in TYPES:
         assert (name, 1) in have
+    for name in CURRENT:
         assert _path(name).exists()

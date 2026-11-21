@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "type": "binance.book_l2",
+  "type": "binance.book_l5",
   "sv": 1,
   "key": "XAUUSDT:15",
   "src": "binance-collector@XAUUSDT",
@@ -33,8 +33,8 @@
         4.0
       ]
     ],
-    "bid_qty_sum_10": 5.0,
-    "ask_qty_sum_10": 5.5,
+    "bid_qty_sum_5": 5.0,
+    "ask_qty_sum_5": 5.5,
     "mid": 3567.25,
     "microprice": 3567.6428571428573
   }

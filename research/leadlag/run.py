@@ -7,7 +7,7 @@ tables, PNGs, report.md).
 
 --source archive  Binance aggTrades/bookDepth from data.binance.vision; Binance mid = touch
                   proxy from trades (no quotes are archived).
---source questdb  Binance bn_book_ticker mid (true L1), bn_agg_trade, bn_book_l2 from the local
+--source questdb  Binance bn_book_ticker mid (true L1), bn_agg_trade, bn_book_l5 (bn_book_l2 as a fallback for earlier windows) from the local
                   QuestDB; the trade proxy is kept alongside to measure its delay.
 CFD quotes always come from Kusto (agg_dom). Read-only everywhere.
 """
@@ -349,7 +349,7 @@ def build_flow_frame(D):
         F = pd.concat([F, ofi.book_flow_features(bt["t_us"].to_numpy(), e, g, name="ofi_l1")], axis=1)
     if "l2" in D and len(D["l2"]):
         l2 = D["l2"].sort_values("t_us", kind="stable").reset_index(drop=True)
-        if "mlofi" not in l2:                       # raw bn_book_l2 rows
+        if "mlofi" not in l2:                       # raw bn_book_l5 / bn_book_l2 rows
             l2 = ofi.l2_feature_frame(l2)
         lt = l2["t_us"].to_numpy()
         F = pd.concat([F, ofi.book_flow_features(lt, l2["mlofi"].to_numpy(), g, name="mlofi")], axis=1)

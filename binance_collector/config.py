@@ -7,7 +7,7 @@ from dataclasses import dataclass
 class Config:
     symbols: tuple = ("XAUUSDT",)
     questdb_http: str = "http://127.0.0.1:9000"
-    book_levels: int = 10
+    book_levels: int = 5
     snapshot_interval_s: float = 900.0
     stall_s: float = 60.0               # no depth / no message on a connection
     fatal_after_s: float = 600.0        # failing this long -> exit 1
@@ -35,9 +35,9 @@ def _f(name, default):
 def load(env=None):
     e = os.environ if env is None else env
     syms = tuple(s.strip().upper() for s in e.get("BINANCE_SYMBOLS", "XAUUSDT").split(",") if s.strip())
-    levels = int(e.get("BOOK_LEVELS", 10))
-    if not 1 <= levels <= 10:
-        raise SystemExit("BOOK_LEVELS must be 1..10 (bn_book_l2 has 10 fixed levels)")
+    levels = int(e.get("BOOK_LEVELS", 5))
+    if not 1 <= levels <= 5:
+        raise SystemExit("BOOK_LEVELS must be 1..5 (bn_book_l5 has 5 fixed levels)")
     sink = e.get("SINK", "questdb").strip().lower() or "questdb"
     if sink not in SINKS:
         raise SystemExit(f"SINK must be one of {'|'.join(SINKS)}, got {sink!r}")

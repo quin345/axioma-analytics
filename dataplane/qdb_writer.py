@@ -11,9 +11,10 @@ keys in the writer's copy, see binance_collector.schema.EVENT_DEDUP_KEYS).
 TABLE_SUFFIX / TABLE_PREFIX name the physical tables: `_v2` writes the P3 shadow tables bn_*_v2 next to
 the collector's own bn_* tables; empty writes bn_* (after the cutover).
 
-QDB_SKIP = comma list of SYMBOL:table pairs (e.g. BTCUSDT:bn_depth_update): matching rows are not
+QDB_SKIP = comma list of SYMBOL:table pairs (e.g. BTCUSDT:bn_agg_trade): matching rows are not
 written; the message is still acked, so the bus cursor advances (counted as skipped_rows). Other
-symbols and tables are untouched. Mirrors the collector's QDB_SKIP_TABLES for the P3 comparison.
+symbols and tables are untouched. Mirrors the collector's QDB_SKIP_TABLES for the P3 comparison. Retired tables
+(bn_depth_update, bn_book_l2) are still accepted and ignored.
 
 Beside the data it writes three small tables (names get TABLE_PREFIX only):
   dp_gap         (ts, src, run, from_pseq, to_pseq)  pseq ranges still missing GAP_GRACE_S after the jump
@@ -83,6 +84,11 @@ class Config:
         return {t: self.table(t) for t in KEYS}
 
 
+# Tables the writer no longer writes at all (2026-11-21); QDB_SKIP may still name them, so an
+# env file that was not cleaned up does not stop the writer from starting.
+RETIRED_TABLES = frozenset({"bn_depth_update", "bn_book_l2"})
+
+
 def parse_skip(text):
     """'BTCUSDT:bn_depth_update, ...' -> frozenset({('BTCUSDT', 'bn_depth_update')}); SystemExit if malformed."""
     out = set()
@@ -92,7 +98,7 @@ def parse_skip(text):
             continue
         sym, _, table = item.partition(":")
         sym, table = sym.strip().upper(), table.strip()
-        if not sym or table not in KEYS:
+        if not sym or (table not in KEYS and table not in RETIRED_TABLES):
             raise SystemExit(f"QDB_SKIP: expected SYMBOL:table with a known bn_* table, got {item!r}")
         out.add((sym, table))
     return frozenset(out)

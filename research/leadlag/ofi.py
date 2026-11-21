@@ -131,12 +131,18 @@ def last_value(t, x, g):
     return v
 
 
-def l2_feature_frame(l2, prev=None, levels=10):
+def l2_feature_frame(l2, prev=None, levels=None):
     """Per-update L2 features: mlofi (sum of level OFIs), depth_imb, micro_dev_bp.
 
     `prev` is the last raw row of the previous chunk (or None), so OFI differences are exact
     across chunk boundaries; the returned frame has one row per row of `l2`.
+    `levels` None = every level the frame has (bn_book_l2: 10, bn_book_l5: 5). Rows that
+    repeat an unchanged top of book (bn_book_l5 only stores changes) add 0 to the OFI, so the
+    OFI sums are the same as with one row per diff; depth_imb / micro_dev window means are
+    over changed rows only.
     """
+    if levels is None:
+        levels = max(m for m in range(1, 11) if f"bid_px_{m}" in l2 and f"ask_px_{m}" in l2)
     d = l2 if prev is None else pd.concat([prev, l2], ignore_index=True)
     e = mlofi(d, levels).sum(1)
     di = depth_imbalance(d, levels)
