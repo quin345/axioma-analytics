@@ -5,6 +5,17 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### P9 done: QuestDB is a 24 h hot store; P10 decided (keep Eventhouse)
+- Owner chose "drop strays, run P9". The 3 stray `_p9new` tables were dropped. The legacy replay finished first: 1,130,858 messages, 32.8 M rows, so BTCUSDT raw depth 09:35–13:14 is in Fabric.
+- Step 1 (read-only) all PASS: `check_p4 --hours 30` (6 bn tables, every hour equal, e.g. bn_book_ticker 56,972,325 rows); `check_p9 --checks coverage,readers,writers` (every table incl. at_* covered); `fabric_sink verify` ct_tick 202,266,058 = 202,266,058; every drop-table dry run "covered".
+- Step 2: 6 writer tables copied live, then swapped in one writer stop of 10 s (20:50:24–20:50:34, while ax5m-bn was flat); dp_visibility and dp_writer_event recreated; 9 at_* tables recreated under the cron lock. All are HOUR TTL 23 WAL.
+- Step 3: `dataplane-qdb-retention.timer` enabled (every 10 min); first run had nothing to drop.
+- Step 4: dropped the `_v2` shadows and legacy `bn_book_l2`, `bn_depth_update` (≈ 80 M rows), each after a Fabric coverage check. The `*_old` rollback copies stay until 2026-11-22.
+- Step 5: dropped QuestDB `ct_tick` (202,266,058 rows) and `ct_backfill_log` after a fresh verify; the backfill now writes Fabric only.
+- Step 6: `check_p9` PASS at 23:22. Status page `RETENTION_ENFORCED = True`.
+- A usage-limit pause ≈ 20:50–23:20 UTC came between steps 2a and 2b; services ran normally through it.
+- **P10:** per D4 the Eventhouse stays (KQL bots, warm-up, `auto` fallback); revisit after 30 days of `market.ct_depth` vs `agg_dom`.
+
 ### Data platform: P5 parallel run, P6 shadow, P8 live, P9 built and rehearsed
 - **P5** merged in both repos (data-mining-project `feat/bus-sink` 74b023c). qdb-writer consumes MD_CTRADER (`ct_depth`, `ct_spot`, HOUR TTL 23). Collectors `SINK=both` at 18:19 (BTCUSD first, then XAUUSD; env backups in `/root/axioma-premerge-backup-20261120/`). Event Hub bodies unchanged except the additive `ts_recv` (Kusto drops unknown fields, as it already does for `valid`). Shipper got `SHIP_STREAMS=MD_BINANCE,OPS,MD_CTRADER`. agg_dom history 2026-11-05…11-20 loaded into Fabric `market.ct_depth`: 16 days, ≈ 6 M rows, 0 mismatch. Finding: pre-2026-11-20 history reuses `eventSeq` (acgmarkets 136: 465,756; icmarkets 114: 741,176), so the `ct_depth` PK is `(account, symbol_id, ts, event_seq)`.
 - **P6** merged: bots can read QuestDB `ct_depth` (`source = questdb|auto`, KQL fallback, `auto` warms up from KQL beyond 23 h). Shadow parity enabled on the five cTrader instances; live BTCUSD parity 149/149 buckets equal. ax1h cannot use `source = questdb` (34 h warm-up), only `auto`.

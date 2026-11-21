@@ -124,7 +124,7 @@ FABRIC_LAG_WARN_S, FABRIC_LAG_DOWN_S = 900, 2 * 3600   # newest shipped event ol
 RETENTION_TARGET_S = 24 * 3600
 # Until the retention job (P9) runs, a table above the target is `n/a` (known, not yet enforced);
 # flip to True after P9 so it turns into a warning.
-RETENTION_ENFORCED = False
+RETENTION_ENFORCED = True
 RETENTION_TABLE_RE = re.compile(r"^(bn|ct|dp)_[a-z0-9_]+$")
 RETENTION_SKIP = ("ct_backfill_log",)   # permanent bookkeeping, not market data
 PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-fabric-shipper.service")
