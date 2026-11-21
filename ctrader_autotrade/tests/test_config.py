@@ -105,7 +105,7 @@ def test_data_source_defaults_and_toml(make_env):
     assert s.data_source == "kql" and Settings().data_source == "kql"
     assert (s.data_grace_s, s.data_retries, s.data_deadline_s, s.data_freshness_s, s.data_gap_max_s) == (3, 3, 10, 15, 60)
     assert s.data_env_path() == Path(config.ROOT).parent / ".env"
-    assert load(make_env(), REAL_TOML, overrides={"data": {"source": "ctrader"}}).data_source == "ctrader"
+    assert load(make_env(), REAL_TOML, overrides={"data": {"source": "ctrader", "shadow": ""}}).data_source == "ctrader"
 
 
 @pytest.mark.parametrize("text,match", [
