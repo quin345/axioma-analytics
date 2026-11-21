@@ -23,7 +23,7 @@ async def collect(js):
         cfg = si.config
         s = {"stream": cfg.name, "subjects": cfg.subjects, "msgs": st.messages, "bytes": st.bytes,
              "max_bytes": cfg.max_bytes, "first_seq": st.first_seq, "last_seq": st.last_seq,
-             "oldest_age_s": _age(st.first_ts) if st.messages else None, "consumers": []}
+             "oldest_age_s": _age(st.first_ts) if st.messages and getattr(st, "first_ts", None) else None, "consumers": []}
         for ci in await js.consumers_info(cfg.name):
             s["consumers"].append({
                 "name": ci.name, "pending": ci.num_pending, "ack_pending": ci.num_ack_pending,
