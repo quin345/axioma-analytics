@@ -3,6 +3,19 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-21
+
+### Historical cTrader ticks
+- Merged `feat/ctrader-tick-backfill` as `tools/ctrader_backfill/` (18 tests).
+- `ct_tick` now holds XAUUSD bid/ask ticks from 2025-12-11 to 2026-11-20 for both brokers: icmarketssc 36.6 M + 36.6 M, acgmarkets (`XAUUSD.pro`) 64.5 M + 64.5 M.
+- Empty days are Saturdays and holidays only.
+- Checked against `agg_dom`:
+  - icmarketssc matches exactly.
+  - acgmarkets prices match, but its `agg_dom` stamps lag the ticks by 0.1–0.3 s.
+- No disruption to the collectors or bots during the run (21:54–02:33 UTC). QuestDB grew from 4 GB to 16 GB.
+- A daily top-up cron was proposed. It is not installed yet and awaits the owner's decision.
+- Earlier, at 23:10 UTC on 11-20, all five bots were restarted on purpose to apply the daily-limit change.
+
 ## 2026-11-20
 
 ### Daily loss limits off (owner decision)
