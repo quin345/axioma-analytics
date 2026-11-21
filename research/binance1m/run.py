@@ -11,6 +11,7 @@ Read-only everywhere: metrics_1m (sqlite, mode=ro), Kusto, QuestDB (SELECT), pub
 """
 import argparse
 import json
+import os
 import pathlib
 import resource
 import sys
@@ -326,6 +327,9 @@ def lag_sensitivity(frames, picks, disc, hold):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--source", choices=("archive", "questdb"), default="archive")
+    ap.add_argument("--live-source", choices=("questdb", "fabric", "auto"), default=None,
+                    help="where live/QuestDB/Kusto windows are read (research/common/fabric.py); "
+                         "default: env AXIOMA_RESEARCH_SOURCE, else auto = Fabric for data older than 20 h")
     ap.add_argument("--broker", choices=sorted(C.STREAMS), default="acgmarkets")
     ap.add_argument("--start", required=True)
     ap.add_argument("--end", required=True)
@@ -338,6 +342,8 @@ def main(argv=None):
     ap.add_argument("--out", default=str(RESEARCH_DIR / "output" / "binance1m"))
     ap.add_argument("--max-mem-gb", type=float, default=8.0)
     args = ap.parse_args(argv)
+    if args.live_source:
+        os.environ["AXIOMA_RESEARCH_SOURCE"] = args.live_source
     cap = int(args.max_mem_gb * 2 ** 30)
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     if args.db is None:

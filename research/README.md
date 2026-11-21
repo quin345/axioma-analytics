@@ -176,3 +176,11 @@ venv/bin/python research/studies/build_report.py   # live immediately, no restar
 venv/bin/python research/studies/run_studies.py
 venv/bin/python research/studies/build_presentation.py
 ```
+
+## Fabric reads (P7c)
+
+`common/fabric.py` reads Fabric SQL `axioma-research` (chunked, parquet-cached, retried). The live/QuestDB/Kusto
+loaders (`leadlag.questdb`, `leadlag.kusto`, `binance_wide.ctick`, `binance_wide.live`, `binance1m`) take
+`source="questdb"|"fabric"|"auto"` (env `AXIOMA_RESEARCH_SOURCE`, CLI `--live-source`); auto = Fabric for data older
+than 20 h. Equivalence gate: `nice -n 10 venv/bin/python research/common/equiv_check.py`. Sealed-confirmation
+deviation and the frozen extract: `binance_wide/DEVIATION_fabric.md`, `binance_wide/FROZEN_MANIFEST.json`.
