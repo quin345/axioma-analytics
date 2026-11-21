@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### XAGUSDT and PAXGUSDT collection stopped
+- Owner: not needed. `binance-collector@XAGUSDT` and `@PAXGUSDT` stopped and disabled at 23:40 UTC (`/etc/binance-collector/*.env` kept). Their rows already in Fabric `market.bn_*` stay; QuestDB copies age out within 23 h.
+- Measured collector cost (5.3 h since the 18:13 restarts): BTCUSDT ≈ 13 % of one core, ETHUSDT ≈ 14 %, XAUUSDT ≈ 7 %, XAUTUSDT ≈ 1.4 %, 45–62 MB RSS each, ≈ 0.35 core in total. The collectors are not the host's bottleneck (QuestDB, the writer and the shipper are).
+
 ### P9 done: QuestDB is a 24 h hot store; P10 decided (keep Eventhouse)
 - Owner chose "drop strays, run P9". The 3 stray `_p9new` tables were dropped. The legacy replay finished first: 1,130,858 messages, 32.8 M rows, so BTCUSDT raw depth 09:35–13:14 is in Fabric.
 - Step 1 (read-only) all PASS: `check_p4 --hours 30` (6 bn tables, every hour equal, e.g. bn_book_ticker 56,972,325 rows); `check_p9 --checks coverage,readers,writers` (every table incl. at_* covered); `fabric_sink verify` ct_tick 202,266,058 = 202,266,058; every drop-table dry run "covered".
