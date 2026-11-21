@@ -18,8 +18,11 @@ not exist in the dump and is created at start-up in the same style. `market.bn_c
 dump (no key, mirrored as is); it is made idempotent by an anti-join INSERT per row on (ts, symbol, kind,
 detail), cheap because collector events are a few hundred a day.
 
-Retired types (binance.depth_update, binance.book_l2, still retained in the stream for a while) and types without a
-Fabric layout are acked and skipped (`skipped_msgs`), like the qdb-writer does. TR is not shipped before P7a.
+Retired types (binance.depth_update, binance.book_l2, no longer produced since 2026-11-21 but retained in the stream
+for 72 h) are shipped into the dump's market.bn_depth_update / market.bn_book_l2 (rows.legacy; PKs (ts, symbol,
+final_update_id, side, price) / (ts, symbol, final_update_id)); `python -m dataplane.tools.replay_legacy` re-reads
+the retained ones that an older shipper skipped. Types without a Fabric layout are acked and skipped
+(`skipped_msgs`). TR is not shipped before P7a.
 
 Transient Fabric errors (40197, 40613, link failures, throttling) are retried with backoff inside the write
 (`SHIP_RETRIES`, kept well below the durable's ack_wait of 600 s); a still failing write raises. A permanent
@@ -47,6 +50,7 @@ import pyarrow as pa
 from .consumer import Consumer
 from .metrics import Metrics
 from .rows import qdb_rows, supported
+from .rows.legacy import legacy_rows, legacy_supported
 from .rows.arrow import SPECS, to_arrow
 
 log = logging.getLogger("dataplane.fabric_shipper")
@@ -56,6 +60,7 @@ TARGETS = {
     "bn_book_ticker": "bn_book_ticker", "bn_agg_trade": "bn_agg_trade", "bn_depth_snapshot": "bn_depth_snapshot",
     "bn_book_l5": "bn_book_l5", "bn_mark_price": "bn_mark_price", "bn_collector_event": "bn_collector_event",
     "ct_depth": "ct_depth", "ct_spot": "ct_spot",
+    "bn_depth_update": "bn_depth_update", "bn_book_l2": "bn_book_l2",     # retired types, see LEGACY_TABLES
 }
 # tables each stream can produce; also what ensure_schema creates for the configured streams
 STREAM_TABLES = {
@@ -63,6 +68,9 @@ STREAM_TABLES = {
     "OPS": ("bn_collector_event",),
     "MD_CTRADER": ("ct_depth", "ct_spot"),
 }
+# Tables of the retired types (binance.depth_update, binance.book_l2): they exist in Fabric from the P1 dump, the
+# shipper only appends to them (not in STREAM_TABLES: no ensure_schema, not compared with QuestDB by check_p4)
+LEGACY_TABLES = ("bn_depth_update", "bn_book_l2")
 # Arrow column -> Fabric column. The P1 dump kept the QuestDB names for the bn_* tables.
 BN_RENAME = {"ts_event": "event_ts", "ts_recv": "recv_ts"}
 # heap table without a primary key: idempotent through an anti-join insert on these columns
@@ -166,11 +174,12 @@ def build_tables(envs, metrics=None, now_us=None):
     from .rows.arrow import group_by_table
     rows, n_skip = [], 0
     for env in envs:
-        if not supported(env.type):
+        legacy = legacy_supported(env.type)
+        if not legacy and not supported(env.type):
             n_skip += 1
             continue
         try:
-            rows += qdb_rows(env)
+            rows += legacy_rows(env) if legacy else qdb_rows(env)
         except (KeyError, TypeError, ValueError, IndexError) as e:
             if metrics:
                 metrics.inc("bad_msgs")

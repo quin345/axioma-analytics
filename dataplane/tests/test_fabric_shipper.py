@@ -119,13 +119,54 @@ def test_rows_without_ts_are_dropped_not_sent():
     assert list(tables) == ["bn_book_ticker"] and m.get("bad_rows") == 1
 
 
-def test_retired_and_unknown_types_are_skipped_but_still_acked():
+def test_unsupported_types_are_skipped_but_still_acked():
     w, sink = make()
-    retired = Envelope.from_dict({**g.envelope("binance.agg_trade").to_dict(), "type": "binance.depth_update"})
-    retired.stream_seq = 7
-    asyncio.run(sink.write([retired]))
+    other = g.envelope("binance.agg_trade")
+    other.type = "binance.no_such_type"               # decodable types all have a layout now: fake one without
+    other.stream_seq = 7
+    asyncio.run(sink.write([other]))
     assert w.copies == [] and sink.metrics.get("skipped_msgs") == 1
     assert w.offsets[0][2] == 7                        # the offset still advances
+
+
+def legacy_env(type_, seq=9):
+    base = g.envelope("binance.book_ticker").to_dict()
+    if type_ == "binance.depth_update":
+        payload = {"symbol": "BTCUSDT", "first_update_id": 10, "final_update_id": 15, "prev_final_update_id": 9,
+                   "bids": [[100.0, 0.0], [99.5, 2.0]], "asks": [[100.5, 1.5]]}
+    else:
+        payload = {"symbol": "BTCUSDT", "final_update_id": 15, "bids": [[100.0, 1.0], [99.5, 2.0]],
+                   "asks": [[100.5, 1.5]], "bid_qty_sum_10": 3.0, "ask_qty_sum_10": 1.5, "mid": 100.25,
+                   "microprice": 100.2}
+    e = Envelope.from_dict({**base, "type": type_, "key": "BTCUSDT:15", "payload": payload})
+    e.stream_seq = seq
+    return e
+
+
+def test_legacy_types_ship_into_the_dump_tables_and_are_idempotent():
+    w, sink = make()
+    envs = [legacy_env("binance.depth_update", 1), legacy_env("binance.book_l2", 2)]
+    asyncio.run(sink.write(envs))
+    asyncio.run(sink.write(envs))                       # redelivery: the PK drops the duplicates
+    assert sorted(w.tables) == ["bn_book_l2", "bn_depth_update"]
+    assert w.count("bn_depth_update") == 3 and w.count("bn_book_l2") == 1
+    assert sink.metrics.get("skipped_msgs") == 0
+    du = fs.build_tables(envs[:1])["bn_depth_update"]
+    assert du.column_names == ["ts", "event_ts", "recv_ts", "symbol", "first_update_id", "final_update_id",
+                               "prev_final_update_id", "side", "price", "qty"]
+    assert sorted(du["side"].to_pylist()) == ["ask", "bid", "bid"]
+    l2 = fs.build_tables(envs[1:])["bn_book_l2"]
+    assert l2.column_names[:5] == ["ts", "event_ts", "recv_ts", "symbol", "final_update_id"]
+    assert len(l2.column_names) == 5 + 40 + 4 and l2["bid_qty_sum_10"][0].as_py() == 3.0
+    assert l2["bid_px_3"][0].as_py() is None and l2["ask_px_1"][0].as_py() == 100.5
+    assert fs.fabric_pk("bn_depth_update") == ("ts", "symbol", "final_update_id", "side", "price")
+    assert fs.fabric_pk("bn_book_l2") == ("ts", "symbol", "final_update_id")
+    for t in fs.LEGACY_TABLES:
+        assert fs.build_tables(envs)[t].schema == pa.schema(fs.fabric_columns(t))
+
+
+def test_legacy_tables_are_not_in_the_stream_layout_checked_against_questdb():
+    assert not set(fs.LEGACY_TABLES) & {t for ts in fs.STREAM_TABLES.values() for t in ts}
 
 
 # -- ack after copy, NAK on failure --------------------------------------------------------------------
