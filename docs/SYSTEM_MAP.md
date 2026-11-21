@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 14:30 UTC
+Last updated: 2026-11-21 13:50 UTC
 
 ---
 
@@ -37,7 +37,7 @@ flowchart LR
 |---|---|---|---|---|
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
-| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
+| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running, no publishers yet |
 | `dataplane-qdb-writer` | Bus → QuestDB writer (P3 parallel run: writes shadow tables `bn_*_v2`, gap log `dp_gap`, visibility `dp_visibility`); linger batching (`QDB_LINGER_MS` 150): one ILP commit per table per ~150 ms instead of per fetch | `dataplane/qdb_writer.py` | QuestDB | running since 2026-11-21 08:11 |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
@@ -73,7 +73,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
-**Host capacity (2026-11-21 13:00):** `bn_depth_update` is gone for all symbols (the shape is top 5 levels + trades, see the QuestDB row; the earlier BTCUSDT-only skip is obsolete). Load ≈ 17–19 on 8 cores, QuestDB ≈ 6 cores, no WAL apply backlog. Writer visibility is usually < 0.5 s, but two ~2-minute stalls (11:34 and 12:37, up to 120 s) put the rolling p99 at 109 s, so the P3 gate (< 0.5 s) fails as things stand. Cause not yet known (hourly partition roll or TTL eviction suspected). See §8.
+**Host capacity (2026-11-21 13:46, after commit batching, with ETHUSDT):** load ≈ 12.5 on 8 cores (was ≈ 20), QuestDB ≈ 4.2 cores (was ≈ 6), CPU pressure ≈ 45 % (was 78 %), ≈ 2.7 k QuestDB commits/min (was ≈ 12 k). Writer visibility 20–280 ms in steady state. The 2-minute stalls came from the BTCUSDT collector being throttled at `CPUQuota=50%` (publisher fell 230 k msgs behind in bursts); fixed by the 150 % drop-in and pipelined acks. Remaining levers: P3 cutover (ends the direct double write, ≈ 45 % of commits); QuestDB log level ERROR + docker log rotation (log ≈ 14 GB/day, 6 GB now; 516 GB free); P9 hourly partitions.
 
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 
@@ -127,7 +127,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/qdb-commit-batching` (writer linger batching, collector `FLUSH_INTERVAL_S` 1.0 s, publisher `BUS_INFLIGHT_BATCHES` 4; deploy: writer first, then collectors one at a time). Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: none. Next: P3 → P4, P5, P6, P7a–d, P8, P9 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions

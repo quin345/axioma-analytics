@@ -5,7 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
-### QuestDB commit batching and a pipelined bus publisher (branch `feat/qdb-commit-batching`)
+### Commit batching deployed; BTC CPU cap lifted; ETHUSDT added
+- **Deployed** `feat/qdb-commit-batching` (merge 6753133) at 13:36 UTC: writer restarted, then the collectors one at a time.
+- `binance-collector@BTCUSDT` got a `CPUQuota=150%` drop-in (was 50 %). The diagnosis showed its bus publisher fell 230 k messages behind in BTC bursts, which caused the 2-minute visibility stalls at 11:32, 12:35 and 13:07.
+- **Result:** QuestDB commits fell from ≈ 12 k to ≈ 2.7 k a minute; QuestDB CPU from ≈ 6 to ≈ 4 cores; load from ≈ 20 to ≈ 14; CPU pressure from 78 % to ≈ 38 %. Writer visibility is 20–225 ms in steady state, and the BTC publisher buffer stays at 0.
+- **ETHUSDT added** at 13:43 UTC (owner: "if the compute is not an issue, please add ETH"). Same shape (top 5 levels + trades, plus book ticker and mark price), `SINK=both`, and a 150 % CPU drop-in like BTC. Rows arrive in both direct and `_v2` tables. With ETH, load is ≈ 12.5, QuestDB ≈ 4.2 cores and CPU pressure ≈ 45 %.
+
+### QuestDB commit batching and a pipelined bus publisher 
 - **Diagnosis:** QuestDB CPU goes to rewriting O3/dedup partitions for ~200 tiny WAL commits/s. The qdb-writer POSTed one ILP request per table per fetch (~90 POSTs/s, `bn_book_ticker_v2` alone ~81/s); the collectors' direct sink flushed every 0.25 s; the collector publisher did stop-and-wait batches of 1000, so during a BTC burst (120 k msgs/min) acks lagged ~13 s and the buffer reached 230 k (the 2-minute visibility stalls).
 - **qdb-writer:** the consumer now collects fetches for `QDB_LINGER_MS` (default 150) or until `QDB_BATCH_ROWS` messages (default 20 000, capped at 15 000 so it stays under `max_ack_pending` 20 000); the sink sorts each table by `ts` and sends one request per table; messages are acked only after all POSTs succeeded, a failure naks them all (at-least-once, dedup keys make replays idempotent). New `commits.<table>` counters; `visible_ms` now includes the linger. Expected: ~90 -> ~25-35 commits/s (about 7/s per active table).
 - **Collector direct sink:** `FLUSH_INTERVAL_S` (default now 1.0, was 0.25) and `FLUSH_ROWS` (5000) are env-configurable; rows are sorted by (table, ts) before sending.
