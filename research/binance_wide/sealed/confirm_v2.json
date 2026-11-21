@@ -1,0 +1,182 @@
+{
+  "seal": "SEAL-V2",
+  "sealed_utc": "2026-11-21T03:00:04Z",
+  "basis": "Tier A run cfd (window ['2025-12-11', '2026-10-31']); selection rule PREREGISTRATION.md section 5",
+  "excluded_candidates": {
+    "hypotheses": [
+      "H40",
+      "H43"
+    ],
+    "reason": "rule 5: no execution while the CFD is shut; icmarketssc closure includes ~4 min of live spot trading (see registry CHANGES 2026-11-21 03:05)"
+  },
+  "candidates_already_sealed": [
+    "H46"
+  ],
+  "k_total": 15,
+  "alpha_each": 0.0033333333333333335,
+  "already_sealed": [
+    "H46",
+    "H54"
+  ],
+  "confirm_date": "2027-01-08",
+  "window": {
+    "start": "2026-11-22",
+    "end": "2027-03-04",
+    "inclusive_days": true
+  },
+  "hypotheses": [
+    {
+      "id": "C03",
+      "registry": "H48",
+      "family": "F8",
+      "statement": "Binance activity predicts CFD spread widening and quote rate.",
+      "engine": "panel",
+      "variant": "bn_act_vol_z",
+      "target": "tick_1",
+      "src": "panel",
+      "mask": "",
+      "h": 1,
+      "controls": [
+        "own_spr_0",
+        "own_spr_med60",
+        "own_tick_15"
+      ],
+      "flip": 1,
+      "cfd": "Kusto agg_dom icmarketssc/41 (traded broker), clean_cfd dup_policy=last; own = CfdQuotes",
+      "window": {
+        "start": "2026-11-22",
+        "end": "2027-01-07"
+      },
+      "confirm_date": "2027-01-08",
+      "statistic": "partial block rank IC (hour blocks, day-cluster t, one-sided)",
+      "pass": "t > 0 and one-sided p < 0.00333",
+      "evidence": {
+        "tier": "cfd",
+        "broker": "icmarketssc",
+        "disc_stat": 0.18683210547583803,
+        "disc_t": 30.934324163403886,
+        "q_bh": 4.394011679978536e-75,
+        "val_stat": 0.16544123929506585,
+        "val_t": 30.39240846356518,
+        "val_p": 6.18588829064044e-45,
+        "oos_ic": 0.22645971179125957
+      },
+      "use": "bots: spread guard / entry timing (liquidity forecast)"
+    },
+    {
+      "id": "C04",
+      "registry": "H30",
+      "family": "F5",
+      "statement": "Large |OI change| predicts CFD volatility.",
+      "engine": "panel",
+      "variant": "doi_abs_z",
+      "target": "rv_1",
+      "src": "panel",
+      "mask": "",
+      "h": 1,
+      "controls": [
+        "own_absret_1",
+        "own_rv_15",
+        "own_rv_60",
+        "seas_vol"
+      ],
+      "flip": 1,
+      "cfd": "Kusto agg_dom icmarketssc/41 (traded broker), clean_cfd dup_policy=last; own = CfdQuotes",
+      "window": {
+        "start": "2026-11-22",
+        "end": "2027-01-07"
+      },
+      "confirm_date": "2027-01-08",
+      "statistic": "partial block rank IC (hour blocks, day-cluster t, one-sided)",
+      "pass": "t > 0 and one-sided p < 0.00333",
+      "evidence": {
+        "tier": "cfd",
+        "broker": "icmarketssc",
+        "disc_stat": 0.03140968901857125,
+        "disc_t": 5.770886894438137,
+        "q_bh": 6.793121024554412e-07,
+        "val_stat": 0.05377265580117469,
+        "val_t": 6.814167086755525,
+        "val_p": 9.32547011204862e-10,
+        "oos_ic": 0.009021233882661468
+      },
+      "use": "bots: size_mult / stop distance (volatility forecast), next to events_z"
+    },
+    {
+      "id": "C05",
+      "registry": "H03",
+      "family": "F1",
+      "statement": "A rich Binance perp vs the CFD (basis z) is closed by the CFD moving up.",
+      "engine": "panel",
+      "variant": "basis_z240",
+      "target": "ret_1",
+      "src": "panel",
+      "mask": "",
+      "h": 1,
+      "controls": [
+        "own_ret_1",
+        "own_ret_5",
+        "own_ret_15"
+      ],
+      "flip": 1,
+      "cfd": "Kusto agg_dom icmarketssc/41 (traded broker), clean_cfd dup_policy=last; own = CfdQuotes",
+      "window": {
+        "start": "2026-11-22",
+        "end": "2027-01-07"
+      },
+      "confirm_date": "2027-01-08",
+      "statistic": "partial block rank IC (hour blocks, day-cluster t, one-sided)",
+      "pass": "t > 0 and one-sided p < 0.00333",
+      "evidence": {
+        "tier": "cfd",
+        "broker": "icmarketssc",
+        "disc_stat": 0.03464298893672979,
+        "disc_t": 5.723679762523431,
+        "q_bh": 7.52331168655407e-07,
+        "val_stat": 0.0278316800194554,
+        "val_t": 3.1793706584862016,
+        "val_p": 0.0010632857004034611,
+        "oos_ic": 0.012022323549912601
+      },
+      "use": "bots: entry filter (skip trades against the forecast); direction too small to trade alone"
+    },
+    {
+      "id": "C06",
+      "registry": "H38",
+      "family": "F6",
+      "statement": "Platinum perp return leads gold.",
+      "engine": "panel",
+      "variant": "xpt_ret_15m",
+      "target": "ret_1",
+      "src": "panel",
+      "mask": "",
+      "h": 1,
+      "controls": [
+        "own_ret_1",
+        "own_ret_5",
+        "own_ret_15"
+      ],
+      "flip": 1,
+      "cfd": "Kusto agg_dom icmarketssc/41 (traded broker), clean_cfd dup_policy=last; own = CfdQuotes",
+      "window": {
+        "start": "2026-11-22",
+        "end": "2027-01-07"
+      },
+      "confirm_date": "2027-01-08",
+      "statistic": "partial block rank IC (hour blocks, day-cluster t, one-sided)",
+      "pass": "t > 0 and one-sided p < 0.00333",
+      "evidence": {
+        "tier": "cfd",
+        "broker": "icmarketssc",
+        "disc_stat": 0.007403126661064014,
+        "disc_t": 3.272324696436845,
+        "q_bh": 0.01718347707675081,
+        "val_stat": 0.010752423493451846,
+        "val_t": 2.3087470985438316,
+        "val_p": 0.011820748405959649,
+        "oos_ic": 0.008067024634117893
+      },
+      "use": "bots: entry filter (skip trades against the forecast); direction too small to trade alone"
+    }
+  ]
+}

@@ -48,7 +48,10 @@ B6  Crowding reversion. premium = Binance premiumIndex (perp vs index) 1-minute 
     are used only once closed (close_time + 1 ms <= A), so the current minute's kline is never used.
     Direction: high premium (crowded longs) -> lower CFD return, hence the minus. The 8-hourly funding
     rate (REST) has ~45 prints in the window: reported descriptively, not scored.
-B7  Open-interest flow. Latest 5-minute `metrics` row with create_time + 60 s <= A (sensitivity +300 s):
+B7  Open-interest flow. Latest 5-minute `metrics` row with create_time + 60 s <= A (sensitivity +300 s).
+    CORRECTION 2026-11-21: a metrics row stamped X describes [X, X+5 min), so +60 s leaked up to 4 min of the
+    future; the code default is now +360 s. The B7 result (null) predates the fix and is void; B7 was never
+    a candidate:
     signal = z(dlog OI over the last 5 min, 60 bars) * sign(Binance return over the same 5 min).
     Direction +: OI building with the move = new positioning in that direction, continuation.
 B8  Activity -> volatility. bn_act_vol_z / bn_act_cnt_z = rolling z (60 bars) of log taker volume /

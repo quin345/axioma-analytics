@@ -89,10 +89,12 @@ def _first_stop(ticks, t0, t1, side, level):
     return ticks.t[j], (ticks.bid[j] if side > 0 else ticks.ask[j])
 
 
-def simulate_bot(bars, ticks, iv, entry_us, allow=None, rollover=True, stops=True, start_T=None, end_T=None):
+def simulate_bot(bars, ticks, iv, entry_us, allow=None, rollover=True, stops=True, start_T=None, end_T=None,
+                 bar_us=MIN_US):
     """Trades of the 1-minute bot on `bars` (sorted, full 1-minute grid with bot_side, sigma_bar,
     spread_med_60, T). `allow`: optional boolean array (entry permitted at this bar for its side), the
-    B9 filter; rollover is decided by the raw signal. Returns one row per trade."""
+    B9 filter; rollover is decided by the raw signal. `bar_us`: bar length (5 * MIN_US for the 5-minute
+    bot). Returns one row per trade."""
     T = bars["T"].to_numpy()
     side_a = bars["bot_side"].to_numpy()
     sig_a = bars["sigma_bar"].to_numpy()
@@ -116,9 +118,9 @@ def simulate_bot(bars, ticks, iv, entry_us, allow=None, rollover=True, stops=Tru
         if start_T is not None and T[i] < start_T or end_T is not None and T[i] >= end_T:
             return None
         e = T[i] + entry_us
-        if not (in_intervals(np.array([T[i] - MIN_US]), iv)[0] and in_intervals(np.array([e + MIN_US]), iv)[0]):
+        if not (in_intervals(np.array([T[i] - bar_us]), iv)[0] and in_intervals(np.array([e + bar_us]), iv)[0]):
             return None
-        if interval_id(np.array([T[i] - MIN_US]), iv)[0] != interval_id(np.array([e + MIN_US]), iv)[0]:
+        if interval_id(np.array([T[i] - bar_us]), iv)[0] != interval_id(np.array([e + bar_us]), iv)[0]:
             return None
         bid, ask = ticks.at([e], "bid")[0], ticks.at([e], "ask")[0]
         if not (np.isfinite(bid) and np.isfinite(ask) and ask >= bid > 0):
@@ -130,7 +132,7 @@ def simulate_bot(bars, ticks, iv, entry_us, allow=None, rollover=True, stops=Tru
         px = ask if s > 0 else bid
         dist = stop_distance(mid, spread, sig_a[i])
         return {"side": s, "entry_T": T[i], "entry_t": e, "entry_px": px,
-                "stop_px": px - dist if s > 0 else px + dist, "exit_T": T[i] + MIN_US, "bars": 1,
+                "stop_px": px - dist if s > 0 else px + dist, "exit_T": T[i] + bar_us, "bars": 1,
                 "spread_bp": spread / mid * 1e4, "mid": mid}
 
     i = 0
@@ -146,10 +148,10 @@ def simulate_bot(bars, ticks, iv, entry_us, allow=None, rollover=True, stops=Tru
                     pos = None
             if pos is not None:
                 s = side_a[i]
-                same = rollover and s == pos["side"] and in_intervals(np.array([t_exit + MIN_US]), iv)[0] \
+                same = rollover and s == pos["side"] and in_intervals(np.array([t_exit + bar_us]), iv)[0] \
                     and not clock_block[i]
                 if same:
-                    pos["exit_T"] += MIN_US
+                    pos["exit_T"] += bar_us
                     pos["bars"] += 1
                     pos["last_t"] = t_exit
                     i += 1
