@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 09:20 UTC
+Last updated: 2026-11-21 13:05 UTC
 
 ---
 
@@ -38,7 +38,7 @@ flowchart LR
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
 | `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
-| `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE, OPS, TR (72 h / 60 GB), consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running, no publishers yet |
+| `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running, no publishers yet |
 | `dataplane-qdb-writer` | Bus → QuestDB writer (P3 parallel run: writes shadow tables `bn_*_v2`, gap log `dp_gap`, visibility `dp_visibility`) | `dataplane/qdb_writer.py` | QuestDB | running since 2026-11-21 08:11 |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
@@ -73,7 +73,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
-**Host capacity (2026-11-21 09:15):** load ≈ 20 on 8 cores; QuestDB uses 4–6 cores applying WAL writes with DEDUP (no apply backlog, no loss), driven by BTCUSDT (~4 k rows/s) written twice during the P3 parallel run; qdb-writer visibility p99 up to 4.4 s (P3 gate needs < 0.5 s). See §8.
+**Host capacity (2026-11-21 13:00):** BTCUSDT `bn_depth_update` is no longer written to QuestDB (collector `QDB_SKIP_TABLES`, writer `QDB_SKIP=BTCUSDT:bn_depth_update`); the bus and Fabric still get it. Load ≈ 17–19 on 8 cores, QuestDB ≈ 6 cores, no WAL apply backlog. Writer visibility is usually < 0.5 s, but two ~2-minute stalls (11:34 and 12:37, up to 120 s) put the rolling p99 at 109 s, so the P3 gate (< 0.5 s) fails as things stand. Cause not yet known (hourly partition roll or TTL eviction suspected). See §8.
 
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 
