@@ -34,9 +34,10 @@ def retain_ms(tf: BotTimeframe = TF_5M) -> int:
 
 RETAIN_MS = retain_ms(TF_5M)
 NAN = float("nan")
-# Buckets built from every depth event: the bot's own feed or the KQL agg_dom table. "tick" (spot
-# changes) and "store" (reloaded own buckets) are approximate and count toward Bar.approx_share.
-EXACT_SOURCES = frozenset({"live", "kql"})
+# Buckets built from every event of their feed: the bot's own depth feed, the KQL agg_dom table, or the
+# Binance bn_book_ticker table in QuestDB ("bn", qdb_binance_source.py). "tick" (spot changes) and "store"
+# (reloaded own buckets) are approximate and count toward Bar.approx_share.
+EXACT_SOURCES = frozenset({"live", "kql", "bn"})
 
 
 class Bucketiser:

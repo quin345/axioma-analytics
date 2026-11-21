@@ -18,6 +18,12 @@ DEFAULT_STATE_DIR, DEFAULT_LOG_DIR = "state", "logs"
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,16}$")   # label <= 100, clientOrderId <= 50 chars
 
 
+# [data] source: "kql" and "questdb_binance" pull finished 10 s buckets at each slot close (the runner's pull
+# path, gates <prefix>_stale / _gap / _error); "ctrader" builds them from the bot's own depth feed.
+DATA_SOURCES = ("kql", "ctrader", "questdb_binance")
+PULL_SOURCES = ("kql", "questdb_binance")
+
+
 class ConfigError(Exception):
     """Invalid or missing configuration."""
 
@@ -144,6 +150,10 @@ class Settings:
     data_timeout_s: float = 10.0     # per-query timeout
     data_freshness_s: float = 15.0   # data up to slot_end - this is still tradable when KQL lags
     data_gap_max_s: float = 60.0     # longer stretch without a bucket in an open session = gap (no entries)
+    # "questdb_binance": signal buckets from the local QuestDB Binance tables (qdb_binance_source.py); the
+    # instance trades exactly one cTrader symbol (symbols = [<one>]) and data_binance_symbol is its signal feed
+    data_binance_symbol: Optional[str] = None   # e.g. "BTCUSDT" (USD-M futures, binance-collector@BTCUSDT)
+    data_qdb_url: str = "http://127.0.0.1:9000"  # QuestDB HTTP endpoint (/exec), read-only queries
     # [instance] (keys get an instance_ prefix): which bot this is. The name is the cTrader `label` of every
     # order the instance sends (so of its positions) and the prefix of its clientOrderIds.
     instance_name: str = DEFAULT_INSTANCE
@@ -277,8 +287,19 @@ def validate(s: Settings) -> None:
     if s.kill_since is not None:
         from .killswitch import parse_since
         parse_since(s.kill_since)
-    if s.data_source not in ("kql", "ctrader"):
-        raise ConfigError(f"data.source must be 'kql' or 'ctrader', got {s.data_source!r}")
+    if s.data_source not in DATA_SOURCES:
+        raise ConfigError(f"data.source must be one of {', '.join(map(repr, DATA_SOURCES))}, got {s.data_source!r}")
+    if s.data_source == "questdb_binance":
+        import re as _re
+        if not isinstance(s.data_binance_symbol, str) or not _re.match(r"^[A-Z0-9]{2,20}$", s.data_binance_symbol):
+            raise ConfigError("data.source = 'questdb_binance' needs data.binance_symbol (e.g. \"BTCUSDT\")")
+        if not isinstance(s.symbols, list) or len(s.symbols) != 1:
+            raise ConfigError(f"data.source = 'questdb_binance' maps one Binance symbol to ONE cTrader symbol: "
+                              f"symbols must have exactly one entry, got {s.symbols!r}")
+        if not isinstance(s.data_qdb_url, str) or not _re.match(r"^https?://[^\s/]+(:\d+)?/?$", s.data_qdb_url):
+            raise ConfigError(f"data.qdb_url must be an http(s)://host[:port] URL, got {s.data_qdb_url!r}")
+    elif s.data_binance_symbol is not None:
+        raise ConfigError("data.binance_symbol is only used with data.source = 'questdb_binance'")
     for name in ("grace_s", "retry_s", "deadline_s", "timeout_s", "freshness_s", "gap_max_s"):
         v = getattr(s, f"data_{name}")
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < float("inf") \
@@ -291,7 +312,7 @@ def validate(s: Settings) -> None:
         raise ConfigError("data.grace_s must be below data.deadline_s")
     from . import timeframe
     slot_s = timeframe.of(s).slot_s
-    if s.data_source == "kql" and s.data_grace_s < s.grace_s:
+    if s.data_source in PULL_SOURCES and s.data_grace_s < s.grace_s:
         # the strategy's time exit is due at slot_end + grace_s: a decision before it would see "not_due"
         raise ConfigError(f"data.grace_s ({s.data_grace_s!r}) must be >= strategy grace_s ({s.grace_s!r})")
     if s.data_freshness_s >= slot_s / 2:

@@ -351,6 +351,21 @@ Design:
 - **Latency gain:** `data.grace_s` 2 s (1m) and 3 s (5m) → about 0.5–1 s after 1 week of observed
   QuestDB lag p99. Entry-delay cost on ax1m is −0.42 bp/trade (SYSTEM_MAP §9), so roughly 1.5–2.5 s
   earlier decisions are worth measuring, not assuming.
+- **First use (2026-11-21, instance `ax5m-bn`).** `ctrader_autotrade/autotrade/qdb_binance_source.py` is the first
+  bot source on QuestDB, for Binance `bn_book_ticker` (a new signal feed, not a replacement for `ct_depth`).
+  The reusable parts for P6 are:
+  - the source interface: `fetch()` returns `KqlFetch` plus `data_start_ms`, and the runner's pull path with gate
+    prefix `qdb_`;
+  - the HTTP `/exec` reader;
+  - hour-chunked warm-up;
+  - the `data_start_ms` cut so bars never use a VAP window truncated by the 24 h TTL;
+  - `autotrade data-check` (`--verify`; `--compare-kql` compares features against KQL on the same slots).
+
+  It also deviates from this section in one place, for a measured reason. The bins are computed in QuestDB
+  (`count()`, `max(update_id)` per `timestamp_floor('10s')`, joined back to that row), because raw transfer at
+  about 700 rows/s is too large for a 16.5 h warm-up. This is still exact: it uses the feed's own sequence, not
+  `last()`, and `reference_rows` is the test oracle. For `ct_depth` (about 3 rows/s per stream) the raw-row plan
+  above still holds.
 - **Parity:**
   - (i) New read-only CLI `autotrade qdb-check --verify --against-kql`: for the last N hours, buckets
     from both sources must match exactly (best_bid, best_ask, events) for every closed slot, and

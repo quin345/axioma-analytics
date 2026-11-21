@@ -47,6 +47,7 @@ Run from this directory (`state/` and `logs/` are relative to it, see `config.to
 | `autotrade report [--since-hours N]` | Forward-test report from the journal (see below), including the kill-switch numbers. |
 | `autotrade trades-report (--date YYYY-MM-DD \| --last-day \| --backfill \| --today) [--out-dir DIR] [--stdout]` | Daily executed-trades report of this instance, one JSON file per UTC day (see "Daily trades report"). Reads the journal read-only. `--stdout` prints a text rendering and writes nothing. |
 | `autotrade kill-reset` | Re-arms the P&L kill switch: writes a new baseline at now. Does not remove `state/KILL` or `state/PAUSE` (it prints the command). |
+| `autotrade --config config.5m-bn.toml data-check [--minutes 30] [--verify [--verify-minutes 5]] [--compare-kql HOURS --kql-symbol-id 10026]` | Read-only check of the `questdb_binance` source (with `source = "kql"` it runs `kql-check`). Times the slot-close fetch three times and prints the last N minutes' buckets, events, watermark lag and gaps, the oldest Binance row in QuestDB, and when the instance can first trade (full 240 min VAP window, first `z_poc`, full z-window). `--verify` recomputes recent buckets from the raw rows. `--compare-kql` computes the features of the last HOURS from both feeds (cTrader BTCUSD via KQL, Binance BTCUSDT via QuestDB) on the same slots and prints the correlations of `z_poc`, `poc_dist_240`, `realised_vol_pct`, `events_z`, entry-signal agreement, the price basis and the vol ratio. Does not connect to cTrader. |
 | `autotrade kql-check [--minutes 30] [--symbol-ids 41,10026] [--verify]` | Read-only. Prints the instance's data gates, times the slot-close query (two slots of buckets) three times, runs the bot's KQL bucket query for its own streams and prints buckets, events, watermark lag and gaps. `--verify` recomputes the buckets from the raw rows and compares them. Does not connect to cTrader. Symbol ids default to those in the journal's recent bars. |
 
 Exit codes: 0 normal (including KILL), 1 error or timeout, 2 refused (live account, wrong host,
@@ -126,6 +127,23 @@ Run the second bot:
     .venv/bin/autotrade --config config.1m.toml run --mode dry-run --hours 2     # optional
     systemctl start ctrader-autotrade-1m                                        # demo orders (Deployment)
 
+### `ax5m-bn`: Binance signal data
+
+`config.5m-bn.toml`, unit `ctrader-autotrade-5m-bn`, label `ax5m-bn`, state `state/ax5m-bn/`, logs `logs/ax5m-bn/`.
+It is ax5m's strategy (5-minute bars, `poc_reversion_4h`, z over 48 bars, |z| > 1, taker, `stop_k` 4) on
+**BTCUSD only**, with the bars computed from **Binance USD-M BTCUSDT** instead of the cTrader feed. Orders,
+quotes, stops and P&L stay on cTrader BTCUSD on the same hedged demo account. The kill switch is the same
+(`max_loss` 500, daily limits 0). `max_positions` is 1 and `max_trades_day` is 100 (one symbol). See
+"Data source", `questdb_binance`.
+
+    .venv/bin/autotrade --config config.5m-bn.toml probe
+    .venv/bin/autotrade --config config.5m-bn.toml data-check --minutes 60 --verify
+    systemctl enable --now ctrader-autotrade-5m-bn                              # demo orders (Deployment)
+
+It can trade only once its 240 min VAP window and 12 bars of `z_poc` lie after the oldest Binance row in
+QuestDB: about 5 h after the collector started (`data-check` prints the time). The z-window is full after
+about 8 h.
+
 Every command takes `--config config.1m.toml` to act on the 1-minute instance (`report`, `parity`, `flatten`,
 `kill-reset`, `kql-check`); without it, it acts on `ax5m`. The state dir holds `INSTANCE.json`; a run of another
 instance (or timeframe) on it is refused, and `run` holds `state/.../instance.lock` (one process per instance).
@@ -180,6 +198,38 @@ Prerequisites:
 - the Kusto keys must be in `env_file`.
 
 Switch back with `source = "ctrader"` and a restart. DESIGN.md section 4 has the details.
+
+### `source = "questdb_binance"` (ax5m-bn)
+
+    symbols = ["BTCUSD"]             # exactly one cTrader symbol: the one the Binance symbol stands for
+    [data]
+    source = "questdb_binance"
+    binance_symbol = "BTCUSDT"       # rows of bn_book_ticker (binance-collector@BTCUSDT) in local QuestDB
+    qdb_url = "http://127.0.0.1:9000"
+
+`autotrade/qdb_binance_source.py` builds the same 10 s buckets the KQL path delivers, from Binance's
+top-of-book updates. The slot timer, retries, deadline, repair and gates work as with `kql`. The gates are
+named `qdb_error`, `qdb_stale` and `qdb_gap`.
+
+| Bucket field | from `bn_book_ticker` (per 10 s bin of `ts` = Binance transaction time) |
+|---|---|
+| `best_bid`, `best_ask` | `bid_px`, `ask_px` of the bin's last row (greatest `update_id`), × 100000 as integers |
+| `events` | number of rows in the bin (top-of-book updates) |
+| `source` | `"bn"` (exact: counts as live, `approx_share` 0) |
+| watermark | newest `ts` of the symbol |
+
+- **Queries.** QuestDB groups the bins itself with `count()` and `max(update_id)` joined back to that row. The
+  result is exact, and the raw table (about 700 rows/s for BTCUSDT) never crosses the wire. The warm-up runs
+  one query per hour of history (16.5 h means 17 queries). A slot fetch covers about 10 minutes of buckets
+  and takes 0.3–0.6 s.
+- **History start.** The bot asks QuestDB for the oldest row of the symbol (the collector start, later the
+  23 h TTL horizon). Bars whose 240 min window reaches before that row get a NaN POC, so no `z_poc` is
+  computed from a truncated window.
+- **Spread guard.** The guard compares the live cTrader spread with the median of the **cTrader quotes'**
+  per-slot spread medians over the last 48 slots (`autotrade/venue_spread.py`). The Binance bars' spread is
+  about 0.02 bp against about 0.85 bp on cTrader, so a guard based on the bars would block every entry. The
+  stop distance and the shadows already use the cTrader quote. Volatility (`realised_vol_pct`) is relative, so
+  the Binance value applies to the cTrader price.
 
 ## Kill switch and daily reset
 
@@ -326,7 +376,7 @@ One-off backfill after installing (or after a fix to the generator; safe to repe
 
 ## Deployment
 
-Two units, one per instance. Installing or (re)starting them is a manual step:
+One unit per instance (`ctrader-autotrade`, `-1m`, `-15m`, `-30m`, `-1h`, `-5m-bn`). Installing or (re)starting them is a manual step:
 
 - `ctrader-autotrade` (`deploy/ctrader-autotrade.service`, here): `ax5m`, unchanged.
 - `ctrader-autotrade-1m` (`/root/axioma-analytics/deploy/ctrader-autotrade-1m.service`): `ax1m`, runs
@@ -334,6 +384,15 @@ Two units, one per instance. Installing or (re)starting them is a manual step:
   (created by its `ExecStartPre`), same caps and restart policy. Install:
   `cp /root/axioma-analytics/deploy/ctrader-autotrade-1m.service /etc/systemd/system/ && systemctl daemon-reload &&
   systemctl enable --now ctrader-autotrade-1m`.
+
+- `ctrader-autotrade-5m-bn` (`/root/axioma-analytics/deploy/ctrader-autotrade-5m-bn.service`): `ax5m-bn`, runs
+  `autotrade --config config.5m-bn.toml run --mode demo --exec taker` and writes only `state/ax5m-bn` and
+  `logs/ax5m-bn`. It reads QuestDB on 127.0.0.1:9000. **Before its first start, every bot must run code that
+  contains the exact clientOrderId ownership check** (DESIGN.md section 8, 2026-11-21 ax5m-bn). Older ax5m
+  code claims `ax5m-bn-...` fills as its own late fills and closes them. Install:
+  `cp /root/axioma-analytics/deploy/ctrader-autotrade-5m-bn.service /etc/systemd/system/ && systemctl daemon-reload &&
+  systemctl enable --now ctrader-autotrade-5m-bn`, then the `ax5m-bn` line of `deploy/axioma-trades-report.cron`
+  with the cron file.
 
 `deploy/ctrader-autotrade.service` is the unit installed at `/etc/systemd/system/ctrader-autotrade.service`
 (copy it there by hand after a change, then `systemctl daemon-reload`). It runs

@@ -622,14 +622,14 @@ def _option(args, name):
 
 
 def _short_gate(kind, detail):
-    """A secret-free summary of a data_gate / kql_error risk event."""
+    """A secret-free summary of a data_gate / kql_error / qdb_error risk event (qdb: questdb_binance source)."""
     text = str(detail or "")
     if kind == "data_gate":
         match = re.match(r"^\s*([a-z_]+)\s*->\s*([a-z_]+)", text)
         return f"{match.group(1)} -> {match.group(2)}" if match else "gate changed"
-    if kind == "kql_error":
+    if kind in ("kql_error", "qdb_error"):
         match = re.match(r"^(slot \S+: \d+ attempts)", text)
-        return match.group(1) if match else "kql_error"
+        return match.group(1) if match else kind
     return kind
 
 
@@ -710,14 +710,14 @@ def autotrader_item(sources, unit, props, now):
         else:
             fields.update(last_decision=None)
         gate = sources.sqlite(db_path, "SELECT ts_ms, kind, symbol_id, detail FROM risk_events "
-                                       "WHERE kind IN ('data_gate', 'kql_error') ORDER BY id DESC LIMIT 1")
+                                       "WHERE kind IN ('data_gate', 'kql_error', 'qdb_error') ORDER BY id DESC LIMIT 1")
         if gate:
             ts_ms, kind, symbol_id, detail = gate[0]
             summary = _short_gate(kind, detail)
             fields["last_data_event"] = {"kind": kind, "at": iso(ts_ms / 1000),
                                          "age_s": round(now - ts_ms / 1000, 1),
                                          "symbolId": symbol_id, "summary": summary}
-            gate_now = summary.split("-> ")[-1] if kind == "data_gate" else "kql_error"
+            gate_now = summary.split("-> ")[-1] if kind == "data_gate" else kind
             if gate_now != "ok" and now - ts_ms / 1000 < 2 * slot_s:
                 statuses.append(WARN)
                 notes.append(f"data gate {gate_now}")

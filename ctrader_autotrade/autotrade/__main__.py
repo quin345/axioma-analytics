@@ -1,7 +1,8 @@
-"""`autotrade` command line: probe | run | flatten | parity | report | trades-report | kill-reset | kql-check (README.md has the rollout).
+"""`autotrade` command line: probe | run | flatten | parity | report | trades-report | kill-reset | kql-check | data-check (README.md has the rollout).
 
 Only `probe`, `run` and `flatten` connect to cTrader (demo host only). `report` and `parity` read
-the journal db read-only; `kql-check` only reads KQL (and the journal, read-only). Nothing here prints
+the journal db read-only; `kql-check` only reads KQL (and the journal, read-only); `data-check` only reads
+QuestDB (and KQL with --compare-kql). Nothing here prints
 a credential.
 """
 from __future__ import annotations
@@ -504,6 +505,23 @@ def cmd_kql_check(args) -> int:
     return code
 
 
+def cmd_data_check(args) -> int:
+    """Read-only check of the instance's [data] source: questdb_binance here (kql: `kql-check`)."""
+    settings = _load(args)
+    if settings.data_source == "kql":
+        return cmd_kql_check(args)
+    if settings.data_source != "questdb_binance":
+        print(f"data-check: data.source = {settings.data_source!r} has no pull source to check")
+        return 1
+    from . import datacheck
+    try:
+        return datacheck.run(settings, args.minutes, verify_minutes=args.verify_minutes if args.verify else 0,
+                             compare_hours=args.compare_kql or 0, kql_symbol_id=args.kql_symbol_id)
+    except Exception as exc:
+        print(f"data-check failed: {type(exc).__name__}: {str(exc)[:300]}")
+        return 1
+
+
 def _iso_date(text: str) -> str:
     from datetime import date
     try:
@@ -541,6 +559,15 @@ def build_parser() -> argparse.ArgumentParser:
     kc.add_argument("--minutes", type=float, default=30)
     kc.add_argument("--symbol-ids", help="comma-separated cTrader symbolIds (default: from the journal's bars)")
     kc.add_argument("--verify", action="store_true", help="recompute the buckets from raw rows and compare")
+    dc = sub.add_parser("data-check", help="read-only: the instance's data source (questdb_binance: QuestDB "
+                                           "buckets, lag, gaps, warm-up readiness; kql: as kql-check)")
+    dc.add_argument("--minutes", type=float, default=30)
+    dc.add_argument("--verify", action="store_true", help="recompute recent buckets from raw rows and compare")
+    dc.add_argument("--verify-minutes", type=float, default=5, help="window of --verify (raw rows; default 5)")
+    dc.add_argument("--compare-kql", type=float, metavar="HOURS",
+                    help="features of the last HOURS from this source vs the cTrader feed (KQL) on the same slots")
+    dc.add_argument("--kql-symbol-id", type=int, help="cTrader symbolId for --compare-kql (BTCUSD: 10026)")
+    dc.add_argument("--symbol-ids", help=argparse.SUPPRESS)   # kql-check compatibility (source = kql)
     return p
 
 
@@ -549,7 +576,8 @@ def main(argv=None) -> int:
     from . import config
     try:
         code = {"probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "report": cmd_report,
-                "parity": cmd_parity, "trades-report": cmd_trades_report, "kill-reset": cmd_kill_reset, "kql-check": cmd_kql_check}[args.cmd](args)
+                "parity": cmd_parity, "trades-report": cmd_trades_report, "kill-reset": cmd_kill_reset, "kql-check": cmd_kql_check,
+                "data-check": cmd_data_check}[args.cmd](args)
     except config.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         code = 1

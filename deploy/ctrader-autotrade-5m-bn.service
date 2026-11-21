@@ -1,0 +1,54 @@
+# cTrader DEMO autotrader, 5-minute instance "ax5m-bn": the ax5m strategy (poc_reversion_4h) on cTrader BTCUSD
+# only, with bars/features computed from Binance USD-M BTCUSDT (local QuestDB, binance-collector@BTCUSDT) instead
+# of the cTrader depth feed. Same demo account as the other bots (HEDGED: its own positions, label "ax5m-bn").
+# Modelled on ctrader-autotrade-1m.service. NOT installed by the repo: copy it to
+# /etc/systemd/system/ctrader-autotrade-5m-bn.service (README "ax5m-bn: Binance signal data").
+#
+#   systemctl start|stop|restart|status ctrader-autotrade-5m-bn
+#   journalctl -u ctrader-autotrade-5m-bn -f
+#
+# Same restart policy as the other units: restarts after a crash or lost connection (non-zero exit), but NOT
+# after a clean stop, its KILL file (exit 0), a refusal (exit 2) or SAFE mode such as an expired token (exit 3).
+#
+# Isolation: its own config (config.5m-bn.toml), state dir (state/ax5m-bn) and log dir (logs/ax5m-bn); the
+# sandbox lets it write ONLY those two. It reads QuestDB (docker container) over HTTP on 127.0.0.1:9000 (read-only SELECTs).
+# Ordering: it needs QuestDB and the collector for its data, but a missing feed only gates entries
+# (qdb_error / qdb_stale), so there is no hard Requires=.
+
+[Unit]
+Description=cTrader demo autotrader, 5-minute instance ax5m-bn, Binance BTCUSDT signal data
+After=network-online.target docker.service binance-collector@BTCUSDT.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/axioma-analytics/ctrader_autotrade
+# "+": runs outside the sandbox, so the two writable dirs exist before ReadWritePaths binds them
+ExecStartPre=+/usr/bin/mkdir -p /root/axioma-analytics/ctrader_autotrade/state/ax5m-bn /root/axioma-analytics/ctrader_autotrade/logs/ax5m-bn
+ExecStart=/root/axioma-analytics/ctrader_autotrade/.venv/bin/autotrade --config /root/axioma-analytics/ctrader_autotrade/config.5m-bn.toml run --mode demo --exec taker
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=2 3
+KillSignal=SIGTERM
+TimeoutStopSec=45
+
+# Resource caps: this host also serves the production webapp.
+Nice=10
+MemoryMax=512M
+CPUQuota=50%
+
+# Sandboxing (in place of a dedicated user).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=-/root/axioma-analytics/ctrader_autotrade/state/ax5m-bn -/root/axioma-analytics/ctrader_autotrade/logs/ax5m-bn
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
