@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### P0: data platform unknowns verified
+- Clustered columnstore tables in Fabric SQL are not mirrored to OneLake; PK rowstore tables and heaps are. Per D3, all Fabric tables become PK rowstore (`IGNORE_DUP_KEY`, PAGE compression), about 3.3 GB/day. The dump is rebuilding its 12 columnstore tables.
+- The Fabric capacity is a **trial** (`FTL64`). A paid F SKU is needed before the trial ends (likely ~2027-01-16).
+- Eventstream `dom_stream`: 1-day retention, throughput Low, destinations Eventhouse `agg_dom` and an Activator. The repo copy of its definition is stale.
+- QuestDB 10.1 TTL verified: `PARTITION BY HOUR TTL 23 HOURS` works, but eviction happens only on commit, so a wall-clock backstop job is needed.
+- Nothing was lost before 2026-11-20 14:32: the Binance collector started then.
+- Disabled two more crash-looping units of the retired Binance spot pipeline: user-level `spot-questdb.service` (~35.7 k restarts) and `spot-collector.service`. Their files are kept; `openclaw-gateway` is untouched.
+
 ### P2 local bus deployed (gate passed)
 - NATS JetStream 2.15.2 runs as container `nats`, localhost only (1 GB RAM, 2 CPUs, data in `/var/lib/nats`, config in `/etc/nats/`). Streams MD_CTRADER, MD_BINANCE, OPS and TR plus 9 durable consumers are provisioned; nothing publishes yet.
 - The `dataplane/` library is merged (103 tests): envelope v1, schemas, publisher, pull consumer and row builders. Its QuestDB rows are byte-identical to the Binance collector's.
