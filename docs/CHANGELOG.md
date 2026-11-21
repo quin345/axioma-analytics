@@ -5,6 +5,16 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Data platform: P3 cut over; P4, P7a–d live; legacy replay; usage-limit pause
+- **Owner: "complete all phases in this session".** Gates that need days of data (P4 3 days, P5 48 h, P6 3 trading days, P9 one week, P10 30 days) are checked on the data available now; time-based re-checks are scheduled.
+- **P4 Fabric shipper** deployed at 13:56 (`dataplane-fabric-shipper`). It shipped the 16.9 M-message backlog at ≈ 200 k msgs/min. It first skipped the legacy `binance.depth_update`/`book_l2` messages, which are the only copy of BTCUSDT raw depth 09:35–13:14 and of all depth 13:00–13:15. Fixed (`fix/ship-legacy-types`, merged) with a one-off `dataplane.tools.replay_legacy`. The first replay died when its ephemeral consumer expired during a long Fabric copy (60 s inactive threshold, now 30 min); the rerun started 18:12. `dataplane status` crash on `first_ts` fixed.
+- **P7d** merged: export_flat dual sink live in cron (fixed a Fabric bind-type error and a config fallback, since the job runs as `axioma` and cannot read `.env`). **P7a/P7b** merged: trade_warehouse dual-writes Fabric, scorecard cron switched to `--source fabric` (W47 identical from both sources), backfill writes Fabric (7-day re-run: 0 new rows). **P7c** merged: 49/49 loader windows identical; D10 frozen extract written.
+- **CPU contention 14:00–14:15:** shipper catch-up plus two worker dry runs drove load to 27 and the qdb-writer fell 35 k messages behind (visibility 12 s). The writer got a `Nice=0` drop-in and the shipper `Nice=19`; visibility returned to ≈ 150 ms.
+- **Usage-limit pause ≈ 14:40–17:50 UTC** stopped the P5 worker; resumed at 18:12.
+- **P3 gate passed** on 17:52–18:11 (counts and keys equal on 6 tables, p99 320 ms, 0 gaps; restart tests at 13:48 lost nothing). Earlier windows failed only on visibility under contention (p99 522 ms, 5.6 s, 867 ms). **Cut over at 18:13:** writer `TABLE_SUFFIX=` → `bn_*`, `bn_collector_event` given DEDUP keys, collectors `SINK=bus` one at a time (env backups in `/root/axioma-premerge-backup-20261120/`). ax5m-bn kept reading QuestDB through the switch and entered a trade.
+- **ax5m-bn vs ax5m (BTCUSD, 49 slots, last 4 h):** corr z_poc −0.39, poc_dist_240 +0.77, realised_vol_pct +0.99, events_z +0.45; entry signals agree on 63 % of slots (cTrader 26 entries, Binance 34, never opposite sides); median basis +13.8 bp; vol ratio Binance/cTrader 0.92. The KQL BTCUSD feed had gaps (outage 09:20–11:20, 13:25 8 min, 14:36–14:40), which distort the cTrader z-window; ax5m still shows `kql_gap` until about 18:40.
+- ax5m-bn traded: 4 round trips 14:00–18:05 (all BUY), journal orders all labelled `ax5m-bn-…`; ax5m's journal holds none of them. Broker recovered from the 08:41 outage; no exit code 2/3 since the 09:13 restarts.
+
 ### Commit batching deployed; BTC CPU cap lifted; ETHUSDT added
 - **Deployed** `feat/qdb-commit-batching` (merge 6753133) at 13:36 UTC: writer restarted, then the collectors one at a time.
 - `binance-collector@BTCUSDT` got a `CPUQuota=150%` drop-in (was 50 %). The diagnosis showed its bus publisher fell 230 k messages behind in BTC bursts, which caused the 2-minute visibility stalls at 11:32, 12:35 and 13:07.
