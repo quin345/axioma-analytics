@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Capacity: BTC raw depth out of QuestDB; bus retention raised
+- Owner chose "Drop BTC raw updates". BTCUSDT `bn_depth_update` stopped going to QuestDB at 09:35:47 (both the collector's direct write and the `_v2` writer). The NATS bus and the Fabric path keep it.
+- MD_BINANCE logical size grows ~38 GB/day, so the stream cap went from 50 GB to 150 GB (holds the full 72 h) and NATS `max_file_store` from 80 GB to 200 GB. NATS was recreated; all 3.16 M messages were kept.
+- Fixed a stream-reservation test that a `| tail` pipe had hidden (total now 163 GB; 158 tests pass).
+- Result at 13:00: load ≈ 17–19 (was ≈ 20), QuestDB still ≈ 6 cores. Writer visibility is usually < 0.5 s, but two ~2-min stalls (11:34, 12:37) push the p99 to 109 s. The P3 gate fails until the stalls are explained.
+
 ### ax5m-bn deployed; second broker outage; auth retry fixed again
 - **Second demo-server outage from 08:41** (`CANT_ROUTE_REQUEST`). Two flaws in the first fix showed up:
   - the server drops the link after each failure, and reconnects re-ran auth every few seconds, outside the backoff;
