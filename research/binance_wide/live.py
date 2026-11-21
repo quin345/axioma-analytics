@@ -9,7 +9,8 @@ for any collected symbol (XAUUSDT since 2026-11-20 14:38 UTC; XAGUSDT, PAXGUSDT,
     l2_micro_dev     microprice - mid (bp) of the last L2 row
     bn_spread_z      z (60 buckets) of the last bn_book_ticker spread in bp
 
-Tier guard applies (outside --tier confirm nothing on/after 2026-11-21 is read).
+Source: `source="questdb" | "fabric" | "auto"` as in leadlag.questdb (auto = Fabric for chunks
+older than 20 h; research/common/fabric.py). Tier guard applies (outside --tier confirm nothing on/after 2026-11-21 is read).
 """
 import numpy as np
 import pandas as pd
@@ -47,11 +48,11 @@ def bucket_features(m, l2, bt):
     return pd.DataFrame(out, index=pd.Index(m, name="m"))
 
 
-def load(m, tier, symbol="XAUUSDT"):
+def load(m, tier, symbol="XAUUSDT", source=None):
     from leadlag import questdb as Q
     a = pd.Timestamp(int(m[0]) * MIN_US, unit="us")
     b = pd.Timestamp(int(m[-1] + 1) * MIN_US + 2 * US, unit="us")
     guard(b, tier)
-    l2 = Q.load_l2_features(a, b, symbol=symbol)
-    bt = Q.load_book_ticker_compact(a, b, symbol=symbol)
+    l2 = Q.load_l2_features(a, b, symbol=symbol, source=source)
+    bt = Q.load_book_ticker_compact(a, b, symbol=symbol, source=source)
     return bucket_features(m, l2, bt)

@@ -5,7 +5,7 @@ Layout (see README.md in this folder for the method):
     paths.py            cache/output folders, .env parsing (no python-dotenv)
     kusto.py            CFD quotes from agg_dom (Fabric Eventhouse), cached to parquet per day
     binance_archive.py  data.binance.vision daily aggTrades / bookDepth, checksum-verified, cached
-    questdb.py          live Binance tables (bn_*) from the local QuestDB, REST /exp loader
+    questdb.py          live Binance tables (bn_*): local QuestDB (REST /exp) or Fabric market.bn_* (source=auto: Fabric when older than 20 h)
     prep.py             cleaning, stale-stamp policies, joint-session mask, grid sampling
     xcorr.py            grid cross-correlation with hour-block bootstrap
     hy.py               Hayashi-Yoshida lagged covariance on asynchronous ticks + LLR

@@ -15,6 +15,12 @@ transaction time T, `event_ts` = E, `recv_ts` = local receive time):
     bn_mark_price(ts, recv_ts, symbol, mark_px, index_px, est_settle_px, funding_rate, next_funding_ts)
     bn_collector_event(ts, symbol, kind, detail)
 
+Source switch: every loader takes `source="questdb" | "fabric" | "auto"` (default: env
+AXIOMA_RESEARCH_SOURCE, else "auto"). Fabric holds the same tables as `market.<name>` (same
+columns, datetime2(6) UTC for the TIMESTAMP columns); auto reads Fabric for any chunk starting
+more than 20 h ago (QuestDB keeps 24 h only, from P9), QuestDB for newer chunks, and tries the
+other source when the first returns nothing. See research/common/fabric.py.
+
 Every frame comes back with int64 microsecond columns t_us (= ts), e_us (= event_ts) and
 r_us (= recv_ts) where present. aggTrades are mapped to the archive layout (side, n_fills)
 so the same feature code runs on both sources. Read-only: only SELECTs are issued.
@@ -25,6 +31,8 @@ import urllib.request
 
 import numpy as np
 import pandas as pd
+
+from common import fabric as F
 
 URL = "http://127.0.0.1:9000"
 TS_COLS = {"ts": "t_us", "event_ts": "e_us", "recv_ts": "r_us"}
@@ -63,24 +71,63 @@ def table_exists(name):
         return False
 
 
-def coverage(tables=tuple(_COLUMNS), symbol="XAUUSDT"):
-    """rows / first / last per table (or the error) for the report's data section."""
+def _coverage_questdb(t, symbol, after=None):
     import json
+    try:
+        conds = []
+        if t != "bn_collector_event":
+            conds.append(f"symbol = '{symbol}'")
+        if after:
+            conds.append(f"ts > '{after}'")
+        q = f"select count() n, min(ts) t0, max(ts) t1 from {t}" + (" where " + " and ".join(conds) if conds else "")
+        res = json.loads(_get("/exec", {"query": q}, timeout=30))
+        if "error" in res:
+            return {"table": t, "rows": 0, "first": None, "last": None, "note": res["error"]}
+        n, t0, t1 = res["dataset"][0]
+        return {"table": t, "rows": n, "first": t0, "last": t1, "note": ""}
+    except Exception as e:  # QuestDB down
+        return {"table": t, "rows": 0, "first": None, "last": None, "note": f"unreachable: {e}"}
+
+
+def _coverage_fabric(t, symbol):
+    try:
+        if not F.table_exists(f"market.{t}"):
+            return {"table": t, "rows": 0, "first": None, "last": None, "note": "not in Fabric"}
+        q = f"SELECT COUNT_BIG(*) n, MIN(ts) t0, MAX(ts) t1 FROM market.{F.ident(t)}"
+        if t != "bn_collector_event":
+            q += f" WHERE symbol = {F.symbol_literal(symbol)}"
+        r = F.query(q).iloc[0]
+        return {"table": t, "rows": int(r["n"]), "first": F.iso_us(r["t0"]), "last": F.iso_us(r["t1"]), "note": ""}
+    except Exception as e:
+        return {"table": t, "rows": 0, "first": None, "last": None, "note": f"fabric error: {e}"}
+
+
+def coverage(tables=tuple(_COLUMNS), symbol="XAUUSDT", source=None):
+    """rows / first / last per table (or the error) for the report's data section. auto = Fabric
+    plus the QuestDB rows newer than Fabric's last row (rows therefore count each row once)."""
+    source = F.check_source(source)
     out = []
     for t in tables:
-        try:
-            q = f"select count() n, min(ts) t0, max(ts) t1 from {t}"
-            if t != "bn_collector_event":
-                q += f" where symbol = '{symbol}'"
-            res = json.loads(_get("/exec", {"query": q}, timeout=30))
-            if "error" in res:
-                out.append({"table": t, "rows": 0, "first": None, "last": None, "note": res["error"]})
-            else:
-                n, t0, t1 = res["dataset"][0]
-                out.append({"table": t, "rows": n, "first": t0, "last": t1, "note": ""})
-        except Exception as e:  # QuestDB down
-            out.append({"table": t, "rows": 0, "first": None, "last": None, "note": f"unreachable: {e}"})
+        if source == "questdb":
+            out.append(_coverage_questdb(t, symbol))
+            continue
+        f = _coverage_fabric(t, symbol)
+        if source == "fabric":
+            out.append(f)
+            continue
+        q = _coverage_questdb(t, symbol, after=f["last"])
+        if not f["rows"]:
+            out.append(_coverage_questdb(t, symbol))
+        else:
+            out.append({"table": t, "rows": f["rows"] + (q["rows"] or 0), "first": f["first"],
+                        "last": q["last"] or f["last"],
+                        "note": "fabric + questdb" + (f" ({q['note']})" if q["note"] else "")})
     return out
+
+
+# tie-break after ts so a Fabric read has a deterministic order (QuestDB keeps arrival order)
+_TIE = {"bn_book_ticker": "update_id", "bn_agg_trade": "agg_id", "bn_book_l2": "final_update_id",
+        "bn_book_l5": "final_update_id", "bn_collector_event": "kind"}
 
 
 def _select(table, cols, start, end, symbol):
@@ -91,13 +138,58 @@ def _select(table, cols, start, end, symbol):
     return f"select {sel} from {table} where {where} order by ts"
 
 
-def load(table, start, end, symbol="XAUUSDT", chunk="1h"):
+def _select_fabric(table, cols, a, b, symbol):
+    """The same chunk from Fabric `market.<table>`: int64 microsecond aliases like `_select`."""
+    sel = ", ".join(f"{F.us(c)} {TS_COLS[c]}" if c in TS_COLS else c for c in cols)
+    where = f"ts >= {F.ts_literal(a)} AND ts < {F.ts_literal(b)}"
+    if table != "bn_collector_event":
+        where += f" AND symbol = {F.symbol_literal(symbol)}"
+    order = "ts" + (f", {_TIE[table]}" if table in _TIE else "")
+    return f"SELECT {sel} FROM market.{F.ident(table)} WHERE {where} ORDER BY {order}"
+
+
+def _has(table, src):
+    return table_exists(table) if src == "questdb" else F.table_exists(f"market.{table}")
+
+
+def _one(table, cols, a, b, symbol, src, missing_ok):
+    if missing_ok and not _has(table, src):
+        return pd.DataFrame()
+    if src == "fabric":
+        return F.read_chunk(_select_fabric(table, cols, a, b, symbol), t1=b)
+    F.stats["questdb_chunks"] += 1
+    return sql_csv(_select(table, cols, a, b, symbol))
+
+
+def _fetch(table, cols, a, b, symbol, source=None, missing_ok=False):
+    """One time chunk of `table` from the routed source (see module doc); in auto mode an empty
+    chunk is retried on the other source (an unreachable QuestDB counts as empty)."""
+    source = F.check_source(source)
+    src = F.route(source, a)
+    try:
+        d = _one(table, cols, a, b, symbol, src, missing_ok)
+    except Exception:
+        if source != "auto" or src == "fabric":
+            raise
+        d = pd.DataFrame()
+    if len(d) or source != "auto":
+        return d
+    F.stats["fallbacks"] += 1
+    try:
+        return _one(table, cols, a, b, symbol, F.other(src), missing_ok)
+    except Exception:
+        if src == "fabric":     # the other is QuestDB, which may be down or lack the window
+            return d
+        raise
+
+
+def load(table, start, end, symbol="XAUUSDT", chunk="1h", source=None):
     """A table between start and end (UTC), pulled in time chunks."""
     cols = _COLUMNS[table]
     parts = []
     for a in pd.date_range(pd.Timestamp(start), pd.Timestamp(end), freq=chunk, inclusive="left"):
         b = min(a + pd.Timedelta(chunk), pd.Timestamp(end))
-        df = sql_csv(_select(table, cols, a, b, symbol))
+        df = _fetch(table, cols, a, b, symbol, source)
         if len(df):
             parts.append(df)
     if not parts:
@@ -109,9 +201,9 @@ def load(table, start, end, symbol="XAUUSDT", chunk="1h"):
     return df
 
 
-def load_aggtrades(start, end, symbol="XAUUSDT"):
+def load_aggtrades(start, end, symbol="XAUUSDT", source=None):
     """bn_agg_trade in the archive layout: t_us, price, qty, n_fills, side, agg_id (+ e_us, r_us)."""
-    d = load("bn_agg_trade", start, end, symbol)
+    d = load("bn_agg_trade", start, end, symbol, source=source)
     if d.empty:
         return pd.DataFrame(columns=["t_us", "price", "qty", "n_fills", "side", "agg_id", "e_us", "r_us"])
     maker = d["is_buyer_maker"].astype(str).str.lower().isin(["true", "t", "1"])
@@ -134,7 +226,7 @@ def latency_diagnostics(df):
     return out
 
 
-def load_book_ticker_compact(start, end, symbol="XAUUSDT", bucket_us=10_000, chunk="1h"):
+def load_book_ticker_compact(start, end, symbol="XAUUSDT", bucket_us=10_000, chunk="1h", source=None):
     """bn_book_ticker reduced to `bucket_us` buckets (~380 updates/s raw is ~33M rows/day).
 
     Per bucket: last quote (t_us = time of the last update in the bucket, update_id, bid/ask
@@ -147,7 +239,7 @@ def load_book_ticker_compact(start, end, symbol="XAUUSDT", bucket_us=10_000, chu
     parts, prev = [], None
     for a in pd.date_range(pd.Timestamp(start), pd.Timestamp(end), freq=chunk, inclusive="left"):
         b = min(a + pd.Timedelta(chunk), pd.Timestamp(end))
-        d = sql_csv(_select("bn_book_ticker", cols, a, b, symbol))
+        d = _fetch("bn_book_ticker", cols, a, b, symbol, source)
         if d.empty:
             continue
         d = d.sort_values(["t_us", "update_id"], kind="stable").reset_index(drop=True)
@@ -173,7 +265,7 @@ def load_book_ticker_compact(start, end, symbol="XAUUSDT", bucket_us=10_000, chu
     return out
 
 
-def load_l2_features(start, end, symbol="XAUUSDT", chunk="1h"):
+def load_l2_features(start, end, symbol="XAUUSDT", chunk="1h", source=None):
     """bn_book_l5 (the live table since 2026-11-21) reduced to per-update features (mlofi,
     depth_imb, micro_dev), chunk by chunk. A chunk with no bn_book_l5 rows falls back to the
     retired bn_book_l2 (only while its rows are still inside the QuestDB TTL), using its first
@@ -183,13 +275,12 @@ def load_l2_features(start, end, symbol="XAUUSDT", chunk="1h"):
     cols5 = _COLUMNS["bn_book_l5"]
     cols2 = [c for c in _COLUMNS["bn_book_l2"] if not c.endswith(tuple(f"_{m}" for m in range(6, 11)))
              and not c.endswith("_sum_10")]
-    has5, has2 = table_exists("bn_book_l5"), table_exists("bn_book_l2")
     parts, prev = [], None
     for a in pd.date_range(pd.Timestamp(start), pd.Timestamp(end), freq=chunk, inclusive="left"):
         b = min(a + pd.Timedelta(chunk), pd.Timestamp(end))
-        d = sql_csv(_select("bn_book_l5", cols5, a, b, symbol)) if has5 else pd.DataFrame()
-        if d.empty and has2:
-            d = sql_csv(_select("bn_book_l2", cols2, a, b, symbol))
+        d = _fetch("bn_book_l5", cols5, a, b, symbol, source, missing_ok=True)
+        if d.empty:
+            d = _fetch("bn_book_l2", cols2, a, b, symbol, source, missing_ok=True)
         if d.empty:
             continue
         d = d.sort_values("t_us", kind="stable").reset_index(drop=True)

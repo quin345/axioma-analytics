@@ -14,11 +14,21 @@ is assigned by Kusto when the batch lands: its lag behind `timestamp` is ~0.75 s
 lead-lag but it bounds clock offsets and flags frozen stamps; see prep.py.
 
 Today's partial day is never cached (it is re-pulled on each run).
+
+Source switch (`source="questdb" | "fabric" | "auto"`, default env AXIOMA_RESEARCH_SOURCE or auto):
+Fabric holds the parquet days of this cache as `archive.kusto_agg_dom_<broker>_<symbolId>` (ts ->
+t_us, ingest_ts -> it_us, seq, bid, ask). auto = the local parquet cache first (unchanged), then
+Fabric for a day that ended more than 20 h ago and has rows there, then Kusto (the live
+Eventhouse stays the source for days Fabric does not hold). "fabric" reads only Fabric (no
+local cache, nothing written); "questdb" is accepted as the legacy path (cache, then Kusto): the
+quotes never lived in QuestDB, the name only keeps the switch shared with the other loaders.
 """
 import datetime as dt
 import os
 
 import pandas as pd
+
+from common import fabric as F
 
 from .paths import CACHE_DIR, read_env
 
@@ -89,16 +99,44 @@ def _pull(broker, symbol, t0, t1, chunk_hours=6):
     return df.sort_values(["t_us", "seq"], kind="stable").reset_index(drop=True)
 
 
-def load_cfd_day(broker, day, symbol=None, refresh=False):
+def _fabric_day(broker, symbol, t0, t1):
+    """One day from Fabric archive.kusto_agg_dom_*; None if there is no such table or no rows."""
+    table = F.ident(f"archive.kusto_agg_dom_{broker}_{symbol}")
+    if not F.table_exists(table):
+        return None
+    sql = (f"SELECT {F.us('ts')} t_us, {F.us('ingest_ts')} it_us, seq, bid, ask FROM {table} "
+           f"WHERE ts >= {F.ts_literal(t0)} AND ts < {F.ts_literal(t1)} ORDER BY ts, seq, ingest_ts")
+    df = F.read_chunk(sql, t1=t1)
+    if not len(df):
+        return None
+    for c in ("t_us", "it_us", "seq"):
+        df[c] = df[c].astype("int64")
+    for c in ("bid", "ask"):
+        df[c] = df[c].astype("float64")
+    return df
+
+
+def load_cfd_day(broker, day, symbol=None, refresh=False, source=None):
     """One UTC day of quotes for `broker` (str date or date)."""
+    source = F.check_source(source)
     symbol = symbol or STREAMS[broker]
     day = pd.Timestamp(day).date()
     t0 = dt.datetime.combine(day, dt.time())
     t1 = t0 + dt.timedelta(days=1)
     today = dt.datetime.now(dt.timezone.utc).date()
     path = CACHE_DIR / "kusto" / f"{broker}_{symbol}_{day.isoformat()}.parquet"
+    if source == "fabric":
+        df = _fabric_day(broker, symbol, t0, t1)
+        return df if df is not None else _pull(broker, symbol, t0, t0)     # typed empty frame
     if path.exists() and not refresh and day < today:
         return pd.read_parquet(path)
+    if source == "auto" and F.route(source, t0) == "fabric" and day < today:
+        try:
+            df = _fabric_day(broker, symbol, t0, t1)
+        except Exception:       # Fabric unreachable: fall through to Kusto
+            df = None
+        if df is not None:
+            return df
     df = _pull(broker, symbol, t0, t1)
     if day < today:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,8 +144,8 @@ def load_cfd_day(broker, day, symbol=None, refresh=False):
     return df
 
 
-def load_cfd(broker, start, end, symbol=None):
+def load_cfd(broker, start, end, symbol=None, source=None):
     """Days start..end inclusive, concatenated; rows stamped before 2000 (1970 junk) dropped."""
     days = pd.date_range(start, end, freq="D")
-    df = pd.concat([load_cfd_day(broker, d, symbol) for d in days], ignore_index=True)
+    df = pd.concat([load_cfd_day(broker, d, symbol, source=source) for d in days], ignore_index=True)
     return df[df["t_us"] > 946684800_000000].reset_index(drop=True)

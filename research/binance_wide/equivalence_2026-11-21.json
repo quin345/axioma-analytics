@@ -1,0 +1,310 @@
+{
+ "results": [
+  {
+   "check": "raw bn_book_ticker 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "2303818 rows identical",
+   "rows": 2303818
+  },
+  {
+   "check": "raw bn_agg_trade 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "76126 rows identical",
+   "rows": 76126
+  },
+  {
+   "check": "raw bn_book_l2 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "33930 rows identical",
+   "rows": 33930
+  },
+  {
+   "check": "raw bn_mark_price 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "3600 rows identical",
+   "rows": 3600
+  },
+  {
+   "check": "raw bn_collector_event 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "4 rows identical",
+   "rows": 4
+  },
+  {
+   "check": "load_aggtrades 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "76126 rows identical",
+   "rows": 76126
+  },
+  {
+   "check": "load_book_ticker_compact 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "228950 rows identical",
+   "rows": 228950
+  },
+  {
+   "check": "load_l2_features 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "33930 rows identical",
+   "rows": 33930
+  },
+  {
+   "check": "load_l2_features auto 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "33930 rows identical",
+   "rows": 33930
+  },
+  {
+   "check": "raw bn_book_ticker 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "274544 rows identical",
+   "rows": 274544
+  },
+  {
+   "check": "raw bn_agg_trade 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "8435 rows identical",
+   "rows": 8435
+  },
+  {
+   "check": "raw bn_book_l2 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "24992 rows identical",
+   "rows": 24992
+  },
+  {
+   "check": "raw bn_mark_price 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "3600 rows identical",
+   "rows": 3600
+  },
+  {
+   "check": "raw bn_collector_event 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "16 rows identical",
+   "rows": 16
+  },
+  {
+   "check": "load_aggtrades 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "8435 rows identical",
+   "rows": 8435
+  },
+  {
+   "check": "load_book_ticker_compact 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "50940 rows identical",
+   "rows": 50940
+  },
+  {
+   "check": "load_l2_features 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "24992 rows identical",
+   "rows": 24992
+  },
+  {
+   "check": "load_l2_features auto 2026-11-20 23:30 .. 2026-11-21 00:30",
+   "ok": true,
+   "detail": "24992 rows identical",
+   "rows": 24992
+  },
+  {
+   "check": "raw bn_book_ticker 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "226884 rows identical",
+   "rows": 226884
+  },
+  {
+   "check": "raw bn_agg_trade 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "7870 rows identical",
+   "rows": 7870
+  },
+  {
+   "check": "raw bn_book_l2 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "25346 rows identical",
+   "rows": 25346
+  },
+  {
+   "check": "raw bn_mark_price 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "3590 rows identical",
+   "rows": 3590
+  },
+  {
+   "check": "raw bn_collector_event 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "36 rows identical",
+   "rows": 36
+  },
+  {
+   "check": "load_aggtrades 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "7870 rows identical",
+   "rows": 7870
+  },
+  {
+   "check": "load_book_ticker_compact 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "51418 rows identical",
+   "rows": 51418
+  },
+  {
+   "check": "load_l2_features 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "25346 rows identical",
+   "rows": 25346
+  },
+  {
+   "check": "load_l2_features auto 2026-11-21 08:00 .. 2026-11-21 09:00",
+   "ok": true,
+   "detail": "25346 rows identical",
+   "rows": 25346
+  },
+  {
+   "check": "binance_wide.live.load 2026-11-20 15:00 .. 2026-11-20 16:00",
+   "ok": true,
+   "detail": "58 rows identical",
+   "rows": 58
+  },
+  {
+   "check": "ctick.quotes icmarketssc 2026-11-18",
+   "ok": true,
+   "detail": "174855 rows identical",
+   "rows": 174855
+  },
+  {
+   "check": "ctick.load_side icmarketssc bid 2026-11-18",
+   "ok": true,
+   "detail": "172063 rows identical",
+   "rows": 172063
+  },
+  {
+   "check": "ctick.load_side icmarketssc ask 2026-11-18",
+   "ok": true,
+   "detail": "172124 rows identical",
+   "rows": 172124
+  },
+  {
+   "check": "ctick.quotes acgmarkets 2026-11-18",
+   "ok": true,
+   "detail": "303986 rows identical",
+   "rows": 303986
+  },
+  {
+   "check": "ctick.load_side acgmarkets bid 2026-11-18",
+   "ok": true,
+   "detail": "297092 rows identical",
+   "rows": 297092
+  },
+  {
+   "check": "ctick.load_side acgmarkets ask 2026-11-18",
+   "ok": true,
+   "detail": "296890 rows identical",
+   "rows": 296890
+  },
+  {
+   "check": "ctick.quotes icmarketssc 2026-11-19",
+   "ok": true,
+   "detail": "180598 rows identical",
+   "rows": 180598
+  },
+  {
+   "check": "ctick.load_side icmarketssc bid 2026-11-19",
+   "ok": true,
+   "detail": "178385 rows identical",
+   "rows": 178385
+  },
+  {
+   "check": "ctick.load_side icmarketssc ask 2026-11-19",
+   "ok": true,
+   "detail": "178422 rows identical",
+   "rows": 178422
+  },
+  {
+   "check": "ctick.quotes acgmarkets 2026-11-19",
+   "ok": true,
+   "detail": "320273 rows identical",
+   "rows": 320273
+  },
+  {
+   "check": "ctick.load_side acgmarkets bid 2026-11-19",
+   "ok": true,
+   "detail": "312823 rows identical",
+   "rows": 312823
+  },
+  {
+   "check": "ctick.load_side acgmarkets ask 2026-11-19",
+   "ok": true,
+   "detail": "312799 rows identical",
+   "rows": 312799
+  },
+  {
+   "check": "ctick.quotes icmarketssc 2026-11-20",
+   "ok": true,
+   "detail": "192508 rows identical",
+   "rows": 192508
+  },
+  {
+   "check": "ctick.load_side icmarketssc bid 2026-11-20",
+   "ok": true,
+   "detail": "190853 rows identical",
+   "rows": 190853
+  },
+  {
+   "check": "ctick.load_side icmarketssc ask 2026-11-20",
+   "ok": true,
+   "detail": "190854 rows identical",
+   "rows": 190854
+  },
+  {
+   "check": "ctick.quotes acgmarkets 2026-11-20",
+   "ok": true,
+   "detail": "345684 rows identical",
+   "rows": 345684
+  },
+  {
+   "check": "ctick.load_side acgmarkets bid 2026-11-20",
+   "ok": true,
+   "detail": "339699 rows identical",
+   "rows": 339699
+  },
+  {
+   "check": "ctick.load_side acgmarkets ask 2026-11-20",
+   "ok": true,
+   "detail": "339471 rows identical",
+   "rows": 339471
+  },
+  {
+   "check": "kusto.load_cfd_day acgmarkets 2026-11-10",
+   "ok": true,
+   "detail": "278351 rows identical",
+   "rows": 278351
+  },
+  {
+   "check": "kusto.load_cfd_day acgmarkets 2026-11-15",
+   "ok": true,
+   "detail": "10446 rows identical",
+   "rows": 10446
+  },
+  {
+   "check": "kusto.load_cfd_day acgmarkets 2026-11-19",
+   "ok": true,
+   "detail": "1684 rows identical",
+   "rows": 1684
+  },
+  {
+   "check": "kusto.load_cfd_day icmarketssc 2026-11-19",
+   "ok": null,
+   "detail": "0 rows in the cache, 0 in Fabric archive.kusto_agg_dom_*: nothing to compare",
+   "rows": 0
+  }
+ ],
+ "stats": {
+  "fabric_chunks": 58,
+  "cache_hits": 4,
+  "questdb_chunks": 65,
+  "fallbacks": 3
+ }
+}

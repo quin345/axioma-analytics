@@ -1,0 +1,789 @@
+{
+ "files": [
+  {
+   "file": "bn_agg_trade_BTCUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "BTCUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 871000,
+   "t_us_min": 1795250383681000,
+   "t_us_max": 1795269599943000,
+   "sha256": "f0ffd4861f0a687ece3e6825f2d64d2912c15174c20139477121b5adec1a6790",
+   "bytes": 14918092,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 493800,
+    "fabric_rows": 493800,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:16Z"
+  },
+  {
+   "file": "bn_agg_trade_ETHUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "ETHUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 46806,
+   "t_us_min": 1795268593358000,
+   "t_us_max": 1795269599979000,
+   "sha256": "0c1bca0b50baff613de83d0c722237257e62a418bf821674f1f298e2168c3fef",
+   "bytes": 1019594,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:17Z"
+  },
+  {
+   "file": "bn_agg_trade_PAXGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "PAXGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 54273,
+   "t_us_min": 1795219200242000,
+   "t_us_max": 1795269599944000,
+   "sha256": "e14aff38d10a375cc1be33515444a09a4c65898e7b577d82b997e13759f7f97f",
+   "bytes": 1247101,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 48040,
+    "fabric_rows": 48040,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:18Z"
+  },
+  {
+   "file": "bn_agg_trade_XAGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "XAGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 28333,
+   "t_us_min": 1795219200165000,
+   "t_us_max": 1795269599819000,
+   "sha256": "efdde5e877857302f4b52a2016f4b4dee29100a9ad518dacfbf7520469849615",
+   "bytes": 784164,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 25040,
+    "fabric_rows": 25040,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:19Z"
+  },
+  {
+   "file": "bn_agg_trade_XAUTUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "XAUTUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 49425,
+   "t_us_min": 1795219200243000,
+   "t_us_max": 1795269599940000,
+   "sha256": "07568b4930d9b0d8d828c15e6fec99701cfc289895b037ee4d96fdccb690203f",
+   "bytes": 1168058,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 43684,
+    "fabric_rows": 43684,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:20Z"
+  },
+  {
+   "file": "bn_agg_trade_XAUUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_agg_trade",
+   "symbol": "XAUUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 180056,
+   "t_us_min": 1795219200243000,
+   "t_us_max": 1795269599960000,
+   "sha256": "3e00f284200b256c66ead300d24b00c3a873c670f9ae2e1ec85490fe41a3bd20",
+   "bytes": 3969171,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 156511,
+    "fabric_rows": 156511,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:22Z"
+  },
+  {
+   "file": "bn_book_l2_BTCUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l2",
+   "symbol": "BTCUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 161705,
+   "t_us_min": 1795250383782000,
+   "t_us_max": 1795266892553000,
+   "sha256": "60e02edb20144f902d5df3040de7fef768054a2f59419440c8c242314aeb5c0e",
+   "bytes": 12221218,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 152955,
+    "fabric_rows": 152955,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:31Z"
+  },
+  {
+   "file": "bn_book_l2_PAXGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l2",
+   "symbol": "PAXGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 294207,
+   "t_us_min": 1795219200037000,
+   "t_us_max": 1795266892605000,
+   "sha256": "2b133e07d15f1260470d2f949bf88e33b9b66153546ca99fce41edbaeaefc25e",
+   "bytes": 13968572,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 288732,
+    "fabric_rows": 288732,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:46Z"
+  },
+  {
+   "file": "bn_book_l2_XAGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l2",
+   "symbol": "XAGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 272659,
+   "t_us_min": 1795219200079000,
+   "t_us_max": 1795266892521000,
+   "sha256": "9b1c620451040c93e5ef2463f5197a9edbc133625fc47851cb22f2e5b339e38f",
+   "bytes": 14623476,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 267912,
+    "fabric_rows": 267912,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:57Z"
+  },
+  {
+   "file": "bn_book_l2_XAUTUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l2",
+   "symbol": "XAUTUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 221207,
+   "t_us_min": 1795219200109000,
+   "t_us_max": 1795266892536000,
+   "sha256": "f19fe4c2a7b44ccb18701419c93a555090396adec21cbaa6ef791e8bb0fb0292",
+   "bytes": 10257807,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 216499,
+    "fabric_rows": 216499,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:08Z"
+  },
+  {
+   "file": "bn_book_l2_XAUUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l2",
+   "symbol": "XAUUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 344577,
+   "t_us_min": 1795219200097000,
+   "t_us_max": 1795266892561000,
+   "sha256": "6d13d02da8c28573d1ddb7eebef56e70e8611ee5edd90090b4ca77f5c4799754",
+   "bytes": 17095222,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 337736,
+    "fabric_rows": 337736,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:23Z"
+  },
+  {
+   "file": "bn_book_l5_BTCUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "BTCUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 26129,
+   "t_us_min": 1795266903977000,
+   "t_us_max": 1795269599904000,
+   "sha256": "aa9d687676ca16128a1dbc1cf2d09ffed1dc75e58f76867cbb49a76ede681ef8",
+   "bytes": 1751049,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:24Z"
+  },
+  {
+   "file": "bn_book_l5_ETHUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "ETHUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 9847,
+   "t_us_min": 1795268593606000,
+   "t_us_max": 1795269599905000,
+   "sha256": "4d10d5f4012910e2a5d11cd6ba0fd9d0f166923357d01929f726fb92493c2be6",
+   "bytes": 761382,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:25Z"
+  },
+  {
+   "file": "bn_book_l5_PAXGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "PAXGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 13433,
+   "t_us_min": 1795266903276000,
+   "t_us_max": 1795269599991000,
+   "sha256": "bd6c66dac8c603fbe8c2cd4edb6ed8eb80e72963d93e0d286c39c41b84d6335e",
+   "bytes": 695790,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:26Z"
+  },
+  {
+   "file": "bn_book_l5_XAGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "XAGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 15569,
+   "t_us_min": 1795266903965000,
+   "t_us_max": 1795269599950000,
+   "sha256": "d40337e701d9d6664b047f8cd2f315047a87d27195bfba385baa64799e86aa76",
+   "bytes": 939521,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:27Z"
+  },
+  {
+   "file": "bn_book_l5_XAUTUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "XAUTUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 9133,
+   "t_us_min": 1795266903406000,
+   "t_us_max": 1795269599978000,
+   "sha256": "a3347ace33eef0cf8d0210b4d316425ac78520321398213c6fd3b93f140fc0eb",
+   "bytes": 487400,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:27Z"
+  },
+  {
+   "file": "bn_book_l5_XAUUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_l5",
+   "symbol": "XAUUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 18491,
+   "t_us_min": 1795266904203000,
+   "t_us_max": 1795269599987000,
+   "sha256": "69d816dcc5e7fde9d2fdbb79ff9bcc4fa2a8d251b6f9691b0ca925449e0bb857",
+   "bytes": 1035976,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:28Z"
+  },
+  {
+   "file": "bn_book_ticker_BTCUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "BTCUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 10966474,
+   "t_us_min": 1795250383664000,
+   "t_us_max": 1795269599981000,
+   "sha256": "771e97da84033ef83a0f2e7efae1f445d653b8cd2997660f1a504450f2ac3c76",
+   "bytes": 97406106,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 7537657,
+    "fabric_rows": 7537657,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:02:05Z"
+  },
+  {
+   "file": "bn_book_ticker_ETHUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "ETHUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 1109093,
+   "t_us_min": 1795268593473000,
+   "t_us_max": 1795269599995000,
+   "sha256": "ddb9fc2c74f882c8d5168f67aeedcf8a3d3337739e85552b2ae8b2d418344f47",
+   "bytes": 12673514,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:02:12Z"
+  },
+  {
+   "file": "bn_book_ticker_PAXGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "PAXGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 1209204,
+   "t_us_min": 1795219200069000,
+   "t_us_max": 1795269599982000,
+   "sha256": "d10660d28e501996011b3574b61b789fe9e864eb761fa9e890e0ef021e26ff02",
+   "bytes": 22852812,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 1081522,
+    "fabric_rows": 1081522,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:02:21Z"
+  },
+  {
+   "file": "bn_book_ticker_XAGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "XAGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 1804409,
+   "t_us_min": 1795219200076000,
+   "t_us_max": 1795269599939000,
+   "sha256": "c97620ab3173875cebe27780e62b1b9c42ac16102db08c96a21af48f22c66f66",
+   "bytes": 37120839,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 1637249,
+    "fabric_rows": 1637249,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:02:33Z"
+  },
+  {
+   "file": "bn_book_ticker_XAUTUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "XAUTUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 506817,
+   "t_us_min": 1795219200132000,
+   "t_us_max": 1795269599962000,
+   "sha256": "b17c2698873baccfb559e78b65bb8f7e722c73bb9587f33d44d932b5392f154b",
+   "bytes": 9502420,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 442652,
+    "fabric_rows": 442652,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:02:38Z"
+  },
+  {
+   "file": "bn_book_ticker_XAUUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_book_ticker",
+   "symbol": "XAUUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 4859671,
+   "t_us_min": 1795219200005000,
+   "t_us_max": 1795269599999000,
+   "sha256": "fecab726c0078244a24cf356f17624930b503b0c8e90a9a5ebadd97f13cf30d0",
+   "bytes": 65609405,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 4145218,
+    "fabric_rows": 4145218,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:03:08Z"
+  },
+  {
+   "file": "bn_collector_event_all_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_collector_event",
+   "symbol": null,
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 314,
+   "t_us_min": 1795219487390255,
+   "t_us_max": 1795269493549509,
+   "sha256": "25360e3b6b2755a145e7caab1ba5dadb413a5105e4e268ac48142d79b644fbf9",
+   "bytes": 18233,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 247,
+    "fabric_rows": 247,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:33Z"
+  },
+  {
+   "file": "bn_mark_price_BTCUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "BTCUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 19174,
+   "t_us_min": 1795250384000000,
+   "t_us_max": 1795269599004000,
+   "sha256": "893037419ce17f4abc5663be83edf4d18bd5af933dee9380e01daaa381868b3a",
+   "bytes": 559886,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 15605,
+    "fabric_rows": 15605,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:29Z"
+  },
+  {
+   "file": "bn_mark_price_ETHUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "ETHUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 1006,
+   "t_us_min": 1795268594004000,
+   "t_us_max": 1795269599004000,
+   "sha256": "2f1c04de1afdbc8a14d528090ff10aa6e3185fb510c7225c2ebe25df1a18ba8a",
+   "bytes": 31851,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 0,
+    "fabric_rows": 0,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:29Z"
+  },
+  {
+   "file": "bn_mark_price_PAXGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "PAXGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 50367,
+   "t_us_min": 1795219200000000,
+   "t_us_max": 1795269599004000,
+   "sha256": "5ddf99da79c2a004d16e8dcb9717e73c131bffe815dd9ca0e209bd2a26e4a004",
+   "bytes": 1475689,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 46788,
+    "fabric_rows": 46788,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:30Z"
+  },
+  {
+   "file": "bn_mark_price_XAGUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "XAGUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 50366,
+   "t_us_min": 1795219200685000,
+   "t_us_max": 1795269599685000,
+   "sha256": "bd0f4cb830cbe91249ffa4007d7260bde6beb8d6a23ab1d389f7315d74277b51",
+   "bytes": 1606262,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 46789,
+    "fabric_rows": 46789,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:31Z"
+  },
+  {
+   "file": "bn_mark_price_XAUTUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "XAUTUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 50369,
+   "t_us_min": 1795219200000000,
+   "t_us_max": 1795269599004000,
+   "sha256": "a42fd78457872d39fb3bea101186851a4e336f8e9cf57bdb56eee8323c8404bb",
+   "bytes": 1458377,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 46789,
+    "fabric_rows": 46789,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:32Z"
+  },
+  {
+   "file": "bn_mark_price_XAUUSDT_20261121T0000_20261121T1400.parquet",
+   "dataset": "bn_mark_price",
+   "symbol": "XAUUSDT",
+   "source": "questdb (127.0.0.1:9000), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 50358,
+   "t_us_min": 1795219200685000,
+   "t_us_max": 1795269599685000,
+   "sha256": "ff475547abcbb9db5ab92cbaf13e8878a1e024b689cf2cd7c2d009f3b78d8d7b",
+   "bytes": 1597183,
+   "fabric_crosscheck": {
+    "window_utc": [
+     "2026-11-21 00:00:00",
+     "2026-11-21 13:00:00"
+    ],
+    "questdb_rows": 46790,
+    "fabric_rows": 46790,
+    "equal": true
+   },
+   "frozen_utc": "2026-11-21T14:04:33Z"
+  },
+  {
+   "file": "kusto_agg_dom_acgmarkets_136_20261121T0000_20261121T1400.parquet",
+   "dataset": "kusto agg_dom acgmarkets/136",
+   "symbol": "136",
+   "source": "Fabric Eventhouse dom_ctrader.agg_dom (KQL), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 0,
+   "t_us_min": null,
+   "t_us_max": null,
+   "sha256": "fa1811bc6c36e27f7e67a59fe95cb5d6fa3d0bf599696ad7afb077591bbf0e6b",
+   "bytes": 2611,
+   "fabric_crosscheck": null,
+   "frozen_utc": "2026-11-21T14:04:36Z"
+  },
+  {
+   "file": "kusto_agg_dom_icmarketssc_41_20261121T0000_20261121T1400.parquet",
+   "dataset": "kusto agg_dom icmarketssc/41",
+   "symbol": "41",
+   "source": "Fabric Eventhouse dom_ctrader.agg_dom (KQL), read-only",
+   "window_utc": [
+    "2026-11-21 00:00:00",
+    "2026-11-21 14:00:00"
+   ],
+   "rows": 0,
+   "t_us_min": null,
+   "t_us_max": null,
+   "sha256": "fa1811bc6c36e27f7e67a59fe95cb5d6fa3d0bf599696ad7afb077591bbf0e6b",
+   "bytes": 2611,
+   "fabric_crosscheck": null,
+   "frozen_utc": "2026-11-21T14:04:35Z"
+  }
+ ],
+ "note": "Frozen under D10 (docs/DATA_PLATFORM.md section 11); see DEVIATION_fabric.md. Data files are gitignored; this manifest is the committed record. Reproduce: freeze_extract.py freeze."
+}
