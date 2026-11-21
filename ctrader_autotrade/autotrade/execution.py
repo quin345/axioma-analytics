@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Optional, Protocol
@@ -181,6 +182,18 @@ def to_error_report(raw: Any, now_ms: int) -> ExecReport:
                       side=None, filled_volume=0, price=None, status=None, error_code=raw.errorCode or None,
                       gross_profit=None, commission=None, swap=None, money_digits=None, ts_ms=now_ms,
                       error_desc=(raw.description or None))
+
+
+_COID_TAIL = re.compile(r"^[A-Za-z0-9_.]+-\d+-[A-Za-z]+\d*$")   # <symbol>-<slot start s>-<leg>[n]
+
+
+def own_coid(prefix: str, coid: Optional[str]) -> bool:
+    """coid is "<prefix><symbol>-<slot s>-<leg>" of THIS instance: the tail after the prefix must be exactly a
+    symbol, a slot second and a leg (E, X, X1, O, ...). Instance names may contain '-' (ax5m-bn), so the tail
+    of another instance's coid ("bn-BTCUSD-<s>-E" under prefix "ax5m-") has one field too many and fails."""
+    if not (prefix and coid and coid.startswith(prefix)):
+        return False
+    return bool(_COID_TAIL.match(coid[len(prefix):]))
 
 
 # --- broker interface -----------------------------------------------------------------------------
@@ -640,11 +653,14 @@ class OrderManager:
                                            f"ignored {et}", now)
 
     def _own_report(self, r: ExecReport) -> bool:
-        """An explicit own label or an own clientOrderId prefix (never "no label")."""
-        if r.label and r.label in getattr(self.settings, "own_labels", (self._label,)):
-            return True
-        pfx = getattr(self.settings, "coid_prefix", "")
-        return bool(r.client_order_id and pfx and r.client_order_id.startswith(pfx))
+        """An explicit own label, or (only when the report carries no label) an own clientOrderId.
+
+        A labelled report is decided by its label alone, and a clientOrderId must be exactly
+        "<own instance>-<symbol>-<slot s>-<leg>": a bare prefix test would make instance "ax5m" claim
+        "ax5m-bn-BTCUSD-...-E" (instance "ax5m-bn") and close the other bot's fresh position as a late fill."""
+        if r.label:
+            return r.label in getattr(self.settings, "own_labels", (self._label,))
+        return own_coid(getattr(self.settings, "coid_prefix", ""), r.client_order_id)
 
     # ----- internals: lookup ----------------------------------------------------------------------
     def _sym(self, symbol_id: int, spec: Optional[SymbolSpec] = None) -> _Sym:

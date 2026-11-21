@@ -327,6 +327,48 @@ Tests prove the query semantics equal `Bucketiser` on recorded and synthetic row
   or from the process environment, which wins. The Kusto client is blocking, so it runs in the
   reactor's thread pool, with a per-query timeout.
 
+**`source = "questdb_binance"` (instance `ax5m-bn`, 2026-11-21).** The signal venue is not the execution venue.
+The bars come from Binance USD-M `BTCUSDT` top-of-book updates (`bn_book_ticker` in local QuestDB, written by
+`binance-collector@BTCUSDT`). Orders, quotes, stops and P&L are cTrader `BTCUSD`. `autotrade/qdb_binance_source.py`
+returns the KQL path's `KqlFetch` shape, so the slot timer, retries, deadline, `stream_state`, `window_gaps`, repair
+and the FeatureEngine are the same code. The gates and the error event are named with a `qdb_` prefix.
+
+- **Bucket.** Per 10 s bin of `ts` (Binance transaction time), the bid and ask of the row with the greatest
+  `update_id` (× 1e5, rounded; tick 0.1), and `events` = the row count. `update_id` is Binance's book sequence.
+  On the live table it is strictly increasing with `ts`: 0 inversions and 0 duplicates in 110k rows. So it is
+  `reference_rows`' (timestamp, seq) order with no millisecond ties. QuestDB computes `count()` and
+  `max(update_id)` per `timestamp_floor('10s', ts)` and joins back to that row. This is exact. `SAMPLE BY …
+  last()` is not used (tie order is not guaranteed, docs/DATA_PLATFORM.md 3.4), and raw rows are not shipped
+  (about 700/s). A pure-Python `reference_rows` (same rule as `kql_source.reference_rows`) is the test oracle.
+  `data-check --verify` compares against it live: 0 of 30 buckets differed (200k raw rows).
+- **Units.** The FeatureEngine reads only `best_bid`, `best_ask` and `events`:
+  - prices enter as relative quantities (bp distances to the POC, log returns, realised vol in %), so USDT vs USD
+    and the basis (a few bp) cancel;
+  - `events` is the only count. It is the VAP weight per bucket (`analytics._level_weight` falls back to the event
+    count) and the input of `events_z`. Both are invariant to a constant factor (the POC location and z-scores),
+    but not to a different definition of "event". On cTrader an event is a depth change of the broker's top
+    levels (about 2/s on BTCUSD, 2026-11-21). On Binance it is a top-of-book update (about 700/s). These are the same kind of
+    activity measure, not the same numbers. The Binance trade count (`bn_agg_trade`) was rejected because the
+    cTrader feed has no trades. The `bn_book_l2` rows (one per 100 ms depth diff) were rejected because they are
+    capped at about 10/s, which would make every weight equal;
+  - `spread_mean` / `spread_median` of the bars are Binance's. They feed nothing in the strategy. The risk spread
+    guard compared them with the cTrader quote, which would have blocked every entry (0.02 bp vs 0.85 bp). In
+    this mode `RiskContext.spread_median_48` comes from `venue_spread.VenueSpread` instead: per slot the median
+    of the cTrader spot spreads, then the median of the last 48 slot medians. Before the first slot close it
+    uses the current slot's median once it has 20 samples;
+  - `stop_distance` uses `realised_vol_pct` (relative) × the cTrader mid, plus 3 × the cTrader spread, so it is
+    correct as is. `taker_shadow` uses cTrader quotes.
+- **Completeness.** The watermark is the newest `ts` of the symbol. One collector process writes one symbol in
+  receive order, so a row stamped at or after the slot end proves every row before it is in. The quiet-market
+  rule (the bot's latest cTrader spot timestamp) is off in this mode because that clock says nothing about the
+  Binance stream. Measured QuestDB lag: 0.1–0.5 s.
+- **History.** Warm-up = `max(warmup_hours, 150 × 5 min + 240 min)` = 16.5 h in hourly queries (QuestDB will keep
+  ≤ 23 h). The source also reports the oldest row it still holds. The warm-up and live `BarBuilder`s take it as
+  `data_start`, so a bar whose VAP window reaches before it gets `vap_coverage < 1`, a NaN POC and no `z_poc`
+  (and the `qdb_gap` gate). Never a POC from a truncated window. With the collector started at 08:39:43 UTC on
+  2026-11-21: first full VAP window at 12:40, first `z_poc` (min_periods 12) at 13:35, full 48-bar z-window at
+  16:35.
+
 **`source = "ctrader"` (fallback).** The bot subscribes to depth, feeds `Stamper` → `Bucketiser`
 itself, stores its buckets in `state/autotrade.db` and warms up from them.
 - **Warm-up.** On restart the bot reloads its stored buckets, then gap-fills from tick data over the
@@ -472,6 +514,19 @@ Every signal journals `approx_share` (0 with `kql`).
     flip logic and `max_positions`. Closing at once bounds the exposure to the seconds a close takes, and it
     is still written as a trade (reason `late_fill`), so the P&L gates see it.
   - The periodic sweep is the backstop for anything a lost event leaves behind.
+- 2026-11-21 (owner): instance `ax5m-bn`. It is ax5m's strategy on cTrader BTCUSD only, with signal data from
+  Binance BTCUSDT (section 4, `questdb_binance`). It runs on the same hedged demo account, owns only `ax5m-bn`,
+  and its kill switch is as ax5m's (daily limits 0).
+  - Spread guard on cTrader quote history, not bar spread (simplest robust option: no second data source,
+    available minutes after start, same statistic as the bar version).
+  - **Ownership bug fixed** (found while adding the instance). `OrderManager._own_report` accepted any report
+    whose clientOrderId started with `<instance>-`. Instance `ax5m` ("ax5m-") therefore claimed
+    `ax5m-bn-BTCUSD-<s>-E` fills broadcast to every session on the account. The test reproduced it: ax5m closed
+    ax5m-bn's fresh position at once as a `late_fill` orphan and would have journalled its P&L.
+  - Now a labelled report is decided by its label alone, and an unlabelled one only by an exact
+    `<instance>-<symbol>-<slot s>-<leg>` clientOrderId (`execution.own_coid`).
+  - **Deploy order:** ax5m must run the fixed code before ax5m-bn places its first order. The other instance names
+    (`ax1m`, `ax15m`, `ax30m`, `ax1h`) do not prefix one another.
 - 2026-11-21: transient broker errors during connect/auth no longer end the process (section 3, "Broker errors
   during connect/auth"). Root cause of the 07:18 UTC incident: after a clean server disconnect (probably
   weekend maintenance) ApplicationAuth answered `CANT_ROUTE_REQUEST`; every handshake `ApiError` was treated as

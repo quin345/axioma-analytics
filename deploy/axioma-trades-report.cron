@@ -6,7 +6,7 @@
 # flock -n skips a run if the previous one is still going; re-running a day rewrites it (idempotent).
 # Install (the file must be root:root, mode 644, no dot in the name):
 #   install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report
-# Logs: /var/log/axioma/trades-report-{ax5m,ax1m,ax15m,ax30m,ax1h}.log (rotated by /etc/logrotate.d/axioma-trades-report).
+# Logs: /var/log/axioma/trades-report-{ax5m,ax1m,ax15m,ax30m,ax1h,ax5m-bn}.log (rotated by /etc/logrotate.d/axioma-trades-report).
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 APP=/root/axioma-analytics
@@ -16,3 +16,4 @@ APP=/root/axioma-analytics
 20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax15m.lock .venv/bin/autotrade --config config.15m.toml trades-report --last-day >> /var/log/axioma/trades-report-ax15m.log 2>&1
 20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax30m.lock .venv/bin/autotrade --config config.30m.toml trades-report --last-day >> /var/log/axioma/trades-report-ax30m.log 2>&1
 20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax1h.lock .venv/bin/autotrade --config config.1h.toml trades-report --last-day >> /var/log/axioma/trades-report-ax1h.log 2>&1
+20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax5m-bn.lock .venv/bin/autotrade --config config.5m-bn.toml trades-report --last-day >> /var/log/axioma/trades-report-ax5m-bn.log 2>&1

@@ -1147,6 +1147,10 @@ def test_status_autotrader_switches_and_journal():
     bot = _st_collect(world)["sections"]["autotraders"][0]
     assert bot["status"] == "warn" and "no decision" in bot["detail"]
     assert bot["last_data_event"]["summary"] == "slot 12:00: 3 attempts"
+    world = _StWorld()                         # questdb_binance instance (ax5m-bn): qdb_error is shown the same way
+    world.bot["gate"] = [((ST_NOW - 50) * 1000, "qdb_error", None, f"slot 12:00: 4 attempts: {ST_SECRET}")]
+    bot = _st_collect(world)["sections"]["autotraders"][0]
+    assert bot["last_data_event"]["summary"] == "slot 12:00: 4 attempts" and "qdb_error" in bot["detail"]
     world = _StWorld()
     world.bot_error = sqlite3.OperationalError("unable to open database file")
     bot = _st_collect(world)["sections"]["autotraders"][0]

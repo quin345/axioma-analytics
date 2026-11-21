@@ -43,7 +43,9 @@ from .execution import DemoBroker, OrderManager, RefusedError, normalise_volume
 from .features import FeatureEngine
 from .journal import Journal
 from . import killswitch
+from .config import PULL_SOURCES
 from .kql_source import KqlFetch, KqlSource, stream_state, window_gaps
+from .qdb_binance_source import QdbBinanceSource
 from .resetday import day_start_ms, next_reset_ms
 from .risk import RiskManager, SessionCalendar
 from .session import Session
@@ -51,6 +53,7 @@ from .simbroker import SimBroker
 from .strategy import decide, signal_id, signal_side, taker_shadow
 from .types import (Bucket, DepthRow, ExecMode, Intent, IntentKind, Quote, RiskContext, RunMode,
                     Side)
+from .venue_spread import VenueSpread
 from .warmup import warmup
 
 log = logging.getLogger(__name__)
@@ -97,7 +100,7 @@ class Bot:
     def __init__(self, settings, mode: RunMode, exec_mode: ExecMode, clock, transport,
                  journal: Optional[Journal] = None, hours: Optional[float] = None,
                  history_slots: Optional[int] = None, engine: Optional[FeatureEngine] = None,
-                 kql: Optional[KqlSource] = None):
+                 kql=None):
         self.settings = dataclasses.replace(settings, exec=exec_mode.value)
         self.tf = tf = _tf.of(self.settings)
         self.slot_ms = tf.slot_ms
@@ -116,8 +119,16 @@ class Bot:
         if self.engine.tf is not tf:
             raise ValueError(f"FeatureEngine timeframe {self.engine.tf.key} != instance {tf.key}")
         self.stamper = Stamper()
-        self.kql_mode = self.settings.data_source == "kql"
+        # pull mode: finished 10 s buckets are fetched at each slot close ("kql": Fabric KQL agg_dom;
+        # "questdb_binance": a Binance symbol from local QuestDB, qdb_binance_source.py). The attribute keeps its
+        # historical name; data_tag prefixes the gates and error events ("kql_stale" / "qdb_stale", ...).
+        self.kql_mode = self.settings.data_source in PULL_SOURCES
+        self.bn_mode = self.settings.data_source == "questdb_binance"
+        self.data_tag = "qdb" if self.bn_mode else "kql"
         self.kql = kql
+        # bn_mode: the signal venue (Binance) is not the execution venue (cTrader); the spread guard uses the
+        # cTrader quotes' own spread history (venue_spread.py), never the bars' spread
+        self.venue_spread = VenueSpread(tf.slot_ms, tf.zwindow) if self.bn_mode else None
         # kql: keep enough buckets to rebuild repair_slots bars once stale data has caught up
         self.bucketiser = Bucketiser(retain_ms(tf) + self.repair_slots * self.slot_ms if self.kql_mode
                                      else retain_ms(tf))
@@ -457,10 +468,21 @@ class Bot:
             self.bucketiser.load(new)           # keeps only the retention window for live operation
             log.info("warm-up %s: %d buckets loaded", self.specs[sid].name, len(new))
 
-    def _kql_source(self) -> KqlSource:
+    def _kql_source(self):
         if self.kql is None:
-            self.kql = KqlSource.from_settings(self.settings, reactor=self.clock.reactor)
+            src = QdbBinanceSource if self.bn_mode else KqlSource
+            self.kql = src.from_settings(self.settings, reactor=self.clock.reactor)
         return self.kql
+
+    def _history_start(self, res) -> int:
+        """Start of the data the warm-up bars may rely on: the fetch start, or later when the source reports
+        that its data begins later (questdb_binance: collector start / QuestDB TTL horizon). Bars whose VAP
+        window reaches before it get vap_coverage < 1 (NaN POC) instead of a POC from a truncated window."""
+        start = res.request.from_ms
+        ds = getattr(res, "data_start_ms", None)
+        if ds is not None and ds > start:
+            start = ds - ds % 10_000          # the first (partial) bucket counts as covered, like a fetch start
+        return start
 
     @inlineCallbacks
     def _warmup_kql(self, now: int):
@@ -468,7 +490,7 @@ class Bot:
         start = now - int(self.warmup_hours() * 3600_000)
         res = yield self._kql_source().fetch(sorted(self.specs), start, now)
         self._install_kql(res, history=True)
-        self._warm_start_ms = res.request.from_ms
+        self._warm_start_ms = self._history_start(res)
 
     def _install_kql(self, res: KqlFetch, history: bool) -> None:
         for sid, bks in res.buckets.items():
@@ -479,11 +501,15 @@ class Bot:
                 self._warm_wm[sid] = res.watermark.get(sid)
                 log.info("warm-up %s: %d KQL buckets", self.specs[sid].name, len(bks))
                 if not bks:
-                    log.error("warm-up %s: agg_dom has no rows for account %s symbolId %s since %s: is its "
-                              "ctrader-collector@ unit running?", self.specs[sid].name, res.request.account,
-                              sid, _utc(res.request.from_ms).isoformat())
+                    log.error("warm-up %s: %s has no rows for %s symbolId %s since %s: is its collector unit "
+                              "running?", self.specs[sid].name, "QuestDB bn_book_ticker" if self.bn_mode else
+                              "agg_dom", res.request.account, sid, _utc(res.request.from_ms).isoformat())
             self.bucketiser.load(bks)
         self._kql_to = res.request.to_ms
+        ds = getattr(res, "data_start_ms", None)
+        if ds is not None:
+            # live bars too: a VAP window reaching before the source's first row is flagged (coverage < 1)
+            self.builder.data_start = _utc(ds - ds % 10_000)
         if history:
             self._kql_warmed = True
 
@@ -559,6 +585,8 @@ class Bot:
             return
         q = Quote(symbol_id, b, a, ts_ms if ts_ms is not None else now)
         self.last_quote[symbol_id] = q
+        if self.venue_spread is not None:
+            self.venue_spread.add(symbol_id, q.ts_ms, q.ask - q.bid)
         if self.om is not None:
             self.om.on_quote(q)
         if self.mode is RunMode.DRY_RUN and self.broker is not None:
@@ -613,8 +641,9 @@ class Bot:
         return d
 
     def _spot_ref_ms(self, sid: int) -> Optional[int]:
-        """The bot's latest spot timestamp, only while its own feed is up (stream_state's quiet-market rule)."""
-        if not self.trading_ready or self._down_since is not None:
+        """The bot's latest spot timestamp, only while its own feed is up (stream_state's quiet-market rule).
+        Never with questdb_binance: the cTrader spot clock says nothing about the Binance stream."""
+        if self.bn_mode or not self.trading_ready or self._down_since is not None:
             return None
         return self.stamper.last_spot_ms(sid)
 
@@ -652,8 +681,8 @@ class Bot:
                 err = ""
             except Exception as exc:
                 err = f"{type(exc).__name__}: {exc}"[:300]
-                log.warning("KQL fetch for slot %s failed (attempt %d): %s", _utc(t).strftime("%H:%M"),
-                            attempts, err)
+                log.warning("%s fetch for slot %s failed (attempt %d): %s", self.data_tag.upper(),
+                            _utc(t).strftime("%H:%M"), attempts, err)
             if self._stopping:
                 return
             if res is not None and all(
@@ -666,11 +695,11 @@ class Bot:
             if self._stopping:
                 return
         if res is None:
-            self.journal.record_risk_event("kql_error", f"slot {t}: {attempts} attempts: {err}")
+            self.journal.record_risk_event(f"{self.data_tag}_error", f"slot {t}: {attempts} attempts: {err}")
         else:
             self._install_kql(res, history)
             if history:
-                self._warm_start_ms = res.request.from_ms
+                self._warm_start_ms = self._history_start(res)
                 self._rebuild_bars(t - 1)        # bars up to the previous slot; this slot is closed below
         gates = {sid: self._kql_gate(sid, t, res) for sid in sids}
         self._process_slot(t, gates)
@@ -678,18 +707,19 @@ class Bot:
     def _kql_gate(self, sid: int, t: int, res: Optional[KqlFetch]) -> Optional[str]:
         """None = tradable. "kql_error": no data; "kql_stale": KQL lags more than data.freshness_s;
         "kql_gap": the VAP window (240 min at 5m, 60 min at 1m) has an open-session stretch without buckets
-        > data.gap_max_s."""
+        > data.gap_max_s. With questdb_binance the prefix is "qdb_" (qdb_error / qdb_stale / qdb_gap)."""
         st = self.settings
+        tag = self.data_tag
         if res is None:
-            gate = "kql_error"
+            gate = f"{tag}_error"
         elif stream_state(res.watermark.get(sid), t, st.data_freshness_s * 1000, self._spot_ref_ms(sid)) == "stale":
-            gate = "kql_stale"
+            gate = f"{tag}_stale"
         else:
             vstart = t - self.tf.vap_ms
             cal = self.calendars.get(sid)
             gaps = window_gaps((b.start_ms for b in self.bucketiser.buckets_between(sid, vstart, t)), vstart, t,
                                st.data_gap_max_s * 1000, cal.open_predicate(t) if cal else None)
-            gate = "kql_gap" if gaps else None
+            gate = f"{tag}_gap" if gaps else None
             if gaps:
                 g = max(gaps, key=lambda x: x[2])
                 detail = (f"{len(gaps)} gap(s), longest {(g[1] - g[0]) / 1000:.0f}s from "
@@ -698,7 +728,7 @@ class Bot:
         cur = gate or "ok"
         if cur != prev:
             wm = None if res is None else res.watermark.get(sid)
-            text = f"{prev} -> {cur}" + (f" ({detail})" if gate == "kql_gap" else "") + \
+            text = f"{prev} -> {cur}" + (f" ({detail})" if gate == f"{tag}_gap" else "") + \
                 (f" watermark {_utc(wm).isoformat()}" if wm is not None else "")
             (log.info if cur == "ok" else log.warning)("data gate %s: %s", self.specs[sid].name, text)
             self.journal.record_risk_event("data_gate", text, sid, self.clock.now_ms())
@@ -710,7 +740,7 @@ class Bot:
         back) are rebuilt first, so the feature history matches what research will see."""
         t = slot_end_ms
         slot, back = self.slot_ms, self.repair_slots * self.slot_ms
-        live = gate in (None, "kql_gap")      # a gap is real (exact) data; stale/error is not
+        live = gate in (None, f"{self.data_tag}_gap")      # a gap is real (exact) data; stale/error is not
         if live:
             lo = self._good_until.get(sid)
             first = t - back if lo is None else max(lo + slot, t - back)
@@ -722,8 +752,8 @@ class Bot:
                     self.journal.record_bar(b)
                 vols = [b.realised_vol_pct for b in self.engine.bars(sid) if b.has_data and _finite(b.realised_vol_pct)]
                 self._vol[sid] = vols[-12:]
-                log.info("%s: rebuilt %d bar(s) from %s with complete KQL data", self.specs[sid].name, len(bars),
-                         _utc(first).strftime("%H:%M"))
+                log.info("%s: rebuilt %d bar(s) from %s with complete %s data", self.specs[sid].name, len(bars),
+                         _utc(first).strftime("%H:%M"), self.data_tag.upper())
             self._good_until[sid] = t
         return self.builder.close_slot(sid, _utc(t)), live
 
@@ -738,7 +768,7 @@ class Bot:
         for sid in sorted(self.specs):
             try:
                 self._process_symbol(self.specs[sid], slot_end_ms, now,
-                                     None if gates is None else gates.get(sid, "kql_error"))
+                                     None if gates is None else gates.get(sid, f"{self.data_tag}_error"))
             except Exception:
                 log.exception("symbol %s slot %d failed", self.specs[sid].name, slot_end_ms)
                 self.journal.record_risk_event("symbol_error", str(slot_end_ms), sid)
@@ -821,7 +851,7 @@ class Bot:
         log.info("slot %s %s mid=%.5g z_poc=%.2f z_range=%.2f events_z=%.2f spread_bp=%.2f approx=%.2f "
                  "data=%s -> %s (%s)", slot_dt.strftime("%H:%M"), spec.name, bar.mid_close, row.z_poc, row.z_range,
                  row.events_z, spread_bp, row.approx_share,
-                 (gate or "kql") if self.kql_mode else "ctrader", decision, reason or "-")
+                 (gate or self.data_tag) if self.kql_mode else "ctrader", decision, reason or "-")
 
     def _handle(self, intent: Intent, spec, q, now: int) -> tuple[str, str]:
         self.om.handle(intent, spec, q, now)
@@ -874,7 +904,9 @@ class Bot:
             pct = pnl_net / sod * 100 if sod > 0 else 0.0
         mtc = cal.minutes_to_close(now)
         sd = self.settings.state_path()
-        med = self.engine.spread_median_48(sid)
+        # the guard compares the cTrader quote with a cTrader spread median; with questdb_binance the bars are
+        # Binance's, so the median comes from the cTrader quotes themselves (venue_spread.py)
+        med = self.venue_spread.median_48(sid) if self.venue_spread is not None else self.engine.spread_median_48(sid)
         return RiskContext(
             now_ms=now, quote=q, spread_median_48=None if not _finite(med) else med,
             last_data_ms=self.last_data_ms.get(sid), session_open=cal.is_open(now),

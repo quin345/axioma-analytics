@@ -1,0 +1,74 @@
+# The 5-minute Binance-signal instance "ax5m-bn" (DESIGN.md section 4 "questdb_binance", README "ax5m-bn").
+# Run with:  autotrade --config config.5m-bn.toml run --mode demo
+# Same .env (account, token) as the other bots; secrets never go here.
+#
+# Strategy: identical to ax5m (poc_reversion_4h, z over 48 five-minute bars, |z| > 1, hold one bar, taker,
+# stop_k 4) on BTCUSD only, but the bars/features are computed from Binance USD-M BTCUSDT (top-of-book
+# updates in local QuestDB, binance-collector@BTCUSDT) instead of the cTrader depth feed. Orders, quotes,
+# stops, spread guard and P&L are cTrader BTCUSD as for every other instance. Label/clientOrderId "ax5m-bn".
+symbols = ["BTCUSD"]       # exactly one: the cTrader symbol that data.binance_symbol stands for
+host = "demo.ctraderapi.com"
+port = 5035
+state_dir = "state/ax5m-bn"   # own journal, KILL/PAUSE/PARITY_OK, kill baseline, risk counters
+log_dir = "logs/ax5m-bn"
+
+[instance]
+name = "ax5m-bn"           # cTrader label on every order (so on its positions) and clientOrderId prefix
+timeframe = "5m"           # 5-minute bars, 240 min POC window, z over 48 bars (as ax5m)
+# never set claim_unlabelled or the 5-minute bot's labels here: config validation refuses them
+
+[aliases]
+BTCUSD = ["BTCUSD.pro", "BITCOIN"]
+
+[strategy]                 # = ax5m
+entry_z = 1.0
+vol_shrink_z = 2.0
+confirm_range = "off"
+exec = "taker"
+limit_ttl_s = 120
+rollover_same_side = true
+exit_mode = "taker"
+stop_k = 4.0               # stop = max(4 x per-5-minute sigma (Binance bar vol, relative) x cTrader mid,
+                           # 3 x cTrader spread, broker min)
+grace_s = 2
+warmup_hours = 9           # the warm-up reads max(this, 150 bars x 5 min + 240 min) = 16.5 h; QuestDB keeps <= 23 h
+
+[risk]
+base_size_x_min = 2
+max_positions = 1          # one symbol
+max_trades_day = 100       # ax5m: 200 for two symbols
+max_orders_min = 10
+daily_loss_pct = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+daily_loss_bps = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10
+flat_before_close_min = 2
+spread_guard_x_median = 2.0  # cTrader quote spread vs the median of the cTrader quotes' per-slot spread medians
+                             # (last 48 slots, venue_spread.py), NOT the Binance bars' spread
+stale_s = 30
+reject_breaker = [3, 10]
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"
+daily_reset_tz = "UTC"
+
+[data]                     # signal data: Binance BTCUSDT from local QuestDB (qdb_binance_source.py)
+source = "questdb_binance"
+binance_symbol = "BTCUSDT"   # bn_book_ticker rows of this symbol -> 10 s buckets for cTrader BTCUSD
+qdb_url = "http://127.0.0.1:9000"
+grace_s = 3                # = ax5m (QuestDB lag measured 0.1-0.5 s: could go lower after a week of data)
+retry_s = 2
+retries = 3
+deadline_s = 10
+timeout_s = 10             # per QuestDB query (a slot fetch is ~0.5 s; the warm-up runs 17 hourly queries)
+freshness_s = 15           # watermark older than slot_end - 15 s = "qdb_stale" (no entries)
+gap_max_s = 60             # > 60 s without a bucket in the 240 min window = "qdb_gap" (no entries)
+
+[kill]                     # this instance's own P&L only (its journal, its labelled positions)
+enabled = true
+max_loss = 500
+profit_target = 1000
+profit_action = "kill"
+daily_max_loss = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+check_interval_s = 5
