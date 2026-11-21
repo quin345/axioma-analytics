@@ -32,6 +32,18 @@ def pick(sources: dict, spec: str | None) -> dict:
     return out
 
 
+def present(sources: dict) -> dict:
+    """Leave out QuestDB sources whose table is gone (P9: ct_tick and ct_backfill_log are Fabric-only). Their
+    Fabric tables stay as they are; `load` has nothing to copy and `verify` has no source to compare with."""
+    out = {}
+    for k, v in sources.items():
+        if v.exists():
+            out[k] = v
+        else:
+            log(f"skipped {k}: source table absent (Fabric-only since P9)")
+    return out
+
+
 def default_until() -> dt.datetime:
     return floor_hour(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
 
@@ -61,7 +73,7 @@ def main(argv=None) -> int:
 
     cfg = load_config()
     log(f"target: {cfg.redacted()}")
-    sources = pick(build_sources(), a.tables)
+    sources = present(pick(build_sources(), a.tables))
     until = parse_ts(a.until) if a.until else None
     fab = Fabric(cfg, log)
     t0 = time.time()

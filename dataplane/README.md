@@ -25,6 +25,10 @@ dataplane/
   kql.py          read-only Kusto client for the P5 tools (settings from the repo .env)
   fabric_shipper.py  P4: durable consumers MD_BINANCE + OPS -> Fabric market.* (python -m dataplane.fabric_shipper)
   check_p4.py     P4: gate checker QuestDB bn_* vs Fabric market.* hourly (python -m dataplane.check_p4)
+  p9.py           P9: retention rule, Fabric coverage check, QuestDB admin client (dry-run safe), table registry
+  qdb_retention.py  P9: wall-clock backstop + Fabric-checked whole-table drops (python -m dataplane.qdb_retention)
+  qdb_recreate.py P9: rebuild one table as PARTITION BY HOUR TTL 23 HOURS WAL (python -m dataplane.qdb_recreate)
+  check_p9.py     P9: gate checker (python -m dataplane.check_p9)
   tools/          provision, status, soak, restart-test
   tests/          offline pytest (no NATS needed); golden samples in tests/golden/
 ```
@@ -81,7 +85,7 @@ Limits (conf): `max_file_store` 200 GB (streams reserve 163 GB, MD_BINANCE 150 G
 | `binance.mark_price` | MD_BINANCE | `<SYMBOL>:<E>` | `bn_mark_price` |
 | `binance.depth_snapshot` | MD_BINANCE | `<SYMBOL>:<lastUpdateId>:<ts_recv>` | `bn_depth_snapshot` (one row per level, top 5 per side) |
 | `binance.book_l5` | MD_BINANCE | `<SYMBOL>:<u>` | `bn_book_l5` (top 5 levels, derived by the collector, only when they changed) |
-| `binance.collector_event` | OPS | `<symbol>:<kind>:<ts_recv>` | `bn_collector_event` (`ops_collector_event` after P9) |
+| `binance.collector_event` | OPS | `<symbol>:<kind>:<ts_recv>` | `bn_collector_event` (the planned rename to `ops_collector_event` is not part of the P9 build) |
 | `ctrader.depth` | MD_CTRADER | `<account>-<symbolId>-<eventSeq>` (= `eventId`) | `ct_depth` |
 | `ctrader.spot` | MD_CTRADER | `<account>-<symbolId>-<ts_exch_ms>-<seq>` | `ct_spot` |
 
@@ -569,6 +573,192 @@ venv/bin/python -m dataplane.check_p5 --since <cutover + 1 min> --hours 1 --base
   `sudo systemctl start ctrader-collector@...`. To re-enable the forwarder later, repeat (d) with a new ES_FROM_SEQ.
 - qdb-writer: `WRITER_CONSUMERS=MD_BINANCE:qdb_writer,OPS:qdb_writer` in `/etc/dataplane/qdb-writer.env` and a
   restart stops the ct tables (the stream keeps the messages 72 h).
+
+## P9: QuestDB is a <= 24 h hot store
+
+Decision D8 (owner, 2026-11-21): every QuestDB table is `PARTITION BY HOUR TTL 23 HOURS WAL`, plus a wall-clock
+backstop. History lives permanently in Fabric SQL `axioma-research` (`market.*`, `trading.*`).
+
+**The retention rule** (`p9.py`). A partition goes once it *ends* at or before `now - 23 h`: every row younger than
+23 h is always there (the webapp's `QUESTDB_HORIZON_HOURS = 23`, the ax5m-bn warm-up of 16.5 h and the research
+loaders' 20 h Fabric switch rely on it), and no row is older than 24 h plus one backstop period. TTL does this on
+every commit (U5); the backstop does it for tables that get no commits (at_* over a weekend, dp_gap, ct_* while
+the market is closed).
+
+**Backstop** `python -m dataplane.qdb_retention [--dry-run] [--tables ...] [--json]`, run every 10 minutes by
+`deploy/dataplane-qdb-retention.timer`. Per table (default list `p9.RETENTION_TABLES`: bn_*, ct_depth, ct_spot,
+at_*, dp_*; absent tables are skipped):
+
+- X = `floor(now - 23 h)` to the table's partition unit; for HOUR partitions this selects the same partitions as
+  `DROP PARTITION WHERE ts < dateadd('h', -24, now())` (QuestDB compares X with the partition *start*, U5; an aligned
+  X never cuts a partition, so exactly the rows `ts < X` go). On DAY/MONTH tables (not recreated yet) it keeps more.
+- Fabric coverage before anything is dropped: per hour of the partitions to drop, `count(Fabric) >= count(QuestDB)`
+  (`p9.COVERAGE`: `market.<t>` for bn_* / ct_*, `trading.<t>` for at_*, nothing for the writer's dp_* metrics;
+  `QDB_RETENTION_COVERAGE=table=schema.table|none,...` overrides). Coverage short, Fabric unreachable, WAL suspended
+  or an unknown table: the table is **refused** (not touched), the others still run, exit 1 (unit "failed").
+- `ALTER TABLE t DROP PARTITION WHERE ts < 'X'`, wait for the WAL apply, verify the oldest partition is at X or later,
+  log partitions, rows and range. `--dry-run` runs every check and prints the statements.
+
+`--drop-table T` drops a retired table whole after a Fabric coverage check of its whole range (`--unit day` default for
+ct_tick / ct_backfill_log): only `<t>_old`, `<t>_v2`, `<t>_p9new`, `bn_depth_update`, `bn_book_l2`, `ct_tick`,
+`ct_backfill_log`; live tables are refused. For ct_* it holds the backfill cron's lock
+(`/run/lock/axioma-ctrader-backfill.lock`) and refuses if the row count changes during the check.
+
+**Recreate** `python -m dataplane.qdb_recreate --table T [--step copy|swap|all] [--dry-run]`. The partition unit cannot
+be changed with ALTER, so the table is rebuilt from its own `SHOW CREATE TABLE` (same columns, types, symbol options and
+DEDUP keys; only the PARTITION clause changes), keeping the hours the TTL keeps (from `floor_hour(now - 23 h)`):
+
+- `copy` (writer may run; DEDUP tables only): `CREATE TABLE T_p9new (...) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP ...`,
+  then one `INSERT INTO T_p9new SELECT ... FROM T WHERE <one hour>` per hour.
+- `swap` (writer stopped: `systemctl is-active dataplane-qdb-writer` must not say active; at_*: the tool holds the
+  trade-warehouse cron's flock, the cron skips one 5-minute run): waits for T's WAL, compares hourly counts T vs T_p9new
+  for every hour the TTL keeps, re-copies hours that changed since the copy (DEDUP absorbs the overlap), compares again
+  (must be equal), then `RENAME TABLE T TO T_old; RENAME TABLE T_p9new TO T` (the first rename is undone if the second
+  fails) and checks T is HOUR TTL 23 WAL.
+- `all` = copy + swap with the writer stopped from the start (small tables, at_*, tables without DEDUP: dp_visibility,
+  dp_writer_event).
+- Re-running a finished table prints "already ... nothing to do" (exit 0). The rows older than 23 h stay in `T_old`
+  until `qdb_retention --drop-table T_old`.
+
+The writer pause is safe because the bus retains every message (72 h) and the durable consumer resumes from its cursor;
+collectors and the fabric-shipper are not touched. Code that (re)creates tables now creates the P9 shape:
+`binance_collector/schema.py` (all bn_*), the writer's dp_* DDL, `trade_warehouse sync` (at_*).
+
+**Other P9 changes.** `trade_warehouse sync` sends QuestDB only journal rows of the last 24 h (`--qdb-horizon-h`,
+env `TW_QDB_HORIZON_H`, 0 = all; otherwise an instance with no row in 23 h would re-send its whole journal every
+5 minutes, since its high-water mark comes from QuestDB); the Fabric leg is unchanged. `trade_warehouse scorecard`
+reads Fabric by default (env `TW_SCORECARD_SOURCE`); the P7a `scorecard-compare` gate is pre-P9 only. The cTrader
+backfill resolves an unset `BACKFILL_QDB` to "on only while QuestDB has ct_tick" (the owner's cron line is unchanged
+and stops writing QuestDB once ct_tick is dropped; `BACKFILL_QDB=1` would create it again). `tools.fabric_sink load`
+never replaces a QuestDB slice with fewer rows than Fabric holds and skips tables that left QuestDB.
+
+**Gate** `python -m dataplane.check_p9 [--days 7] [--slack-min 10] [--allow-retired] [--checks ...]`, exit 0/1/2:
+`shape` (HOUR TTL 23 WAL), `age` (oldest partition starts < 24 h + slack ago), `retired` (ct_tick, ct_backfill_log,
+legacy, `_v2`, `_old`, `_p9new` gone), `coverage` (hours still in QuestDB: Fabric has at least as many rows; continuous
+streams bn_book_ticker / bn_agg_trade / bn_book_l5 / bn_mark_price: no empty Fabric hour before QuestDB's oldest hour
+in the last `--days`), `readers` (bots on `questdb_*` need <= 23 h and QuestDB holds it for their symbol; kql bots are
+unaffected; webapp horizon and research Fabric switch <= 23 h), `writers` (DDL in code is HOUR TTL 23; backfill
+default off without ct_tick), `timer` (dataplane-qdb-retention.timer active).
+
+## DEPLOY (P9)
+
+Prerequisites (section 10 gate): P1 verified, P4 (and P5 for ct_*) live >= 7 days with zero gaps, all of P7 merged; the
+D10 freeze of the sealed confirmation's live window is done (`research/binance_wide/freeze_extract.py freeze` up to
+the last complete hour, then `... verify`). The branch is merged on main; merging installs and starts nothing, but the
+trade-warehouse cron runs the new sync code from its next tick (24 h horizon for the QuestDB leg, harmless before the
+recreate). All commands as root from `/root/axioma-analytics`. The collectors must be bus-only (a collector writing
+QuestDB directly could re-create a table by ILP during a swap):
+
+```bash
+grep -H '^SINK' /etc/binance-collector/*.env                      # every line SINK=bus
+q() { curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=$1"; echo; }    # read helper used below
+```
+
+**1. Verify Fabric coverage (read-only; every command must pass)**
+
+```bash
+venv/bin/python -m dataplane.check_p4 --hours 72                              # bn_* hourly QuestDB = Fabric
+venv/bin/python -m dataplane.check_p9 --checks coverage,readers,writers --allow-retired
+venv/bin/python -m tools.fabric_sink verify --tables market.ct_tick,market.ct_backfill_log   # both OK, exit 0
+venv/bin/python -m dataplane.qdb_retention --dry-run                          # backstop plan, every table covered
+for t in bn_book_ticker_v2 bn_agg_trade_v2 bn_depth_snapshot_v2 bn_book_l5_v2 bn_mark_price_v2 bn_collector_event_v2 \
+         bn_book_l2 bn_book_l2_v2 bn_depth_update bn_depth_update_v2 ct_tick ct_backfill_log; do
+  venv/bin/python -m dataplane.qdb_retention --drop-table $t --dry-run; done     # every one "-> covered"
+```
+
+**2. Recreate the tables, one by one** (`--dry-run` first for any table you are unsure about)
+
+(a) qdb-writer tables: copy while the writer runs, then ONE short writer stop for all swaps (about a minute per
+table: WAL wait, two hourly count queries, the re-copy of the last hour, two renames). bn_book_ticker last: ax5m-bn
+reads it, so do the stop while ax5m-bn is flat (a slot that closes during the stop is skipped as stale data).
+bn_book_l5, ct_depth and ct_spot already have the P9 shape (the tool says "nothing to do").
+
+```bash
+W="bn_mark_price bn_collector_event bn_depth_snapshot bn_agg_trade dp_gap bn_book_ticker"
+for t in $W; do venv/bin/python -m dataplane.qdb_recreate --table $t --step copy || break; done
+sudo systemctl stop dataplane-qdb-writer
+for t in $W; do venv/bin/python -m dataplane.qdb_recreate --table $t --step swap || break; done
+for t in dp_visibility dp_writer_event; do venv/bin/python -m dataplane.qdb_recreate --table $t --step all || break; done
+sudo systemctl start dataplane-qdb-writer                                    # ALWAYS, also after an abort
+journalctl -u dataplane-qdb-writer -n 20 --no-pager | grep -E "tables ready|metrics"   # num_pending back to ~0
+q "select table_name, partitionBy, ttlValue, ttlUnit from tables() order by table_name"
+```
+
+A swap that aborts renames nothing for that table (the message says why); tables swapped before it are done. Start
+the writer, fix the cause, and in the next stop window run `--step swap` again for the rest (a leftover `T_p9new` is
+re-used; `qdb_retention --drop-table T_p9new` discards it to start over).
+
+(b) at_* (written by the 5-minute cron: the tool holds its flock, so nothing is stopped; the cron skips one tick):
+
+```bash
+for t in at_run at_signal at_order at_fill at_trade at_risk_event at_transition at_bar at_schema_version; do
+  venv/bin/python -m dataplane.qdb_recreate --table $t --step all || break; done
+```
+
+**3. Enable the backstop**
+
+```bash
+sudo cp deploy/dataplane-qdb-retention.service deploy/dataplane-qdb-retention.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now dataplane-qdb-retention.timer
+sudo systemctl start dataplane-qdb-retention; journalctl -u dataplane-qdb-retention -n 40 --no-pager
+systemctl list-timers dataplane-qdb-retention.timer
+```
+
+**4. Drop `_old`, `*_v2` and the legacy tables** (after the new tables have run for a day; each drop re-checks Fabric
+coverage of the whole table and refuses if Fabric is short; dp_*_old have no Fabric copy by design)
+
+```bash
+q "select table_name from tables() where table_name like '%_old' or table_name like '%_v2'"     # the list to drop
+for t in bn_mark_price_old bn_collector_event_old bn_depth_snapshot_old bn_agg_trade_old dp_gap_old bn_book_ticker_old \
+         dp_visibility_old dp_writer_event_old at_run_old at_signal_old at_order_old at_fill_old at_trade_old \
+         at_risk_event_old at_transition_old at_bar_old at_schema_version_old \
+         bn_book_ticker_v2 bn_agg_trade_v2 bn_depth_snapshot_v2 bn_book_l5_v2 bn_mark_price_v2 bn_collector_event_v2 \
+         bn_book_l2 bn_book_l2_v2 bn_depth_update bn_depth_update_v2; do
+  venv/bin/python -m dataplane.qdb_retention --drop-table $t || break; done     # "absent" for names that never existed
+```
+
+**5. Drop ct_tick and ct_backfill_log** (Fabric-only from now; the tool holds the backfill cron's lock, so it waits for a
+running backfill)
+
+```bash
+venv/bin/python -m tools.fabric_sink verify --tables market.ct_tick,market.ct_backfill_log   # OK again, just before
+venv/bin/python -m dataplane.qdb_retention --drop-table ct_tick
+venv/bin/python -m dataplane.qdb_retention --drop-table ct_backfill_log
+# the next 03:23 backfill (cron unchanged) logs: "BACKFILL_QDB unset: QuestDB ct_tick absent (P9), QuestDB target off"
+grep -E "BACKFILL_QDB|targets:" /var/log/axioma/ctrader-backfill.log | tail -2                # targets: fabric
+```
+
+**6. Gate**
+
+```bash
+venv/bin/python -m dataplane.check_p9; echo exit=$?                          # 0 = PASS
+```
+
+Then section 10's last condition: bots fine for a week (ax5m-bn: no rise in `qdb_error` / skipped slots).
+
+**Rollback**
+
+- Backstop off: `sudo systemctl disable --now dataplane-qdb-retention.timer`.
+- Stop the eviction of one table without a rebuild (HOUR partitions stay, data accumulates again from now on; the
+  older history is in Fabric): `q "ALTER TABLE T SET TTL 0 HOURS"` (U5: works on WAL tables).
+- Undo one swap while `T_old` still exists (writer stopped; at_*: right after a cron tick):
+
+  ```bash
+  sudo systemctl stop dataplane-qdb-writer
+  q "RENAME TABLE 'T' TO 'T_p9bad'"
+  q "RENAME TABLE 'T_old' TO 'T'"
+  q "INSERT INTO T SELECT * FROM T_p9bad WHERE ts >= '2026-11-22T10:00:00.000000Z'"   # from the hour of the swap
+  sudo systemctl start dataplane-qdb-writer
+  venv/bin/python -m dataplane.qdb_retention --drop-table T_p9bad          # later, coverage-checked
+  ```
+
+  The columns are in the same order (the new table was built from SHOW CREATE TABLE). DEDUP tables absorb an overlap;
+  for dp_visibility / dp_writer_event start the INSERT exactly at the swap time.
+- at_* complete again from the journals: `venv/bin/python -m tools.trade_warehouse sync --qdb-horizon-h 0 --no-fabric`.
+- ct_tick back in QuestDB: `BACKFILL_QDB=1 FROM=2025-12-11 tools/ctrader_backfill/run_all.sh` re-creates it and
+  re-fetches from the cTrader API (hours; research reads Fabric `market.ct_tick` anyway).
+- Code: revert the merge. The DDL changes only affect tables created afterwards; `TW_SCORECARD_SOURCE=questdb` and
+  `TW_QDB_HORIZON_H=0` restore the old scorecard / sync behaviour.
 
 ## Tests
 

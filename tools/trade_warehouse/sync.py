@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -38,6 +39,9 @@ from .questdb import QuestDB, QuestDBError, ilp_line
 log = logging.getLogger("trade_warehouse.sync")
 
 RESERVED = ("ts", "instance", "timeframe", "run_mode")
+# P9 (docs/DATA_PLATFORM.md section 3.3, D8): QuestDB at_* hold the last day only (execution monitoring); the
+# permanent copy is Fabric trading.* (fabric_sync.py). CLI default --qdb-horizon-h 24 (see Syncer.horizon_ms).
+AT_PARTITION = "PARTITION BY HOUR TTL 23 HOURS WAL"
 
 
 @dataclass(frozen=True)
@@ -86,11 +90,17 @@ class TableResult:
 
 
 class Syncer:
-    def __init__(self, db: QuestDB, prefix: str = "", window_ms: int = 6 * 3_600_000, batch: int = 2000):
+    def __init__(self, db: QuestDB, prefix: str = "", window_ms: int = 6 * 3_600_000, batch: int = 2000,
+                 horizon_ms: Optional[int] = None, now_ms=None):
         self.db = db
         self.prefix = prefix              # tests use a throwaway prefix
         self.window_ms = window_ms        # re-read this much before the newest synced ts (mutable tables)
         self.batch = batch
+        # P9: QuestDB keeps 23 h (TTL), so rows older than horizon_ms are never sent (they would be evicted in the
+        # same commit). Without it an instance with no row in the last 23 h has no high-water mark left in QuestDB
+        # and its whole journal would be re-sent every 5 minutes. None = no limit (tests, a full rebuild).
+        self.horizon_ms = horizon_ms
+        self.now_ms = now_ms or (lambda: int(time.time() * 1000))
 
     def tname(self, spec: Spec) -> str:
         return f"{self.prefix}{spec.table}"
@@ -103,7 +113,7 @@ class Syncer:
         if not have:
             key_defs = ", ".join(f"{qname(k)} {qtype(jcols.get(k, 'TEXT'))}" for k in spec.keys)
             self.db.exec(f"CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, instance SYMBOL, timeframe SYMBOL, "
-                         f"run_mode SYMBOL, {key_defs}) TIMESTAMP(ts) PARTITION BY MONTH WAL "
+                         f"run_mode SYMBOL, {key_defs}) TIMESTAMP(ts) {AT_PARTITION} "
                          f"DEDUP UPSERT KEYS(ts, instance, {', '.join(qname(k) for k in spec.keys)})")
             have = self.db.columns(t)
         lower = {c.lower(): ty for c, ty in have.items()}
@@ -125,6 +135,15 @@ class Syncer:
             return None
 
     def _where(self, spec: Spec, conn, instance: str, jcols: dict) -> tuple[str, tuple]:
+        where, args = self._hwm_where(spec, conn, instance, jcols)
+        cols = [c for c in spec.ts_cols if c in jcols]
+        if self.horizon_ms is None or not cols:
+            return where, args
+        expr = f'"{cols[0]}"' if len(cols) == 1 else "COALESCE(" + ", ".join(f'"{c}"' for c in cols) + ")"
+        cond = f"{expr} >= ?"
+        return (f"({where}) AND {cond}" if where else cond), (*args, self.now_ms() - self.horizon_ms)
+
+    def _hwm_where(self, spec: Spec, conn, instance: str, jcols: dict) -> tuple[str, tuple]:
         if spec.mode == "append" and "id" in jcols:
             hw = self._hwm(spec, instance, "max(id)")
             top = conn.execute(f'SELECT MAX(id) FROM "{spec.journal}"').fetchone()[0]

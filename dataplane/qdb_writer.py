@@ -50,11 +50,11 @@ log = logging.getLogger("dataplane.qdb_writer")
 
 DP_DDL = {
     "dp_gap": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, src SYMBOL, run SYMBOL, from_pseq LONG, "
-               "to_pseq LONG) TIMESTAMP(ts) PARTITION BY DAY WAL DEDUP UPSERT KEYS(ts, src, run, from_pseq)"),
+               "to_pseq LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(ts, src, run, from_pseq)"),
     "dp_visibility": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, target SYMBOL, recv_ts TIMESTAMP, "
-                      "latency_us LONG) TIMESTAMP(ts) PARTITION BY DAY WAL"),
+                      "latency_us LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL"),
     "dp_writer_event": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, kind SYMBOL, detail STRING) "
-                        "TIMESTAMP(ts) PARTITION BY DAY WAL"),
+                        "TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL"),
 }
 
 # Visibility probe: logical table -> (natural-key column, symbol columns); with ts they find one row.

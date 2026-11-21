@@ -33,6 +33,10 @@ class Source:
     sum_col: Optional[str] = None
     group_cols: tuple = ()      # extra GROUP BY columns for verify (archive: symbol, kind)
     pk: tuple = ()              # PRIMARY KEY columns of the target (empty = heap)
+    never_shrink: bool = False  # loader: never replace a slice with fewer rows than the target holds
+
+    def exists(self) -> bool:
+        return True
 
     def describe(self) -> list[Col]: ...
     def plan(self, until: dt.datetime) -> list[Slice]: ...
@@ -41,6 +45,14 @@ class Source:
 
 
 class QuestSource(Source):
+    # QuestDB is a 23 h hot store after P9 (TTL + qdb_retention): a slice that shrank was evicted, not deleted at
+    # the source, so the Fabric copy is the only one left and must never be replaced by fewer rows.
+    never_shrink = True
+
+    def exists(self) -> bool:
+        """False once the table left QuestDB (ct_tick, ct_backfill_log after P9): Fabric-only, nothing to load."""
+        return bool(self.q.rows(f"select table_name from tables() where table_name = '{self.table}'"))
+
     def __init__(self, qdb: QuestDB, table: str, schema: str, gran: str = "day", description: str = ""):
         self.q, self.table, self.gran = qdb, table, gran
         self.schema = schema

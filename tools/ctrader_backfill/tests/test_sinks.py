@@ -138,7 +138,7 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual([x.name for x in s.sinks], ["fabric"])
 
     def test_fabric_off_gives_qdb_only_and_none_is_an_error(self):
-        with mock.patch.dict(os.environ, {"BACKFILL_FABRIC": "0"}):
+        with mock.patch.dict(os.environ, {"BACKFILL_FABRIC": "0", "BACKFILL_QDB": "1"}):
             self.assertEqual([x.name for x in build_sinks("http://x").sinks], ["questdb"])
         with mock.patch.dict(os.environ, {"BACKFILL_FABRIC": "0", "BACKFILL_QDB": "0"}):
             with self.assertRaises(ValueError):

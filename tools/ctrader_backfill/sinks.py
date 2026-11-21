@@ -2,7 +2,7 @@
 
 Fabric `market.ct_tick` is the primary target; QuestDB `ct_tick` is optional while it still exists (dropped in P9):
     BACKFILL_FABRIC=0   no Fabric writes (QuestDB only; default on)
-    BACKFILL_QDB=0      no QuestDB writes (default on)
+    BACKFILL_QDB=0      no QuestDB writes; =1 force them; unset = auto: on only while QuestDB has ct_tick (off after P9)
 
 Fabric's PRIMARY KEY (ts, broker, symbol_id, side, price) WITH (IGNORE_DUP_KEY = ON) makes a re-run harmless. To
 *report* it, `FabricSink.write_ticks` counts the rows of the (broker, symbol_id, side, UTC day) slice before and
@@ -146,7 +146,34 @@ def build_sinks(questdb_url: str, fabric_cfg=None):
         from tools.fabric_sink.config import load_config
         from tools.fabric_sink.db import Fabric
         out.append(FabricSink(Fabric(fabric_cfg or load_config(), log.info)))
-    if env_on("BACKFILL_QDB"):
+    if qdb_enabled(questdb_url):
         from .ilp import QuestDB
         out.append(QuestSink(QuestDB(questdb_url)))
     return Sinks(out)
+
+
+def _qdb_has_tick(questdb_url: str) -> bool:
+    import requests
+    r = requests.get(questdb_url.rstrip("/") + "/exec", timeout=10,
+                     params={"query": "SELECT table_name FROM tables() WHERE table_name = 'ct_tick'"})
+    r.raise_for_status()
+    return bool(r.json().get("dataset"))
+
+
+def qdb_enabled(questdb_url: str, env=None, probe=None) -> bool:
+    """Whether to write QuestDB ct_tick. BACKFILL_QDB set: as set (0/false/no/off = off). Unset: AUTO, on only
+    while QuestDB still has the ct_tick table. P9 drops it (history is Fabric-only), and the auto default keeps the
+    owner-installed cron line unchanged: without it the QuestDB sink would CREATE ct_tick again on the next run.
+    QuestDB unreachable in auto mode = off (Fabric is the primary target)."""
+    e = os.environ if env is None else env
+    v = e.get("BACKFILL_QDB")
+    if v is not None:
+        return v.strip().lower() not in ("0", "false", "no", "off", "")
+    try:
+        on = (probe or _qdb_has_tick)(questdb_url)
+    except Exception as exc:                 # noqa: BLE001
+        log.warning("BACKFILL_QDB unset and QuestDB not reachable (%s): QuestDB target off", type(exc).__name__)
+        return False
+    log.info("BACKFILL_QDB unset: QuestDB ct_tick %s, QuestDB target %s", "present" if on else "absent (P9)",
+             "on" if on else "off")
+    return on

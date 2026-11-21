@@ -164,3 +164,45 @@ def test_live_questdb_idempotent_and_schema_tolerant(state):
                 db.exec(f"DROP TABLE IF EXISTS {prefix}{sp.table}")
             except Exception:
                 pass
+
+
+def test_qdb_horizon_sends_only_recent_rows(state):
+    """P9: QuestDB at_* keep 23 h, so the QuestDB leg sends only rows of the last horizon (by the table's ts)."""
+    root, _, b = state
+    t0 = 1_795_000_060_000
+    now = t0 + 2 * 600_000 + 70_000
+    db = FakeQuestDB()
+    s = Syncer(db, horizon_ms=610_000, now_ms=lambda: now)          # cutoff t0 + 660 000
+    s.sync(js.discover(root))
+    c = counts(db, "axB")
+    assert c["at_trade"] == 2            # exit_ms of trades 1 and 2 are after the cutoff, trade 0 is not
+    assert c["at_fill"] == 1             # fills at ts + 2.5 s: only trade 2's
+    assert c.get("at_run", 0) == 0       # the run started long before
+    add_trade(b, 3)                      # append-only tables stay incremental under the horizon
+    res = s.sync(js.discover(root))["axB"]
+    assert res["trades"].read == 1 and counts(db, "axB")["at_trade"] == 3
+
+
+def test_qdb_horizon_where_clause_combines_with_the_high_water_mark():
+    from tools.trade_warehouse.sync import SPEC_BY_JOURNAL
+    s = Syncer(FakeQuestDB(), horizon_ms=1000, now_ms=lambda: 5000)
+    s._hwm_where = lambda spec, conn, inst, jcols: ("id > ?", (7,))
+    w, args = s._where(SPEC_BY_JOURNAL["trades"], None, "axB", dict(id="INT", exit_ms="INT", entry_ms="INT"))
+    assert w == '(id > ?) AND COALESCE("exit_ms", "entry_ms") >= ?' and args == (7, 4000)
+    s._hwm_where = lambda spec, conn, inst, jcols: ("", ())
+    w, args = s._where(SPEC_BY_JOURNAL["fills"], None, "axB", dict(id="INT", ts_ms="INT"))
+    assert w == '"ts_ms" >= ?' and args == (4000,)
+    assert Syncer(FakeQuestDB())._where(SPEC_BY_JOURNAL["runs"], None, "axB", dict(started_ms="INT")) == ("", ())
+
+
+def test_at_tables_are_created_hour_ttl():
+    from tools.trade_warehouse.sync import AT_PARTITION
+    seen = []
+
+    class Rec(FakeQuestDB):
+        def exec(self, sql):
+            seen.append(sql)
+            return super().exec(sql)
+    Syncer(Rec()).ensure_table(SPECS[3], dict(id="INTEGER", ts_ms="INTEGER"))
+    assert AT_PARTITION == "PARTITION BY HOUR TTL 23 HOURS WAL"
+    assert any("TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP" in q for q in seen), seen

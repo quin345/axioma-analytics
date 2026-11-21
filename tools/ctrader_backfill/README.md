@@ -40,7 +40,7 @@ stay in `ct_tick` (and in Fabric) as history, and the daily top-up only fetches 
 
 ## Targets (P7b)
 `sinks.py`: Fabric first, then QuestDB. `BACKFILL_FABRIC=0` / `BACKFILL_QDB=0` switch a target off (at least one
-must stay on; QuestDB `ct_tick` is dropped in P9, then set `BACKFILL_QDB=0`). Fabric's PRIMARY KEY
+must stay on). `BACKFILL_QDB` unset = auto: the QuestDB target is on only while QuestDB still has `ct_tick`; P9 drops it, so the cron line needs no change (`BACKFILL_QDB=1` would create it again). Fabric's PRIMARY KEY
 `(ts, broker, symbol_id, side, price)` WITH `IGNORE_DUP_KEY = ON` makes a re-run harmless; the run counts the rows of
 the (broker, symbol, side, UTC day) slice before and after each bulk insert and logs
 `rows=N inserted=I duplicate=D` per day/side (also in the `detail` of the Fabric `ct_backfill_log` row) and

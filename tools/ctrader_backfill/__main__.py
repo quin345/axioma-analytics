@@ -1,7 +1,8 @@
 """python -m tools.ctrader_backfill --env-file F [--from D --to D] [--sides bid,ask] [--expect-zero-new]
 
 Writes to Fabric market.ct_tick (primary) and, while it still exists, QuestDB ct_tick. Env: BACKFILL_FABRIC=0 /
-BACKFILL_QDB=0 switch a target off. The run reports rows inserted vs duplicate (Fabric); --expect-zero-new exits 3
+BACKFILL_QDB=0 switch a target off (BACKFILL_QDB unset = auto: QuestDB only while its ct_tick table exists, P9).
+The run reports rows inserted vs duplicate (Fabric); --expect-zero-new exits 3
 when anything new was inserted (the P7b gate: a re-run of an already loaded window adds nothing)."""
 import argparse
 import datetime as dt
