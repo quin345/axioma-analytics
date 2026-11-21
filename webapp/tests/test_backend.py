@@ -2596,6 +2596,219 @@ def test_load_symbols_refuses_a_non_numeric_symbol_id():
         raise AssertionError("a non-numeric symbol_id must be refused")
 
 
+# --- P7d: depth sources and the Fabric bars sink ----------------------------------------------
+
+import depth_source  # noqa: E402
+import bars_sink  # noqa: E402
+
+
+class FakeDepth(depth_source.DepthSource):
+    """Raw ct_depth rows: 3 events per 10 s bucket (offsets 0 s, 3.5 s, 7 s) from 09:00 to 10:10 UTC."""
+    name = "fake"
+
+    def __init__(self):
+        self.reads = []
+
+    def raw_rows(self, account, symbol_id, start, end):
+        from datetime import datetime, timedelta, timezone
+        self.reads.append((account, symbol_id, start, end))
+        out, base = [], datetime(2026, 11, 6, 9, 0, tzinfo=timezone.utc)
+        for i in range(70 * 6):
+            mid = 10000 + (i % 7) * 10
+            for k, off in enumerate((0.0, 3.5, 7.0)):
+                ts = base + timedelta(seconds=i * 10 + off)
+                if start <= ts < end:
+                    out.append({"ts": ts, "event_seq": i * 3 + k, "best_bid": mid - 25 + k,
+                                "best_ask": mid + 25 + k, "imbalance_ratio": float(k),
+                                "rel_spread": None, "rel_vwap_spread": None})
+        return out
+
+    def symbols(self, start, end):
+        return [{"broker": "icmarkets", "ctidTraderAccountId": "48449283", "symbolId": "136"}]
+
+    def first_tick(self):
+        from datetime import datetime, timezone
+        return datetime(2026, 11, 6, 9, 0, tzinfo=timezone.utc)
+
+
+def test_depth_source_buckets_match_the_kusto_shapes():
+    from datetime import datetime, timezone
+    src = FakeDepth()
+    a = datetime(2026, 11, 6, 10, 0, tzinfo=timezone.utc)
+    rows = src.series("1", "136", a, datetime(2026, 11, 6, 10, 1, tzinfo=timezone.utc), 10)
+    assert len(rows) == 6 and rows[0]["bucket"] == "2026-11-06T10:00:00+00:00"
+    first = rows[0]                                    # last book state = third event, mean of 0,1,2
+    assert first["events"] == 3 and first["imbalance_ratio"] == 1.0
+    i = 60 * 6
+    mid = 10000 + (i % 7) * 10
+    assert first["best_bid"] == mid - 25 + 2 and first["best_ask"] == mid + 25 + 2
+    assert first["timestamp"] == "2026-11-06T10:00:07+00:00"
+    ticks = src.ticks("1", "136", a, datetime(2026, 11, 6, 10, 0, 10, tzinfo=timezone.utc))
+    assert [t["epoch_ms"] % 10000 for t in ticks] == [0, 3500, 7000] and all(t["events"] == 1 for t in ticks)
+    assert ticks == sorted(ticks, key=lambda t: t["epoch_ms"])
+
+
+def test_export_flat_depth_source_equals_the_kusto_path():
+    """Rows from raw depth equal rows from the bucket reader fed the same buckets."""
+    import export_flat
+    from datetime import datetime, timedelta, timezone
+
+    class BucketReader:
+        """Kusto-shaped reader that returns the same buckets (computed independently of export_chunk)."""
+        def run(self, query):
+            src = FakeDepth()
+            a, b = datetime(2026, 11, 6, 9, 0, tzinfo=timezone.utc), datetime(2026, 11, 6, 10, 10, tzinfo=timezone.utc)
+            return (src.series("48449283", "136", a, b, 10) if "SERIES_RANGE" in query
+                    else src.ticks("48449283", "136", a, b))
+
+    cfg = app_module.cfg
+    ident = {"broker": "icmarkets", "ctid_trader_account": "48449283", "symbol_id": "136",
+             "symbol_name": None, "standardized_name": None, "asset_class": None}
+    end = datetime(2026, 11, 6, 10, 5, tzinfo=timezone.utc)
+    start_data = datetime(2026, 11, 6, 9, 0, tzinfo=timezone.utc)
+    src = FakeDepth()
+    [via_depth] = export_flat.export_chunk(cfg, src, ident, [end], start_data)
+    [via_kusto] = export_flat.export_chunk(cfg, BucketReader(), ident, [end], start_data)
+    assert via_depth == via_kusto and via_depth["events"] > 0
+    assert src.reads[0][2] == end - timedelta(minutes=240)
+
+
+def test_questdb_source_refuses_a_window_beyond_its_ttl():
+    from datetime import datetime, timedelta, timezone
+    qdb_src = depth_source.QuestDepth("http://127.0.0.1:1")
+    now = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
+    qdb_src.check_range(now - timedelta(hours=22), now, now)
+    try:
+        qdb_src.check_range(now - timedelta(hours=25), now, now)
+    except depth_source.DepthSourceError as exc:
+        assert "fabric" in str(exc)
+    else:
+        raise AssertionError("a window older than the TTL must be refused")
+    try:
+        qdb_src.raw_rows("1; DROP TABLE x", "136", now, now)
+    except depth_source.DepthSourceError:
+        pass
+    else:
+        raise AssertionError("non-numeric ids must be refused")
+
+
+class FakeFabric:
+    """DB-API stand-in for a Fabric connection; keeps a dict table keyed on the PK."""
+    def __init__(self, table_cols, fail=False):
+        self.cols, self.fail, self.rows, self.log, self.closed = table_cols, fail, {}, [], False
+        self._insert_cols = None
+
+    def cursor(self):
+        return self
+
+    def close(self):
+        self.closed = True
+
+    def fetchall(self):
+        return [(c,) for c in self.cols]
+
+    def execute(self, sql, params=()):
+        self.log.append(sql.split("(")[0].strip())
+        if self.fail and sql.startswith("INSERT"):
+            raise RuntimeError("boom")
+        if sql.startswith("INSERT"):
+            self._insert_cols = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+        if sql.startswith("DELETE"):
+            account, symbol, lo, hi = params
+            self.rows = {k: v for k, v in self.rows.items()
+                         if not (k[0] == account and k[1] == symbol and lo <= k[2] <= hi)}
+
+    def executemany(self, sql, payload):
+        self.execute(sql)
+        for values in payload:
+            row = dict(zip(self._insert_cols, values))
+            self.rows[(str(row["ctid_trader_account"]), str(row["symbol_id"]), row["slot_end"])] = row
+
+
+def test_bars_sink_upserts_by_key_and_reports_missing_columns():
+    import export_flat
+    tf = export_flat.TIMEFRAMES["5m"]
+    cols = list(tf.columns[:-1]) + ["computed_at"]                    # an older table without the last column
+    fake = FakeFabric(cols)
+    base = {c: None for c in tf.columns}
+    row = {**base, "slot_start": "a", "slot_end": "2026-11-06T10:05:00Z", "ctid_trader_account": "1",
+           "symbol_id": 136, "events": 5, "mid_open": float("nan")}
+    notes = []
+    assert bars_sink.write_rows([row], tf.columns, tf.table, "T1", lambda: fake, notes.append) == 1
+    assert bars_sink.write_rows([{**row, "events": 9}], tf.columns, tf.table, "T2", lambda: fake) == 1
+    [only] = fake.rows.values()
+    assert only["events"] == 9 and only["computed_at"] == "T2" and only["mid_open"] is None
+    assert fake.closed and notes and tf.columns[-1] in notes[0]
+    assert fake.log.count("DELETE FROM bars.metrics_5m WHERE ctid_trader_account = ? AND symbol_id = ? "
+                          "AND slot_end >= ? AND slot_end <= ?") == 2
+
+
+def test_export_flat_dual_sink_failure_does_not_break_sqlite():
+    import export_flat
+
+    path = _metrics_db()
+    cols = export_flat.TIMEFRAMES["5m"].columns + ["computed_at"]
+    good, bad = FakeFabric(cols), FakeFabric(cols, fail=True)
+    args = ["--start", "2026-11-06T10:00:00Z", "--end", "2026-11-06T10:10:00Z", "--fabric"]
+    with mock.patch.dict(os.environ, {"DB_PATH": path}):
+        assert export_flat.main(args, reader=FlatReader(), fabric_connect=lambda: good) == 0
+        conn = db_module.connect(path)
+        try:
+            lite = {(r["ctid_trader_account"], str(r["symbol_id"]), r["slot_end"]): r["computed_at"]
+                    for r in conn.execute("SELECT * FROM metrics_5m")}
+        finally:
+            conn.close()
+        assert set(good.rows) == set(lite) and len(lite) == 2
+        assert {r["computed_at"] for r in good.rows.values()} == set(lite.values())   # identical stamp
+        assert export_flat.main(args, reader=FlatReader(), fabric_connect=lambda: bad) == 0   # logged, not fatal
+        assert export_flat.main(args[:-1], reader=FlatReader(), fabric_connect=lambda: 1 / 0) == 0  # sink off
+    os.unlink(path)
+
+
+class _QdbStub(depth_source.DepthSource):
+    name = "stub"
+
+    def __init__(self, newest):
+        self.newest, self.reads = newest, []
+
+    def newest_tick(self, account, symbol_id, since):
+        return self.newest
+
+    def raw_rows(self, account, symbol_id, start, end):
+        self.reads.append((start, end))
+        return []
+
+
+def test_webapp_reads_questdb_only_when_switched_on_and_in_range():
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    fake = FakeReader()
+    with mock.patch.object(app_module, "reader", fake):
+        client = app_module.app.test_client()
+        # Default: no QuestDB source -> Kusto.
+        client.get("/api/series?symbol=136&account=48449283&minutes=60")
+        assert len(fake.calls) == 1
+        fake.calls.clear()
+        stub = _QdbStub(now - timedelta(minutes=5))
+        with mock.patch.object(app_module, "qdb", stub):
+            assert client.get("/api/series?symbol=136&account=48449283&minutes=60").status_code == 200
+            assert len(stub.reads) == 1 and not fake.calls
+            start, end = stub.reads[0]
+            assert end - start == timedelta(minutes=60)
+            # Window beyond the 23 h horizon, no account, or no recent tick: Kusto.
+            client.get("/api/series?symbol=136&account=48449283&minutes=1440")
+            client.get("/api/series?symbol=136&minutes=60")
+            assert len(stub.reads) == 1 and len(fake.calls) == 2
+            stub.newest = None
+            client.get("/api/series?symbol=136&account=48449283&minutes=60")
+            assert len(stub.reads) == 1 and len(fake.calls) == 3
+            # QuestDB failing falls back too.
+            stub.newest = now
+            with mock.patch.object(stub, "raw_rows", side_effect=depth_source.DepthSourceError("down")):
+                assert client.get("/api/series?symbol=136&account=48449283&minutes=60").status_code == 200
+            assert len(fake.calls) == 4
+
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:

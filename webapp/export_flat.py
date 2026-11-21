@@ -27,9 +27,16 @@ Usage (see docs/flat-export.md):
     python export_flat.py --coverage           # how much history the feed holds
     python export_flat.py --timeframe 1m --start 2026-11-10   # 1-minute bars -> metrics_1m
     python export_flat.py --timeframe 1h --start 2026-11-05   # 1-hour bars -> metrics_1h (15m, 30m likewise)
+
+Data platform (DATA_PLATFORM.md P7d), both off by default so the cron lines are unchanged:
+    EXPORT_FLAT_SOURCE=kusto|questdb|fabric   (or --source) where the raw depth comes from: Kusto `agg_dom`
+        (default), QuestDB `ct_depth` (live, window within 23 h) or Fabric `market.ct_depth` (backfill)
+    EXPORT_FLAT_FABRIC=1                      (or --fabric) also upsert the rows into Fabric `bars.metrics_<tf>`;
+        SQLite is written first and a Fabric failure is logged without failing the export
 """
 import argparse
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -38,7 +45,7 @@ from datetime import datetime, timedelta, timezone
 import analytics
 import db
 import queries
-from config import load_config
+from config import TRUE_VALUES, load_config
 
 
 
@@ -261,10 +268,17 @@ def load_mapping(db_path):
     return {(str(r["ctid_trader_account"]), str(r["symbol_id"])): r for r in rows}
 
 
+def _is_depth(reader):
+    """True for a depth_source (QuestDB / Fabric) instead of the Kusto reader."""
+    return getattr(reader, "is_depth_source", False)
+
+
 def instruments(reader, table, start, end, mapping):
     """Every (broker, account, symbol) that ticked in [start, end), enriched."""
     out, seen = [], set()
-    for row in reader.run(queries.symbols_range(table, start, end)):
+    listed = (reader.symbols(start, end) if _is_depth(reader)
+              else reader.run(queries.symbols_range(table, start, end)))
+    for row in listed:
         account, symbol_id = str(row["ctidTraderAccountId"]), str(row["symbolId"])
         if (account, symbol_id) in seen:
             continue
@@ -291,10 +305,15 @@ def export_chunk(cfg, reader, identity, ends, data_start=None, tf=DEFAULT_TIMEFR
     first_start = ends[0] - timedelta(minutes=tf.slot_minutes)
     lookback_start = ends[0] - timedelta(minutes=max(tf.vap_windows))
     symbol_id, account = identity["symbol_id"], identity["ctid_trader_account"]
-    series_raw = reader.run(queries.series_range(
-        cfg.table, symbol_id, lookback_start, ends[-1], BIN_SECONDS, account))
-    tick_rows = reader.run(queries.tick_times_range(
-        cfg.table, symbol_id, first_start, ends[-1], account))
+    if _is_depth(reader):
+        reader.check_range(lookback_start, ends[-1])
+        series_raw = reader.series(account, symbol_id, lookback_start, ends[-1], BIN_SECONDS)
+        tick_rows = reader.ticks(account, symbol_id, first_start, ends[-1])
+    else:
+        series_raw = reader.run(queries.series_range(
+            cfg.table, symbol_id, lookback_start, ends[-1], BIN_SECONDS, account))
+        tick_rows = reader.run(queries.tick_times_range(
+            cfg.table, symbol_id, first_start, ends[-1], account))
     return build_rows(identity, series_raw, tick_rows, ends, cfg.price_scale,
                       data_start or EPOCH, tf)
 
@@ -306,13 +325,26 @@ def _chunks(items, size):
 
 # --- Storage -----------------------------------------------------------------
 
-def write_rows(rows, db_path, tf=DEFAULT_TIMEFRAME):
+def write_rows(rows, db_path, tf=DEFAULT_TIMEFRAME, computed_at=None):
     """Upsert the rows into the timeframe's table in the local database. Returns the count."""
     conn = db.connect(db_path)
     try:
-        return db.save_metrics(conn, rows, tf.columns, table=tf.table)
+        return db.save_metrics(conn, rows, tf.columns, computed_at=computed_at, table=tf.table)
     finally:
         conn.close()
+
+
+def write_fabric(rows, tf, computed_at, connect=None):
+    """Second sink: the same rows into Fabric `bars.<table>`. Never raises: returns the count, or None on failure."""
+    try:
+        import bars_sink
+        count = bars_sink.write_rows(rows, tf.columns, tf.table, computed_at, connect=connect,
+                                     log=lambda m: print(m, file=sys.stderr))
+        print(f"wrote fabric bars.{tf.table} rows={count}")
+        return count
+    except Exception as exc:                        # the SQLite export already succeeded
+        print(f"ERR fabric bars.{tf.table}: {type(exc).__name__}: {str(exc)[:300]}", file=sys.stderr)
+        return None
 
 
 # --- Entry point -------------------------------------------------------------
@@ -340,11 +372,13 @@ def plan_range(args, now, tf=DEFAULT_TIMEFRAME):
 
 def feed_start(reader, table):
     """The feed's first tick: VAP windows reaching before it are flagged partial."""
+    if _is_depth(reader):
+        return reader.first_tick()
     first = coverage(reader, table).get("first_tick")
     return parse_time(first) if first else None
 
 
-def main(argv=None, reader=None):
+def main(argv=None, reader=None, fabric_connect=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--start", help="backfill from this UTC date/time (ISO)")
@@ -364,6 +398,13 @@ def main(argv=None, reader=None):
                         help="live mode: seconds to wait before reading (default VAP_GRID_DELAY)")
     parser.add_argument("--coverage", action="store_true",
                         help="print the feed's first/last tick and exit")
+    parser.add_argument("--source", choices=("kusto", "questdb", "fabric"),
+                        default=os.environ.get("EXPORT_FLAT_SOURCE", "").strip().lower() or "kusto",
+                        help="raw depth source: kusto agg_dom (default, env EXPORT_FLAT_SOURCE), "
+                             "questdb ct_depth (live, <= 23 h) or fabric market.ct_depth (backfill)")
+    parser.add_argument("--fabric", action="store_true",
+                        default=os.environ.get("EXPORT_FLAT_FABRIC", "").strip().lower() in TRUE_VALUES,
+                        help="also upsert the rows into Fabric bars.metrics_<tf> (env EXPORT_FLAT_FABRIC=1)")
     args = parser.parse_args(argv)
 
     tf = TIMEFRAMES[args.timeframe]
@@ -383,10 +424,16 @@ def main(argv=None, reader=None):
         return 0
 
     if reader is None:
-        from kusto_client import KustoReader
-        reader = KustoReader(cfg)
+        import depth_source
+        reader = depth_source.make_source(args.source, os.environ.get("QUESTDB_URL", "").strip() or None)
+        if reader is None:
+            from kusto_client import KustoReader
+            reader = KustoReader(cfg)
 
     if args.coverage:
+        if _is_depth(reader):
+            print(f"first_tick={reader.first_tick()} source={reader.name}")
+            return 0
         info = coverage(reader, cfg.table)
         print(f"first_tick={info.get('first_tick')} last_tick={info.get('last_tick')} "
               f"events={info.get('events')}")
@@ -432,8 +479,11 @@ def main(argv=None, reader=None):
             failures += 1
             print(f"ERR {label}: {exc}", file=sys.stderr)
 
-    written = write_rows(rows, cfg.db_path, tf)
+    computed_at = datetime.now(timezone.utc).isoformat()
+    written = write_rows(rows, cfg.db_path, tf, computed_at)
     print(f"wrote {tf.table} rows={written} ({cfg.db_path})")
+    if args.fabric and rows:
+        write_fabric(rows, tf, computed_at, fabric_connect)
     return 1 if targets and failures == len(targets) else 0
 
 
