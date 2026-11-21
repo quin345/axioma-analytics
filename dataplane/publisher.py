@@ -7,6 +7,11 @@ buffer in batches with JetStream publish acks:
 
 * every message is published with `Nats-Msg-Id = "<type>:<key>"`; a retry after a lost ack
   hits the server's duplicate window and is acknowledged as `duplicate` (counted, not an error);
+* up to `inflight_batches` batches are in flight at once (default 4): their messages are put on the
+  wire strictly in order by the single drain task, only the waiting for the acks overlaps. After any
+  failure no new batch starts; the in-flight ones finish and all failed messages go back to the
+  front of the buffer in pseq order, so a retry can arrive after later messages (a gap that fills
+  in as `late`) but never reorders anything that was acked;
 * when NATS is down, unreachable or slow the messages stay buffered and are retried with
   backoff, in order, with the same bytes;
 * only beyond `max_buffer_msgs` / `max_buffer_bytes` the OLDEST messages are dropped. pseq is
@@ -17,6 +22,7 @@ Not thread-safe: call from the event loop thread (see README for the Twisted bri
 """
 import asyncio
 import logging
+import os
 import time
 import uuid
 from collections import deque
@@ -78,12 +84,14 @@ class SendBuffer:
 class Publisher:
     def __init__(self, src, url=DEFAULT_URL, run=None, *, max_buffer_msgs=1_000_000,
                  max_buffer_bytes=768 * 1024 * 1024, batch=1000, ack_timeout=5.0,
-                 metrics=None, connector=None):
+                 metrics=None, connector=None, inflight_batches=None):
         self.src = src
         self.url = url
         self.run = run or uuid.uuid4().hex
         self.batch = batch
         self.ack_timeout = ack_timeout
+        self.inflight_batches = max(1, inflight_batches if inflight_batches is not None
+                                    else int(os.environ.get("BUS_INFLIGHT_BATCHES", 4)))
         self.metrics = metrics or Metrics()
         self.buffer = SendBuffer(max_buffer_msgs, max_buffer_bytes)
         self._connector = connector or self._connect
@@ -95,6 +103,8 @@ class Publisher:
         self._last_drop_log = 0.0
         self._disc = asyncio.Event()   # set while the nats connection is down
         self._inflight = 0         # messages taken from the buffer and awaiting acks
+        self._pending = deque()    # [(ack task, batch)] in flight, oldest first
+        self._failed = False       # an in-flight batch had failures: start nothing new until drained
 
     # -- producer API (sync, non-blocking) -------------------------------------
     def publish(self, type_, key, payload, *, ts_exch, ts_event=None, ts_recv, ts_exch_src=None,
@@ -197,46 +207,85 @@ class Publisher:
     async def _run(self):
         backoff = 0.5
         send_backoff = 0.1
-        while True:
-            if self._closing and not self.buffer and not self._inflight:
-                return
-            if self._conn is None:
-                try:
-                    self._conn = await self._connector()
-                    backoff = 0.5
-                except Exception as e:
-                    self.metrics.inc("connect_errors")
-                    log.warning("cannot connect to NATS (%r), %d buffered", e, len(self.buffer))
-                    await asyncio.sleep(backoff)
-                    backoff = min(backoff * 2, 5.0)
+        try:
+            while True:
+                if self._closing and not self.buffer and not self._pending:
+                    return
+                if self._conn is None:
+                    try:
+                        self._conn = await self._connector()
+                        backoff = 0.5
+                    except Exception as e:
+                        self.metrics.inc("connect_errors")
+                        log.warning("cannot connect to NATS (%r), %d buffered", e, len(self.buffer))
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, 5.0)
+                        continue
+                if self._reap():
+                    send_backoff = 0.1          # batches finished, none failed
+                if self._failed:
+                    # let the other in-flight batches settle, then retry everything that failed, in order
+                    if self._pending:
+                        await asyncio.wait([t for t, _ in self._pending])
+                        self._reap()
+                    self._failed = False
+                    await asyncio.sleep(send_backoff)
+                    send_backoff = min(send_backoff * 2, 1.0)
                     continue
-            if not self._conn.is_connected:
-                await asyncio.sleep(0.2)
-                continue
-            if not self.buffer:
-                self._wake.clear()
-                try:
-                    await asyncio.wait_for(self._wake.wait(), 0.5)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            batch = self.buffer.take(self.batch)
-            self._inflight = len(batch)
-            try:
-                ok = await self._send(batch)
-            finally:
-                self._inflight = 0
-            self.metrics.set("buffered", len(self.buffer))
-            if not ok:
-                await asyncio.sleep(send_backoff)
-                send_backoff = min(send_backoff * 2, 1.0)
-            else:
-                send_backoff = 0.1
+                if not self._conn.is_connected:
+                    await asyncio.sleep(0.2)
+                    continue
+                if not self.buffer or len(self._pending) >= self.inflight_batches:
+                    # idle, or the window is full: wait for an ack wait to finish (or a new message)
+                    self._wake.clear()
+                    waits = [asyncio.ensure_future(self._wake.wait())] if len(self._pending) < self.inflight_batches \
+                        else []
+                    waits += [t for t, _ in self._pending]
+                    if waits:
+                        _d, pend = await asyncio.wait(waits, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
+                        for w in pend:
+                            if w not in [t for t, _ in self._pending]:
+                                w.cancel()
+                    else:
+                        await asyncio.sleep(0.5)
+                    continue
+                batch = self.buffer.take(self.batch)
+                self._inflight += len(batch)
+                self.metrics.set("buffered", len(self.buffer))
+                self.metrics.set("inflight_batches", len(self._pending) + 1)
+                # publish strictly in order here (the only place that touches the wire); only the ack
+                # wait runs concurrently
+                t0 = time.monotonic()
+                st, publish_err = await self._publish(batch)
+                task = asyncio.ensure_future(self._collect(batch, st, publish_err, t0))
+                self._pending.append((task, batch))
+        finally:
+            for t, _ in self._pending:
+                t.cancel()
 
-    async def _send(self, batch):
-        """Publish a batch and await its acks. Failed items go back to the buffer front."""
+    def _reap(self):
+        """Finish the in-flight batches whose ack wait is over: failed items go back to the buffer
+        front in pseq order, with the in-flight count updated in the same step (flush() relies on it)."""
+        failed, finished = [], 0
+        for ent in [e for e in self._pending if e[0].done()]:
+            self._pending.remove(ent)
+            self._inflight -= len(ent[1])
+            finished += 1
+            try:
+                failed += ent[0].result()
+            except Exception as e:      # _collect only fails if cancelled or on a bug
+                log.error("ack wait failed unexpectedly (%r), requeueing the batch", e)
+                failed += ent[1]
+        if failed:
+            failed.sort(key=lambda it: it[3])
+            self.buffer.requeue(failed)
+            self._failed = True
+            self.metrics.set("buffered", len(self.buffer))
+        return bool(finished) and not failed
+
+    async def _publish(self, batch):
+        """Put a batch on the wire in order. -> (ack state, publish error or None)."""
         conn = self._conn
-        t0 = time.monotonic()
         st = conn.acks.new_batch(len(batch))
         publish_err = None
         sent = 0
@@ -259,14 +308,21 @@ class Publisher:
         # items never handed to the client have no pending ack: count them as resolved-failed
         for i in range(sent, len(batch)):
             st.resolve(i, ("err", "not sent"))
+        return st, publish_err
+
+    async def _collect(self, batch, st, publish_err, t0):
+        """Await the acks of a published batch. Returns the items to retry."""
+        conn = self._conn
         if st.left:
             # wait for the acks, but give up at once if the connection drops: those acks will never
             # come, and the retry is safe (same Msg-Id, absorbed by the duplicate window)
             waiters = [asyncio.ensure_future(st.done.wait()), asyncio.ensure_future(self._disc.wait())]
-            _done, pending = await asyncio.wait(waiters, timeout=self.ack_timeout,
-                                                return_when=asyncio.FIRST_COMPLETED)
-            for w in pending:
-                w.cancel()
+            try:
+                _done, pending = await asyncio.wait(waiters, timeout=self.ack_timeout,
+                                                    return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in waiters:
+                    w.cancel()
         conn.acks.drop(st)
         failed = []
         for item, res in zip(batch, st.results):
@@ -290,12 +346,11 @@ class Publisher:
                                   item[4], res[1], item[0], item[1])
         self.metrics.set("ack_ms_last", round((time.monotonic() - t0) * 1000, 2))
         if failed:
-            self.buffer.requeue(failed)
+            self._failed = True         # stop the drain loop from starting new batches at once
             self.metrics.inc("retried", len(failed))
             log.warning("publish failed for %d/%d messages (%r), will retry; buffered=%d",
                         len(failed), len(batch), publish_err or "no/failed ack", len(self.buffer))
-            return False
-        return True
+        return failed
 
 
 MAX_API_ERRORS = 20

@@ -299,3 +299,72 @@ def test_visibility_probe_records_latency_row():
         await sink.write(envs(("binance.mark_price",)))        # the probe row is written with the next batch
     asyncio.run(go())
     assert q.count("dp_visibility") == 1
+
+
+def test_write_sends_one_request_per_table_sorted_by_ts():
+    cfg, q, sink = make()
+    sent = []
+    orig = q.send
+
+    def send(rows):
+        sent.append([(r.table, r.at_us) for r in rows])
+        return orig(rows)
+    sink._send = send
+    es = [g.envelope("binance.book_ticker", pseq=i + 1) for i in range(3)] + \
+         [g.envelope("binance.agg_trade", pseq=10 + i) for i in range(2)]
+    asyncio.run(sink.write(es))
+    tables = [x[0][0] for x in sent]
+    assert len(tables) == len(set(tables)) == 2                                       # one request per table
+    for x in sent:
+        assert len({t for t, _ in x}) == 1 and [u for _, u in x] == sorted(u for _, u in x)
+    assert sink.metrics.get("commits.bn_book_ticker_v2") == 1 and sink.metrics.get("commits.bn_agg_trade_v2") == 1
+
+
+def test_write_rows_sorts_each_table_and_chunks_by_batch_rows():
+    cfg, q, sink = make(chunk_rows=3)
+    sent = []
+    sink._send = lambda rows: (sent.append([r.at_us for r in rows]) or (204, ""))
+    rows = [w.Row("t", {}, {"a": 1}, us) for us in (5, 3, 9, 1, 7)] + [w.Row("u", {}, {"a": 1}, 2)]
+    asyncio.run(sink.write_rows(rows))
+    assert sent == [[1, 3, 5], [7, 9], [2]]
+    assert sink.metrics.get("commits.t") == 2 and sink.metrics.get("commits.u") == 1
+
+
+def _fetches(n_fetch, per):
+    return [[FakeMsg(g.envelope("binance.agg_trade", pseq=per * f + i).to_bytes(), seq=1000 * f + i)
+             for i in range(1, per + 1)] for f in range(n_fetch)]
+
+
+def test_consumer_with_linger_makes_one_commit_per_table_for_many_fetches():
+    cfg, q, sink = make()
+    fetches = _fetches(4, 5)
+    js = FakeJS(fetches)
+    c = Consumer(js, "MD_BINANCE", "qdb_writer", sink, sub_factory=js.sub_factory, nak_delay=0.01,
+                 fetch_timeout=0.01, linger_s=30.0)
+    js.cons = c                  # stops at the first empty fetch, which flushes what is collected
+    asyncio.run(asyncio.wait_for(c.run(), 5))
+    assert q.calls == 1 and sink.metrics.get("commits.bn_agg_trade_v2") == 1
+    assert all(m.acked for f in fetches for m in f)
+
+
+def test_linger_failure_of_the_post_acks_nothing():
+    cfg, q, sink = make()
+    q.fail = [503]
+    fetches = _fetches(2, 2)
+    js = FakeJS(list(fetches))
+    c = Consumer(js, "MD_BINANCE", "qdb_writer", sink, sub_factory=js.sub_factory, nak_delay=0.01,
+                 fetch_timeout=0.01, linger_s=30.0)
+    js.cons = c
+    asyncio.run(asyncio.wait_for(c.run(), 5))
+    assert all(m.naked and not m.acked for f in fetches for m in f)
+
+
+def test_linger_config_from_env():
+    d = w.load_config({})
+    assert (d.linger_ms, d.chunk_rows, d.max_batch_msgs) == (150.0, 20_000, 15_000)
+    c = w.load_config({"QDB_LINGER_MS": "40", "QDB_BATCH_ROWS": "5000"})
+    assert (c.linger_ms, c.chunk_rows, c.max_batch_msgs) == (40.0, 5000, 5000)
+    assert w.load_config({"QDB_LINGER_MS": "0"}).linger_ms == 0
+    for bad in ({"QDB_LINGER_MS": "-1"}, {"QDB_LINGER_MS": "x"}, {"QDB_BATCH_ROWS": "0"}, {"QDB_BATCH_ROWS": "a"}):
+        with pytest.raises(SystemExit):
+            w.load_config(bad)

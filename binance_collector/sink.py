@@ -100,6 +100,9 @@ class Sink:
         batch = [self.q.popleft() for _ in range(min(len(self.q), max_batch))]
         if not batch:
             return True
+        if any(a.at_us > b.at_us for a, b in zip(batch, batch[1:])):
+            # one ILP request per table is one commit: time-ordered rows avoid an out-of-order merge
+            batch.sort(key=lambda r: (r.table, r.at_us))     # stable within (table, ts)
         try:
             code, text = await asyncio.to_thread(self._post, format_rows(batch))
         except Exception as e:  # connection refused, timeout, ...

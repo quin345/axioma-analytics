@@ -43,7 +43,7 @@ class Sink:
 class Consumer:
     def __init__(self, js, stream, durable, sink, *, nc=None, sub_factory=None, batch=500,
                  fetch_timeout=1.0, lag_interval=5.0, nak_delay=2.0, max_nak_delay=30.0, gaps=None,
-                 metrics=None, validate_fn=validate):
+                 metrics=None, validate_fn=validate, linger_s=0.0, max_batch_msgs=None):
         self.js = js
         self._nc = nc
         self._sub_factory = sub_factory
@@ -62,6 +62,14 @@ class Consumer:
         self._sub = None
         self._fail = 0
         self._last_lag = 0.0
+        # Linger batching: with linger_s > 0 the fetched messages are collected and handed to the sink
+        # in one write once linger_s has passed since the first of them was fetched, or max_batch_msgs
+        # are collected (keep it below the durable's max_ack_pending). They are acked only after that
+        # write returned; on failure all of them are nak'ed. linger_s == 0: write and ack per fetch.
+        self.linger_s = linger_s
+        self.max_batch_msgs = max_batch_msgs or batch
+        self._pend = []             # [(msg, env)] fetched, validated, not yet written
+        self._pend_since = 0.0
 
     def stop(self):
         """Ask run() to finish: the batch in flight is completed and acked first."""
@@ -74,20 +82,27 @@ class Consumer:
             self._sub = await PullClient(self._nc or self.js._nc, self.stream, self.durable).start()
         try:
             while not self._stop.is_set():
-                msgs = await self._fetch()
+                timeout = self.fetch_timeout
+                if self._pend:
+                    timeout = max(0.005, min(timeout, self._pend_since + self.linger_s - time.monotonic()))
+                msgs = await self._fetch(timeout)
                 if msgs:
-                    await self._handle(msgs)
+                    await self._ingest(msgs)
+                if self._pend and (len(self._pend) >= self.max_batch_msgs
+                                   or time.monotonic() - self._pend_since >= self.linger_s):
+                    await self._flush()
                 await self._maybe_lag()
+            await self._flush()         # stop(): write and ack what is collected
         finally:
             try:
                 await self._sub.unsubscribe()
             except Exception:
                 pass
 
-    async def _fetch(self):
+    async def _fetch(self, timeout=None):
         from nats.errors import TimeoutError as NatsTimeout
         try:
-            return await self._sub.fetch(self.batch, timeout=self.fetch_timeout)
+            return await self._sub.fetch(self.batch, timeout=timeout or self.fetch_timeout)
         except (NatsTimeout, asyncio.TimeoutError):
             return []
         except Exception as e:      # connection loss, consumer deleted, ...
@@ -103,10 +118,15 @@ class Consumer:
             pass
 
     async def _handle(self, msgs):
+        """Ingest one fetch and write it at once (no linger)."""
+        await self._ingest(msgs)
+        await self._flush()
+
+    async def _ingest(self, msgs):
+        """Validate and gap-track a fetch; the valid messages join the pending batch."""
         m = self.metrics
         m.inc("fetched", len(msgs))
-        ok, envs, to_ack = [], [], []
-        newest = None
+        add = []
         for msg in msgs:
             try:
                 env = Envelope.from_bytes(msg.data)
@@ -120,9 +140,18 @@ class Consumer:
             if env.delivered > 1:
                 m.inc("redelivered")
             self._track(env)
-            ok.append(msg)
-            envs.append(env)
-            newest = env
+            add.append((msg, env))
+        if add and not self._pend:
+            self._pend_since = time.monotonic()
+        self._pend += add
+
+    async def _flush(self):
+        """Write the pending batch to the sink, then ack it (nak it all on failure)."""
+        m = self.metrics
+        pend, self._pend = self._pend, []
+        ok = [msg for msg, _ in pend]
+        envs = [env for _, env in pend]
+        newest = envs[-1] if envs else None
         if envs:
             try:
                 await self.sink.write(envs)

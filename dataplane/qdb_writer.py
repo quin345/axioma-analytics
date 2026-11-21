@@ -2,8 +2,10 @@
 
     python -m dataplane.qdb_writer           # configuration by environment, see Config
 
-One `Consumer` per (stream, durable) pair, default MD_BINANCE/qdb_writer and OPS/qdb_writer. A batch is
-acked only after QuestDB answered 2xx to the ILP write (rows.qdb_rows, the same row builders and
+One `Consumer` per (stream, durable) pair, default MD_BINANCE/qdb_writer and OPS/qdb_writer. With QDB_LINGER_MS > 0 (default 150)
+fetches are collected for that long (or QDB_BATCH_ROWS messages, at most 15 000, below the durable's
+max_ack_pending) and written as one ILP request per table, sorted by ts: far fewer WAL commits.
+A batch is acked only after QuestDB answered 2xx to the ILP write (rows.qdb_rows, the same row builders and
 the same table layout as binance_collector). A failure raises, the consumer naks, the batch comes
 back: every write is idempotent because the tables have DEDUP UPSERT KEYS (bn_collector_event gets
 keys in the writer's copy, see binance_collector.schema.EVENT_DEDUP_KEYS).
@@ -63,7 +65,9 @@ class Config:
     suffix: str = ""
     consumers: tuple = (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"))
     batch: int = 500
-    chunk_rows: int = 20_000        # rows per ILP request
+    chunk_rows: int = 20_000        # rows per ILP request (QDB_BATCH_ROWS)
+    linger_ms: float = 150.0        # collect fetches this long before one write (QDB_LINGER_MS); 0 = per fetch
+    max_batch_msgs: int = 15_000    # flush early at this many messages: below the durable's max_ack_pending (20 000)
     probe_interval_s: float = 2.0
     probe_timeout_s: float = 3.0
     gap_grace_s: float = 30.0
@@ -104,6 +108,26 @@ def parse_skip(text):
     return frozenset(out)
 
 
+def _nonneg(e, name, default):
+    try:
+        v = float(e.get(name, default))
+    except ValueError:
+        raise SystemExit(f"{name} must be a number >= 0, got {e.get(name)!r}")
+    if v < 0:
+        raise SystemExit(f"{name} must be >= 0, got {v}")
+    return v
+
+
+def _pos_int(e, name, default):
+    try:
+        v = int(e.get(name, default))
+    except ValueError:
+        raise SystemExit(f"{name} must be an integer >= 1, got {e.get(name)!r}")
+    if v < 1:
+        raise SystemExit(f"{name} must be >= 1, got {v}")
+    return v
+
+
 def load_config(env=None):
     e = os.environ if env is None else env
     pairs = tuple(tuple(p.strip().split(":", 1)) for p in
@@ -112,7 +136,10 @@ def load_config(env=None):
         nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
         questdb_http=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000").rstrip("/"),
         prefix=e.get("TABLE_PREFIX", ""), suffix=e.get("TABLE_SUFFIX", ""), consumers=pairs,
-        batch=int(e.get("BATCH", 500)), probe_interval_s=float(e.get("PROBE_INTERVAL_S", 2)),
+        batch=int(e.get("BATCH", 500)),
+        linger_ms=_nonneg(e, "QDB_LINGER_MS", 150.0), chunk_rows=_pos_int(e, "QDB_BATCH_ROWS", 20_000),
+        max_batch_msgs=min(_pos_int(e, "QDB_BATCH_ROWS", 20_000), 15_000),
+        probe_interval_s=float(e.get("PROBE_INTERVAL_S", 2)),
         gap_grace_s=float(e.get("GAP_GRACE_S", 30)),
         metrics_interval_s=float(e.get("METRICS_INTERVAL_S", 10)),
         event_dedup=e.get("EVENT_DEDUP", "1") not in ("0", "false", "no"),
@@ -240,10 +267,16 @@ class QdbSink:
         self._maybe_probe(rows)
 
     async def write_rows(self, rows):
-        """Write rows; raises unless QuestDB confirmed all of them (bad rows excepted)."""
+        """Write rows, one ILP request (= one WAL commit) per table and chunk_rows, each table sorted by
+        its designated timestamp; raises unless QuestDB confirmed all of them (bad rows excepted)."""
         n = self.cfg.chunk_rows
-        for i in range(0, len(rows), n):
-            await self._write_chunk(rows[i:i + n])
+        by_table = {}
+        for r in rows:
+            by_table.setdefault(r.table, []).append(r)
+        for table, rs in by_table.items():
+            rs.sort(key=lambda r: r.at_us)          # stable: equal ts keep arrival order
+            for i in range(0, len(rs), n):
+                await self._write_chunk(rs[i:i + n])
 
     async def _write_chunk(self, rows):
         if not rows:
@@ -256,6 +289,7 @@ class QdbSink:
         if code in (200, 204):
             self.metrics.inc("rows", len(rows))
             self.metrics.inc("batches")
+            self.metrics.inc(f"commits.{rows[0].table}")
             return
         if 400 <= code < 500:
             if len(rows) == 1:
@@ -377,7 +411,8 @@ async def run(cfg):
             await nc.close()
             return 2
         reporters[stream] = GapReporter(cfg.gap_grace_s)
-        consumers[stream] = Consumer(js, stream, durable, sink, nc=nc, batch=cfg.batch, gaps=reporters[stream])
+        consumers[stream] = Consumer(js, stream, durable, sink, nc=nc, batch=cfg.batch, gaps=reporters[stream],
+                                     linger_s=cfg.linger_ms / 1000, max_batch_msgs=cfg.max_batch_msgs)
     await sink.write_rows([Row(cfg.dp_table("dp_writer_event"), {"kind": "start"},
                                {"detail": f"suffix={cfg.suffix!r} prefix={cfg.prefix!r} consumers={list(cfg.consumers)} "
                                           f"skip={sorted(f'{s}:{t}' for s, t in cfg.skip)}"},

@@ -26,6 +26,8 @@ down rows queue (max 2M, then oldest are dropped and counted). Failing for more 
 | NATS_URL | nats://127.0.0.1:4222 | bus (SINK both/bus) |
 | QDB_SKIP_TABLES | empty | comma list of tables the direct QuestDB sink does not write (bus publishing unaffected); logged at start, skipped rows counted as `qdb_skipped` in `sink stats`. No longer needed for `bn_depth_update` (no longer written at all). Rollback: unset and restart |
 | BUS_BUFFER_MSGS / BUS_BUFFER_MB | 300000 / 160 | bounded publish buffer, oldest dropped beyond it |
+| BUS_INFLIGHT_BATCHES | 4 | publish batches (1000 messages) awaiting acks at once; wire order is unchanged |
+| FLUSH_INTERVAL_S / FLUSH_ROWS | 1.0 / 5000 | direct QuestDB sink: flush every interval or once this many rows wait; rows are sorted by (table, ts) before sending |
 
 Bus mode: see `dataplane/README.md` (P3 and DEPLOY). `bn_book_l5` is published as its own type
 (`binance.book_l5`; `bn_depth_update` and `bn_book_l2` are no longer produced); counters are logged every 60 s (`sink stats`). Rollback is `SINK=questdb` and a restart.

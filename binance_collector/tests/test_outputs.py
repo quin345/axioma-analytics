@@ -210,3 +210,25 @@ def test_qdb_skip_tables_drops_rows_counts_them_and_leaves_the_bus_alone():
     plain = Sink(load({}))
     plain.put_many(rows)
     assert len(plain.q) == len(rows) and plain.skipped == 0
+
+
+# -- direct QuestDB sink: flush settings and ordering ------------------------------------------------------
+def test_flush_and_inflight_settings_from_env():
+    c = load({})
+    assert (c.flush_interval_s, c.flush_rows, c.bus_inflight_batches) == (1.0, 5000, 4)
+    c = load({"FLUSH_INTERVAL_S": "0.5", "FLUSH_ROWS": "100", "BUS_INFLIGHT_BATCHES": "2"})
+    assert (c.flush_interval_s, c.flush_rows, c.bus_inflight_batches) == (0.5, 100, 2)
+    for bad in ({"FLUSH_INTERVAL_S": "0"}, {"FLUSH_ROWS": "x"}, {"BUS_INFLIGHT_BATCHES": "-1"}):
+        with pytest.raises(SystemExit):
+            load(bad)
+
+
+def test_sink_sorts_rows_by_table_and_ts_before_sending():
+    from binance_collector.parse import Row
+    sink = Sink(load({}), session=object())
+    bodies = []
+    sink._post = lambda body: (bodies.append(body) or (204, ""))
+    for t, us in (("a", 30), ("b", 5), ("a", 10), ("b", 1)):
+        sink.put(Row(t, {"symbol": "X"}, {"v": 1}, us))
+    assert asyncio.run(sink._flush_once())
+    assert [ln.rsplit(" ", 1)[1] for ln in bodies[0].splitlines()] == ["10", "30", "1", "5"]
