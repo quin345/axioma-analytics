@@ -30,35 +30,43 @@ BOT_ENTRY_Z = 1.0          # config.1m.toml [strategy] entry_z
 SECONDS_PER_YEAR = 31_536_000
 
 
-def load_bars(db_path, broker, start, end, warm_minutes=180):
-    """metrics_1m bars of the broker's XAUUSD with the bot's features (z_poc etc.), on a full grid.
+# bot signal columns per timeframe: (POC window minutes, POC hypothesis, range hypothesis)
+BOT_SIGNALS = {"1m": (60, "poc_reversion_1h", "range_reversal_12m"),
+               "5m": (240, "poc_reversion_4h", "range_reversal_1h")}
+
+
+def load_bars(db_path, broker, start, end, warm_minutes=180, tf=TF_1M):
+    """metrics bars (metrics_1m by default; tf=TF_5M for the 5-minute bot) of the broker's XAUUSD with
+    the bot's features (z_poc etc.), on a full grid.
 
     `warm_minutes` of history before `start` feed the rolling windows and are kept (flag `in_range`).
     """
     acct, sym = STREAMS[broker]
+    win, poc_key, range_key = BOT_SIGNALS[tf.key]
+    warm_minutes = max(warm_minutes, 3 * win if tf.key != "1m" else warm_minutes)
     t0 = (pd.Timestamp(start) - pd.Timedelta(minutes=warm_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t1 = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    df = pdata.load_metrics(db_path, TF_1M, start=t0, end=t1)
+    df = pdata.load_metrics(db_path, tf, start=t0, end=t1)
     df = df[(df["ctid_trader_account"].astype(str) == acct) & (df["symbol_id"].astype(int) == sym)].copy()
     if df.empty:
-        raise ValueError(f"no metrics_1m rows for {broker} {acct}/{sym} in {t0}..{t1}")
-    cov = df["vap_60m_coverage"].astype(float)
+        raise ValueError(f"no {tf.table} rows for {broker} {acct}/{sym} in {t0}..{t1}")
+    cov = df[f"vap_{win}m_coverage"].astype(float)
     for k in ("poc", "va_low", "va_high"):
-        df.loc[~(cov >= 1.0), f"vap_60m_{k}"] = np.nan          # bot: NaN when not fully covered
-    f = build_features(clean_metrics(df, tf=TF_1M), tf=TF_1M)
-    hs = [h for h in hypotheses_for(TF_1M) if h.key in ("poc_reversion_1h", "range_reversal_12m")]
-    f = add_hypothesis_signals(f, hs, tf=TF_1M)
+        df.loc[~(cov >= 1.0), f"vap_{win}m_{k}"] = np.nan          # bot: NaN when not fully covered
+    f = build_features(clean_metrics(df, tf=tf), tf=tf)
+    hs = [h for h in hypotheses_for(tf) if h.key in (poc_key, range_key)]
+    f = add_hypothesis_signals(f, hs, tf=tf)
     f = f.sort_values("slot_end").reset_index(drop=True)
-    f["z_poc"] = _rolling_z(f["hyp_poc_reversion_1h"], TF_1M.zwindow)
-    f["z_range"] = _rolling_z(f["hyp_range_reversal_12m"], TF_1M.zwindow)
+    f["z_poc"] = _rolling_z(f[f"hyp_{poc_key}"], tf.zwindow)
+    f["z_range"] = _rolling_z(f[f"hyp_{range_key}"], tf.zwindow)
     f["T"] = f["slot_end"].astype("datetime64[us, UTC]").astype("int64")
     f["cfd_ret_1"] = f["ret_1"] * 1e4
     f["cfd_ret_3"] = f["ret_3"] * 1e4
     f["in_range"] = (f["slot_end"] >= pd.Timestamp(start, tz="UTC")) & \
                     (f["slot_end"] < pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1))
     f["bot_side"] = np.where(f["z_poc"] > BOT_ENTRY_Z, 1, np.where(f["z_poc"] < -BOT_ENTRY_Z, 0 - 1, 0))
-    f["sigma_bar"] = sigma_bar_series(f["realised_vol_pct"])
-    f["spread_med_60"] = f["spread_median"].rolling(TF_1M.zwindow, min_periods=1).median()
+    f["sigma_bar"] = sigma_bar_series(f["realised_vol_pct"], bars_10s_per_slot=6 * tf.slot_minutes)
+    f["spread_med_60"] = f["spread_median"].rolling(tf.zwindow, min_periods=1).median()
     return f
 
 

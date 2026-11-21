@@ -1,0 +1,39 @@
+{
+  "seal": "SEAL-1",
+  "sealed_utc": "2026-11-20T22:00:21Z",
+  "basis": "Prior evidence only (research/binance1m FINDINGS 2026-11-20: B8 confirmed, B9a the only filter candidate). No Tier B data exists yet; no Tier A data has been scored.",
+  "k_total": 15,
+  "alpha_each": 0.0033333333333333335,
+  "confirm_date": "2027-01-08",
+  "window": {"start": "2026-11-21", "end": "2027-01-07", "inclusive_days": true},
+  "data": {
+    "cfd": "Kusto agg_dom broker icmarketssc symbolId 41 (traded broker; account 48664595), leadlag.prep.clean_cfd dup_policy=last",
+    "bars": "metrics_1m (webapp/data/axioma.db, read-only), ctid_trader_account 48664595, symbol_id 41, via binance1m.cfd.load_bars",
+    "binance": "data.binance.vision daily XAUUSDT aggTrades for the window (published T+1 day)",
+    "lag_ms": 250, "entry_s": 2.75
+  },
+  "secondary_report_only": "Same tests on acgmarkets/136 (not part of the pass rule).",
+  "hypotheses": [
+    {
+      "id": "C01", "registry": "H46", "family": "F8",
+      "statement": "Binance XAUUSDT 60 s taker activity predicts next-minute CFD realised volatility beyond the CFD's own vol and events_z.",
+      "feature": "bn_act_vol_z = binance1m.factors.finalise: rolling z (60 bars, min 15) of log1p(sum taker qty over (A-60 s, A]), A = T - 250 ms",
+      "target": "rv_1 = binance1m.econ.targets: sqrt(sum of squared 10 s CFD log-mid returns over (T+2.75 s, T+2.75 s+60 s]) in bp",
+      "controls": ["cfd_ret_1", "cfd_ret_3", "poc_dist_60", "range_pos_12", "events_z", "realised_vol_pct"],
+      "rows": "binance1m run.build valid bars (joint session, ages <= 30 s), whole window, no split",
+      "statistic": "binance1m.stats.ic_test partial IC: Spearman per 1-hour block of OLS residuals on the controls, t across blocks, one-sided p (pic_p)",
+      "pass": "pic > 0 and pic_p < 0.05/15",
+      "use": "ax1m size_mult / stop distance next to events_z"
+    },
+    {
+      "id": "C02", "registry": "H54", "family": "F10",
+      "statement": "ax1m trades whose side AGREES with the sign of Binance 60 s taker volume imbalance earn less than trades where it DISAGREES.",
+      "feature": "tfi_vol_60s = binance1m.factors.trade_flow at A = T - 250 ms: (buy qty - sell qty) / qty over (A-60 s, A]",
+      "simulator": "binance1m.econ.simulate_bot(rollover=True, stops=True, entry 2.75 s) on icmarketssc ticks and metrics_1m bot_side (z_poc > 1 BUY, < -1 SELL)",
+      "groups": "agree: sign(tfi_vol_60s at entry_T) == side; disagree: == -side (zero excluded)",
+      "statistic": "Welch t of mean pnl_bp(disagree) - mean pnl_bp(agree), one-sided p (greater)",
+      "pass": "p < 0.05/15 AND mean pnl_bp of simulate_bot(allow = not agree) > mean pnl_bp of the baseline",
+      "use": "ax1m entry filter: skip when 60 s Binance flow agrees with the side"
+    }
+  ]
+}

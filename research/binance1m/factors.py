@@ -6,7 +6,8 @@ from T and lag) explicitly, so the no-look-ahead rule is enforced in one place p
   trades / mid ticks   event time t <= A                      (window (A - w, A])
   bookDepth snapshot   t + 1 s <= A  (1-second stamps)       (age <= 120 s, else NaN)
   1-minute klines      close_time + 1 ms <= A  (closed klines only)
-  metrics (5 min)      create_time + metrics_lag <= A  (default 60 s; sensitivity 300 s)
+  metrics (5 min)      create_time + metrics_lag <= A  (default 360 s: a row stamped X describes [X, X+5 min);
+                       the original 60 s default leaked up to 4 min of the future, fixed 2026-11-21)
   live L2 rows         t <= A
 
 Factor orientation follows hypotheses.py (positive -> higher CFD return predicted).
@@ -147,7 +148,7 @@ def premium_signal(kl, A, mean_bars=60, z_bars=1440, z_min=360):
 
 # --- B7: open interest ---------------------------------------------------------------------------
 
-def oi_signal(metrics, bt, bl, A, metrics_lag_us=60 * US):
+def oi_signal(metrics, bt, bl, A, metrics_lag_us=360 * US):
     if metrics is None or len(metrics) == 0:
         return {"oi_flow": np.full(len(A), np.nan)}
     m = metrics.sort_values("t_us").reset_index(drop=True)
@@ -176,7 +177,7 @@ def size_thresholds(events, prev_events, q=0.99):
 
 
 def point_factors(T, lag_us, entry_us, bn_mid, trades=None, events=None, size_thr=None,
-                  depth=None, l2=None, premium=None, metrics=None, cfd=None, metrics_lag_us=60 * US):
+                  depth=None, l2=None, premium=None, metrics=None, cfd=None, metrics_lag_us=360 * US):
     """Point-in-time factors for bar closes T (one day or any span). bn_mid: (t_us, lmid).
 
     Returns a DataFrame aligned with T. Rolling z-scores over bars are added later (finalise), on

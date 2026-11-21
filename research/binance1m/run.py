@@ -333,7 +333,7 @@ def main(argv=None):
     ap.add_argument("--lag-sens-ms", type=int, nargs="*", default=[1000, 2000])
     ap.add_argument("--entry-s", type=float, default=2.75)
     ap.add_argument("--entry-sens-s", type=float, nargs="*", default=[2.0, 3.5])
-    ap.add_argument("--metrics-lag-s", type=int, default=60)
+    ap.add_argument("--metrics-lag-s", type=int, default=360)
     ap.add_argument("--db", default=None, help="axioma.db (default: pipeline config db_path)")
     ap.add_argument("--out", default=str(RESEARCH_DIR / "output" / "binance1m"))
     ap.add_argument("--max-mem-gb", type=float, default=8.0)

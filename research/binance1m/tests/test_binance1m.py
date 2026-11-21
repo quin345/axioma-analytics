@@ -126,7 +126,7 @@ class NoLookAhead(unittest.TestCase):
             kl2 = kl.copy()
             kl2.loc[kl2["close_us"] + 1000 > A, "close"] = 1.0
             mt2 = mt.copy()
-            mt2.loc[mt2["t_us"] + 60 * US > A, "oi"] = 1e9
+            mt2.loc[mt2["t_us"] + 360 * US > A, "oi"] = 1e9     # a row stamped X is usable from X + 6 min
             l22 = l2.copy()
             l22.loc[l22["t_us"] > A, ["mlofi", "depth_imb"]] = 1e6
             after = self._factors(np.array([T]), lag, tr2, bd2, kl2, mt2, l22, cfd)
