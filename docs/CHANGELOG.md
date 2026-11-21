@@ -5,6 +5,20 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### ax5m-bn deployed; second broker outage; auth retry fixed again
+- **Second demo-server outage from 08:41** (`CANT_ROUTE_REQUEST`). Two flaws in the first fix showed up:
+  - the server drops the link after each failure, and reconnects re-ran auth every few seconds, outside the backoff;
+  - a retry got `ALREADY_LOGGED_IN`, which was classified as permanent, so ax1m, ax5m and ax1h exited with code 2 at 08:43.
+- **Fixed** (`fix/auth-retry-loop`, 413 tests):
+  - `ALREADY_LOGGED_IN` now means already authorised: continue;
+  - reconnects during a streak of 2 or more failures wait for the backoff;
+  - each failure is counted once per link;
+  - 3 handshake timeouts are now a transient failure, not SAFE.
+- **ax5m-bn merged** (`feat/ax5m-binance-btc`; 439 tests on `main`): a QuestDB Binance data source, a venue-spread history so the spread guard uses cTrader quotes, the `data-check` CLI, and its config, unit and report cron.
+- **Ownership fix, also merged:** ax5m used to claim ax5m-bn's fills, because `ax5m-` is a prefix of `ax5m-bn-`. Ownership is now an exact label match, or an exact clientOrderId shape.
+- **09:13 UTC:** all five bots restarted on the fixed code (all waiting out the outage), then ax5m-bn deployed. Its data check passed (0 bucket differences against raw rows, 0.4 s lag). It is tradable from ~13:35 UTC.
+- **Host capacity:** load ≈ 20 on 8 cores, mostly QuestDB WAL apply with DEDUP. The bus writer's p99 visibility is up to 4.4 s.
+
 ### ax5m-bn started (owner request)
 - New demo instance `ax5m-bn`: the 5-minute strategy computed on Binance BTCUSDT data, trading BTCUSD on the same cTrader demo account under its own label.
 - Started `binance-collector@BTCUSDT` at 08:39 UTC in `SINK=both`: about 4 k QuestDB rows/s and about 950 bus messages/s, so QuestDB grows ~15 GB/day until the 24 h limit.

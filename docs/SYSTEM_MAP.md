@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 08:45 UTC
+Last updated: 2026-11-21 09:20 UTC
 
 ---
 
@@ -73,6 +73,8 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
+**Host capacity (2026-11-21 09:15):** load ≈ 20 on 8 cores; QuestDB uses 4–6 cores applying WAL writes with DEDUP (no apply backlog, no loss), driven by BTCUSDT (~4 k rows/s) written twice during the P3 parallel run; qdb-writer visibility p99 up to 4.4 s (P3 gate needs < 0.5 s). See §8.
+
 Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; no retention policy yet (§8).
 
 ## 5. Autotrade instances
@@ -86,13 +88,15 @@ All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (informat
 | ax15m | 15m | `poc_reversion_4h` | 200 | is 15m worth running? | running since 2026-11-20 22:54 |
 | ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
 | ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
-| **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance BTCUSDT** data; trades BTCUSD only on the same demo account | tbd | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | **building** (`feat/ax5m-binance-btc`); BTCUSDT collected since 2026-11-21 08:39 for warm-up |
+| **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance BTCUSDT** data; trades BTCUSD only on the same demo account | 100 | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | running since 2026-11-21 09:13 (unit `ctrader-autotrade-5m-bn`); tradable from ~13:35 UTC (warm-up), full z-window 16:35 |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
 clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below the minimum edge).
 
 **Weekend restart note:** a bot restarted while XAUUSD is closed warms up BTCUSD only (ax1m looks back ~3 h); its XAUUSD features rebuild live after the reopen (~1 h without XAUUSD signals on ax1m).
+
+**Broker outages 2026-11-21:** cTrader demo server `CANT_ROUTE_REQUEST` at 07:18–08:05 and again from 08:41 (still ongoing at 09:15). During the second one three bots exited on `ALREADY_LOGGED_IN` (fixed); all bots now wait out outages with backoff. Positions keep their broker-side stops while disconnected.
 
 **Known data issue (2026-11-21):** all five bots were down 07:18–08:05 UTC after a cTrader demo-server disconnect answered by `CANT_ROUTE_REQUEST`, which the bots treated as a permanent refusal (exit 2, not restarted). ax5m and ax15m BTCUSD trades from ~07:10 were held ~50 min instead of one bar (closed on restart: +119.8 bp, +55.9 bp) — exclude them from per-trade stats. Fix in progress (`fix/transient-broker-errors`).
 
@@ -113,8 +117,8 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
-| ax5m-bn instance | 5m bot whose signal data is Binance BTCUSDT from QuestDB (first use of the P6 QuestDB-source pattern) | `feat/ax5m-binance-btc` | **building** | deploy once tests + data-check pass |
-| Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff instead of exiting (incident 2026-11-21 07:18) | merged | deployed on all five bots 2026-11-21 08:19 (each restarted when flat) | watch `broker_transient` risk events |
+| ax5m-bn instance | 5m bot on Binance BTCUSDT data (QuestDB source; spread guard uses cTrader quotes) + exact order-ownership fix | merged | deployed 2026-11-21 09:13 | signal comparison vs ax5m at 17:15 UTC (scheduled) |
+| Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff (honoured on reconnects too); `ALREADY_LOGGED_IN` continues; handshake timeouts transient; give-up after 30 min → exit 4 (restarted) | merged (two fixes) | deployed 2026-11-21 09:13 on all six bots | watch `broker_transient` |
 | Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day, every table PK rowstore so it mirrors to OneLake | `feat/fabric-research-dump` | **running** (rebuilding its 12 columnstore tables as rowstore) | verify incl. mirroring |
 | Platform P0 verify | Unknowns U1–U6 | merged (`docs/DATA_PLATFORM.md` §9) | done: CCI tables don't mirror → all Fabric tables PK rowstore (D3); capacity is a **trial** (FTL64); QuestDB TTL semantics verified (evicts on commit only → backstop job needed) | owner UI checks (§8) |
 | Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | — |
