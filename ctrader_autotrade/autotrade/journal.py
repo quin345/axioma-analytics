@@ -68,7 +68,12 @@ CREATE TABLE IF NOT EXISTS transitions (
     from_state TEXT, to_state TEXT, client_order_id TEXT, detail TEXT);
 """
 
-SCHEMA_VERSION = 2   # 1 = the original schema, 2 = execution-quality columns, instance, views (additive only)
+SCHEMA_VERSION = 3   # 1 = the original schema, 2 = execution-quality columns, instance, views,
+                     # 3 = data_parity (additive only; every version up to this one gets its schema_version row)
+VERSION_NOTES = {
+    2: "execution-quality columns, runs.instance, v_* views",
+    3: "data_parity: shadow data-source parity per slot and symbol",
+}
 
 # Additive migration: (table, column, type). Applied at startup by Journal._migrate; never drop or rename.
 # Times are epoch ms; *_recv_ms / send_ms / decision_ms are the LOCAL clock, *_broker_ms / broker_* the broker's.
@@ -101,8 +106,19 @@ MIGRATIONS = (
 EXTRA_SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY, applied_ms INTEGER, note TEXT);
+CREATE TABLE IF NOT EXISTS data_parity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, ts_ms INTEGER, slot_end_ms INTEGER, symbol_id INTEGER,
+    primary_source TEXT, shadow_source TEXT, from_ms INTEGER, to_ms INTEGER, status TEXT,
+    n_primary INTEGER, n_shadow INTEGER, n_equal INTEGER, n_differ INTEGER, n_price_differ INTEGER,
+    n_only_primary INTEGER, n_only_shadow INTEGER, wm_primary INTEGER, wm_shadow INTEGER, detail TEXT);
+CREATE INDEX IF NOT EXISTS data_parity_slot ON data_parity (slot_end_ms);
 """
-LABELLED_TABLES = ("signals", "orders", "fills", "trades", "risk_events", "transitions")
+# data_parity (schema 3, [data] shadow): one row per slot and symbol. [from_ms, to_ms) is the compared window
+# (both stores complete there); status "equal" | "differ" | "empty" | "error"; detail: examples or the error.
+PARITY_COLS = ("ts_ms", "slot_end_ms", "symbol_id", "primary_source", "shadow_source", "from_ms", "to_ms",
+               "status", "n_primary", "n_shadow", "n_equal", "n_differ", "n_price_differ", "n_only_primary",
+               "n_only_shadow", "wm_primary", "wm_shadow", "detail")
+LABELLED_TABLES = ("signals", "orders", "fills", "trades", "risk_events", "transitions", "data_parity")
 
 SIGNAL_COLS = ("ts_ms", "symbol_id", "slot_end_ms", "z_poc", "z_range", "events_z", "spread", "approx_share",
                "decision", "reason", "taker_entry", "taker_exit", "taker_pnl_bps", "maker_outcome",
@@ -220,8 +236,8 @@ class Journal:
                        f"LEFT JOIN runs r ON r.run_id = x.run_id")
         if had_runs_data and not db.execute("SELECT 1 FROM schema_version WHERE version=1").fetchone():
             db.execute("INSERT INTO schema_version VALUES (1, NULL, 'original schema (pre-existing database)')")
-        db.execute("INSERT OR IGNORE INTO schema_version VALUES (?,?,?)",
-                   (SCHEMA_VERSION, self._now(), "execution-quality columns, runs.instance, v_* views"))
+        for v in range(2, SCHEMA_VERSION + 1):
+            db.execute("INSERT OR IGNORE INTO schema_version VALUES (?,?,?)", (v, self._now(), VERSION_NOTES[v]))
         db.commit()
 
     @classmethod
@@ -371,6 +387,12 @@ class Journal:
         self.db.commit()
         self.log("risk_event", ts_ms=ts, kind=kind, symbol_id=symbol_id, detail=text, error_code=error_code,
                  error_desc=error_desc, client_order_id=client_order_id, order_id=order_id)
+
+    def record_parity(self, **fields) -> None:
+        """One data_parity row (shadow data source vs the primary one; never read by the trading path)."""
+        fields.setdefault("ts_ms", self._now())
+        self._insert("data_parity", PARITY_COLS, fields, extra={"run_id": self.run_id})
+        self.log("data_parity", **fields)
 
     def record_transition(self, symbol_id: int, from_state: str, to_state: str,
                           client_order_id: Optional[str] = None, detail: str = "",

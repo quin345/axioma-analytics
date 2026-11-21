@@ -219,7 +219,7 @@ def test_shipped_config_5m_bn(make_env):
     ('symbols = ["BTCUSD"]\n[data]\nsource = "questdb_binance"\nbinance_symbol = "BTCUSDT"\nqdb_url = "file:///x"\n',
      "qdb_url"),
     ('[data]\nsource = "kql"\nbinance_symbol = "BTCUSDT"\n', "only used with"),
-    ('[data]\nsource = "questdb"\n', "data.source"),
+    ('[data]\nsource = "questdb_ct"\n', "data.source"),
     ('symbols = ["BTCUSD"]\n[data]\nsource = "questdb_binance"\nbinance_symbol = "BTCUSDT"\ngrace_s = 1\n',
      "must be >= strategy grace_s"),
 ])

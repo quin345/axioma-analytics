@@ -19,6 +19,11 @@ Lifecycle (DESIGN.md sections 3-5):
 5. Shutdown (SIGTERM/SIGINT, KILL file, SAFE, refusal, --hours): stop entries, cancel own resting
    orders, flatten, flush, record the end of the run, fire `Bot.done` with the exit code
    (0 ok, 2 refused, 3 SAFE, 4 transient broker errors beyond the give-up cap).
+
+Pull sources (the "kql" path above): "kql" (agg_dom), "questdb" (local QuestDB ct_depth, the same buckets),
+"auto" (ct_depth, with KQL for the warm-up before QuestDB's horizon and per-stream fallback; qdb_source.py) and
+"questdb_binance". [data] shadow = "questdb" (with "kql") also reads ct_depth after each slot's decisions and
+journals the bucket parity (journal table data_parity); it never changes a decision.
 """
 from __future__ import annotations
 
@@ -43,9 +48,11 @@ from .execution import DemoBroker, OrderManager, RefusedError, normalise_volume
 from .features import FeatureEngine
 from .journal import Journal
 from . import killswitch
-from .config import PULL_SOURCES
+from .config import CT_QDB_SOURCES, PULL_SOURCES
 from .kql_source import KqlFetch, KqlSource, stream_state, window_gaps
 from .qdb_binance_source import QdbBinanceSource
+from . import qdb_source
+from .qdb_source import AutoSource, QdbSource
 from .resetday import day_start_ms, next_reset_ms
 from .risk import RiskManager, SessionCalendar
 from .session import Session
@@ -100,7 +107,7 @@ class Bot:
     def __init__(self, settings, mode: RunMode, exec_mode: ExecMode, clock, transport,
                  journal: Optional[Journal] = None, hours: Optional[float] = None,
                  history_slots: Optional[int] = None, engine: Optional[FeatureEngine] = None,
-                 kql=None):
+                 kql=None, shadow=None):
         self.settings = dataclasses.replace(settings, exec=exec_mode.value)
         self.tf = tf = _tf.of(self.settings)
         self.slot_ms = tf.slot_ms
@@ -122,10 +129,16 @@ class Bot:
         # pull mode: finished 10 s buckets are fetched at each slot close ("kql": Fabric KQL agg_dom;
         # "questdb_binance": a Binance symbol from local QuestDB, qdb_binance_source.py). The attribute keeps its
         # historical name; data_tag prefixes the gates and error events ("kql_stale" / "qdb_stale", ...).
+        # "questdb" / "auto": the cTrader buckets from local QuestDB ct_depth (qdb_source.py; auto falls back to KQL).
         self.kql_mode = self.settings.data_source in PULL_SOURCES
         self.bn_mode = self.settings.data_source == "questdb_binance"
-        self.data_tag = "qdb" if self.bn_mode else "kql"
+        self.ct_qdb_mode = self.settings.data_source in CT_QDB_SOURCES
+        self.data_tag = "qdb" if self.bn_mode or self.ct_qdb_mode else "kql"
         self.kql = kql
+        # [data] shadow = "questdb": each slot also reads the QuestDB buckets and journals the parity (data_parity)
+        self.shadow = shadow
+        self._used: dict[int, str] = {}           # auto: store that served each stream last ("qdb" / "kql")
+        self._why: dict[int, str] = {}            # auto: last fallback reason per stream (logged on change)
         # bn_mode: the signal venue (Binance) is not the execution venue (cTrader); the spread guard uses the
         # cTrader quotes' own spread history (venue_spread.py), never the bars' spread
         self.venue_spread = VenueSpread(tf.slot_ms, tf.zwindow) if self.bn_mode else None
@@ -470,9 +483,14 @@ class Bot:
 
     def _kql_source(self):
         if self.kql is None:
-            src = QdbBinanceSource if self.bn_mode else KqlSource
+            src = {"questdb_binance": QdbBinanceSource, "questdb": QdbSource,
+                   "auto": AutoSource}.get(self.settings.data_source, KqlSource)
             self.kql = src.from_settings(self.settings, reactor=self.clock.reactor)
         return self.kql
+
+    def _source_table(self) -> str:
+        return {"questdb_binance": "QuestDB bn_book_ticker", "questdb": "QuestDB ct_depth",
+                "auto": "QuestDB ct_depth / KQL agg_dom"}.get(self.settings.data_source, "agg_dom")
 
     def _history_start(self, res) -> int:
         """Start of the data the warm-up bars may rely on: the fetch start, or later when the source reports
@@ -502,9 +520,10 @@ class Bot:
                 log.info("warm-up %s: %d KQL buckets", self.specs[sid].name, len(bks))
                 if not bks:
                     log.error("warm-up %s: %s has no rows for %s symbolId %s since %s: is its collector unit "
-                              "running?", self.specs[sid].name, "QuestDB bn_book_ticker" if self.bn_mode else
-                              "agg_dom", res.request.account, sid, _utc(res.request.from_ms).isoformat())
+                              "running?", self.specs[sid].name, self._source_table(), res.request.account, sid,
+                              _utc(res.request.from_ms).isoformat())
             self.bucketiser.load(bks)
+        self._note_used(res)
         self._kql_to = res.request.to_ms
         ds = getattr(res, "data_start_ms", None)
         if ds is not None:
@@ -512,6 +531,84 @@ class Bot:
             self.builder.data_start = _utc(ds - ds % 10_000)
         if history:
             self._kql_warmed = True
+
+    def _note_used(self, res) -> None:
+        """auto: which store served each stream. A change between "qdb" and "kql" is a data_source risk event;
+        the warm-up's KQL part for the history before QuestDB's horizon ("kql+qdb") counts as "qdb"."""
+        used = getattr(res, "used", None) or dict()
+        why = getattr(res, "why", None) or dict()
+        for sid, u in used.items():
+            if sid not in self.specs:
+                continue
+            store = "kql" if u == "kql" else "qdb"
+            prev = self._used.get(sid, "qdb")
+            if why.get(sid) and why[sid] != self._why.get(sid):     # once per new reason, not every slot
+                log.warning("data %s: %s (%s)", self.specs[sid].name, u, why[sid])
+            self._why[sid] = why.get(sid, "")
+            if store != prev:
+                text = f"{prev} -> {store}" + (f" ({why[sid]})" if why.get(sid) else "")
+                if store == "qdb":
+                    log.info("data source %s: %s", self.specs[sid].name, text)
+                else:
+                    log.warning("data source %s: %s", self.specs[sid].name, text)
+                self.journal.record_risk_event("data_source", text[:500], sid, self.clock.now_ms())
+            self._used[sid] = store
+
+    # ---- shadow data source ([data] shadow = "questdb") ----
+
+    def _shadow_source(self):
+        if self.shadow is None:
+            self.shadow = QdbSource.from_settings(self.settings, reactor=self.clock.reactor)
+        return self.shadow
+
+    def _shadow_check(self, res: KqlFetch, slot_end_ms: int) -> Optional[defer.Deferred]:
+        """Fetch the same window from QuestDB ct_depth and journal the bucket parity per symbol (data_parity).
+        Runs after the slot's decisions, outside the slot lock; nothing here reaches the trading path and no
+        failure propagates."""
+        req = res.request
+        try:
+            d = self._shadow_source().fetch(sorted(self.specs), req.from_ms, req.to_ms)
+        except Exception as exc:
+            self._shadow_error(exc, res, slot_end_ms)
+            return None
+        d.addCallbacks(self._shadow_done, self._shadow_failed, callbackArgs=(res, slot_end_ms),
+                       errbackArgs=(res, slot_end_ms))
+        d.addErrback(self._shadow_journal_failed)
+        return d
+
+    def _shadow_failed(self, failure, res: KqlFetch, slot_end_ms: int) -> None:
+        self._shadow_error(failure.value, res, slot_end_ms)
+
+    def _shadow_journal_failed(self, failure) -> None:
+        log.error("shadow parity journalling failed: %s", failure.getErrorMessage())
+
+    def _shadow_done(self, q, res: KqlFetch, slot_end_ms: int) -> None:
+        if self._finished:
+            return
+        for sid in sorted(self.specs):
+            wk, wq = res.watermark.get(sid), q.watermark.get(sid)
+            lo, hi = qdb_source.parity_window(res.request.from_ms, res.request.to_ms, q.horizon_ms, wk, wq)
+            c = qdb_source.compare(res.buckets.get(sid, []), q.buckets.get(sid, []), lo, hi)
+            self.journal.record_parity(
+                slot_end_ms=slot_end_ms, symbol_id=sid, primary_source="kql", shadow_source="qdb", from_ms=lo,
+                to_ms=hi, status=c["status"], n_primary=c["n_primary"], n_shadow=c["n_shadow"],
+                n_equal=c["n_equal"], n_differ=c["n_differ"], n_price_differ=c["n_price_differ"],
+                n_only_primary=c["n_only_primary"], n_only_shadow=c["n_only_shadow"], wm_primary=wk, wm_shadow=wq,
+                detail=json.dumps(c["examples"]) if c["examples"] else "")
+            if c["status"] == "differ":
+                log.warning("shadow parity %s slot %s: %d differ (%d price), %d only KQL, %d only QuestDB of %d",
+                            self.specs[sid].name, _utc(slot_end_ms).strftime("%H:%M"), c["n_differ"],
+                            c["n_price_differ"], c["n_only_primary"], c["n_only_shadow"], c["n_primary"])
+
+    def _shadow_error(self, exc, res: KqlFetch, slot_end_ms: int) -> None:
+        if self._finished:
+            return
+        text = f"{type(exc).__name__}: {exc}"[:300]
+        log.warning("shadow QuestDB fetch for slot %s failed: %s", _utc(slot_end_ms).strftime("%H:%M"), text)
+        for sid in sorted(self.specs):
+            self.journal.record_parity(slot_end_ms=slot_end_ms, symbol_id=sid, primary_source="kql",
+                                       shadow_source="qdb", from_ms=res.request.from_ms, to_ms=res.request.to_ms,
+                                       status="error", wm_primary=res.watermark.get(sid), detail=text)
 
     def warmup_hours(self) -> float:
         """Fetch depth: enough that each of the history_slots bars (so each z-window bar) has a full
@@ -703,6 +800,8 @@ class Bot:
                 self._rebuild_bars(t - 1)        # bars up to the previous slot; this slot is closed below
         gates = {sid: self._kql_gate(sid, t, res) for sid in sids}
         self._process_slot(t, gates)
+        if self.settings.data_shadow and res is not None and not self._stopping:
+            self._shadow_check(res, t)      # after the decisions; not waited for (the slot lock is released)
 
     def _kql_gate(self, sid: int, t: int, res: Optional[KqlFetch]) -> Optional[str]:
         """None = tradable. "kql_error": no data; "kql_stale": KQL lags more than data.freshness_s;

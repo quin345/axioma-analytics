@@ -48,6 +48,7 @@ Run from this directory (`state/` and `logs/` are relative to it, see `config.to
 | `autotrade trades-report (--date YYYY-MM-DD \| --last-day \| --backfill \| --today) [--out-dir DIR] [--stdout]` | Daily executed-trades report of this instance, one JSON file per UTC day (see "Daily trades report"). Reads the journal read-only. `--stdout` prints a text rendering and writes nothing. |
 | `autotrade kill-reset` | Re-arms the P&L kill switch: writes a new baseline at now. Does not remove `state/KILL` or `state/PAUSE` (it prints the command). |
 | `autotrade --config config.5m-bn.toml data-check [--minutes 30] [--verify [--verify-minutes 5]] [--compare-kql HOURS --kql-symbol-id 10026]` | Read-only check of the `questdb_binance` source (with `source = "kql"` it runs `kql-check`). Times the slot-close fetch three times and prints the last N minutes' buckets, events, watermark lag and gaps, the oldest Binance row in QuestDB, and when the instance can first trade (full 240 min VAP window, first `z_poc`, full z-window). `--verify` recomputes recent buckets from the raw rows. `--compare-kql` computes the features of the last HOURS from both feeds (cTrader BTCUSD via KQL, Binance BTCUSDT via QuestDB) on the same slots and prints the correlations of `z_poc`, `poc_dist_240`, `realised_vol_pct`, `events_z`, entry-signal agreement, the price basis and the vol ratio. Does not connect to cTrader. |
+| `autotrade qdb-check [--hours 1] [--verify] [--against-kql] [--symbol-ids 41,10026]` | Read-only (P6). The account's streams from QuestDB `ct_depth` over the last N hours: buckets, events, watermark lag, gaps and the oldest row QuestDB holds. `--verify` recomputes the buckets from the raw rows with the KQL rule; `--against-kql` compares them bucket by bucket with the bot's KQL query. Exit code 0 = no difference. Does not connect to cTrader. |
 | `autotrade kql-check [--minutes 30] [--symbol-ids 41,10026] [--verify]` | Read-only. Prints the instance's data gates, times the slot-close query (two slots of buckets) three times, runs the bot's KQL bucket query for its own streams and prints buckets, events, watermark lag and gaps. `--verify` recomputes the buckets from the raw rows and compares them. Does not connect to cTrader. Symbol ids default to those in the journal's recent bars. |
 
 Exit codes: 0 normal (including KILL), 1 error or timeout, 2 refused (live account, wrong host,
@@ -231,6 +232,38 @@ named `qdb_error`, `qdb_stale` and `qdb_gap`.
   stop distance and the shadows already use the cTrader quote. Volatility (`realised_vol_pct`) is relative, so
   the Binance value applies to the cTrader price.
 
+### `source = "questdb"` / `"auto"` and `shadow = "questdb"` (P6)
+
+    [data]
+    source = "auto"            # or "questdb" (ct_depth only) or "kql" (the default)
+    qdb_url = "http://127.0.0.1:9000"
+    # shadow = "questdb"       # with source = "kql" only: also read ct_depth each slot and journal the parity
+
+`autotrade/qdb_source.py` builds the KQL path's 10 s buckets from local QuestDB `ct_depth`, which the cTrader
+collectors fill since 2026-11-21 18:19 UTC (`SINK=both`: Kusto `agg_dom` unchanged, plus bus, qdb-writer,
+`ct_depth`). The rule is the same as `kql`: per bin, the book of the row with the greatest `(ts, event_seq)` and
+the row count. The gates are named `qdb_error`, `qdb_stale` and `qdb_gap`. DESIGN.md section 4 has the details.
+
+- **`questdb`**: `ct_depth` only. QuestDB keeps about 23 h, so this is refused for `ax1h` (34 h warm-up). Bars whose
+  VAP window reaches before QuestDB's oldest row get a NaN POC.
+- **`auto`**: QuestDB for every slot. KQL only for the warm-up before QuestDB's oldest row (`ax30m`, `ax1h`, or
+  any bot in the first day after the cutover), and as a per-stream fallback when QuestDB errors, lags more than
+  `freshness_s` or has a gap that KQL fills. A switch is a `data_source` risk event (`qdb -> kql (qdb_stale)`,
+  then `kql -> qdb`). Both stores down: `qdb_error`.
+- **`shadow = "questdb"`** (with `kql`): after each slot's decisions the bot reads the same window from `ct_depth`
+  and writes one row per symbol to the journal table `data_parity` (status `equal` / `differ` / `empty` /
+  `error`, counts, watermarks, examples). It never changes a decision.
+- **`qdb-check`** (read-only): `autotrade --config config.1m.toml qdb-check --verify --against-kql --hours 1
+  --symbol-ids 41,10026`. It prints the QuestDB buckets, lag and gaps, then `--verify` (QuestDB SQL vs the Python
+  reference on raw rows) and `--against-kql` (bucket by bucket against the KQL query, from QuestDB's first whole
+  bucket to where both stores are complete). Exit code 0 = no difference. Event-count-only differences are
+  checked against Kusto duplicate rows (Kusto is at-least-once, `ct_depth` deduplicates).
+
+Parity in the shadow journal (each row covers the slot's fetch window, about the last two slots, so the sums count
+most buckets twice):
+
+    .venv/bin/python -c "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'/autotrade.db?mode=ro', uri=True); [print(r) for r in c.execute('SELECT symbol_id, status, count(*), sum(n_equal), sum(n_differ), sum(n_price_differ), sum(n_only_primary), sum(n_only_shadow) FROM data_parity GROUP BY symbol_id, status')]" state/ax1m
+
 ## Kill switch and daily reset
 
 Settings in `config.toml` (amounts in the account currency, positive numbers):
@@ -400,6 +433,58 @@ One unit per instance (`ctrader-autotrade`, `-1m`, `-15m`, `-30m`, `-1h`, `-5m-b
 writes only to `state/` and `logs/`), `Restart=on-failure`, `MemoryMax=512M` and `CPUQuota=50%` because this
 host serves the production webapp. The KQL settings are read from `[data] env_file`, so the unit needs no
 `EnvironmentFile`.
+
+### Runbook: moving the cTrader bots from KQL to QuestDB (P6)
+
+Instances and units: `ax5m` (`config.toml`, state `state/`, unit `ctrader-autotrade`), `ax1m` (`config.1m.toml`,
+`state/ax1m`, `-1m`), `ax15m`, `ax30m`, `ax1h` (`config.<tf>.toml`, `state/ax<tf>`, `-15m` / `-30m` / `-1h`).
+`ax5m-bn` is not part of this (it already reads QuestDB). A config change takes effect only after it is merged
+into `main` and the unit is restarted. Everything runs on the demo account.
+
+**Flat check before every restart.** Restart an instance only when its journal shows every symbol `IDLE` (or
+`CLOSED`): the last transition per symbol. Do it right after a slot close that made no entry (a shutdown
+flattens anyway, but that closes a forward-test trade early).
+
+    cd /root/axioma-analytics/ctrader_autotrade
+    flat() { .venv/bin/python -c "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'/autotrade.db?mode=ro', uri=True); print(sys.argv[1], c.execute('SELECT symbol_id, to_state FROM transitions WHERE id IN (SELECT max(id) FROM transitions GROUP BY symbol_id)').fetchall())" "$1"; }
+    flat state; flat state/ax1m; flat state/ax15m; flat state/ax30m; flat state/ax1h
+
+**Step 0: read-only checks** (no restart).
+
+    .venv/bin/autotrade --config config.1m.toml qdb-check --verify --against-kql --hours 1 --symbol-ids 41,10026
+    systemctl is-active dataplane-qdb-writer      # the writer that fills ct_depth
+
+Both must be clean: `0 differ` on verify and `EQUAL` on parity for every stream with data (XAUUSD only from
+Sunday ~22:00 UTC).
+
+**Step 1: shadow on all five instances.** Add `shadow = "questdb"` under `[data]` in `config.toml`,
+`config.1m.toml`, `config.15m.toml`, `config.30m.toml` and `config.1h.toml` (keep `source = "kql"`), merge, then
+per instance, when flat:
+
+    systemctl restart ctrader-autotrade-1m          # then ctrader-autotrade, -15m, -30m, -1h
+    journalctl -u ctrader-autotrade-1m -n 30 --no-pager      # "warm-up ... KQL buckets", no traceback
+
+The journal migrates to schema 3 at start (additive: table `data_parity`). Watch the parity daily (query above)
+and run `qdb-check --against-kql --hours 20` at least every 20 h (QuestDB keeps 23 h). Gate for step 2
+(docs/DATA_PLATFORM.md P6): 100 % bucket parity for at least 3 trading days, covering a full XAUUSD session.
+`events`-only differences explained by Kusto duplicates are a KQL artefact, not a QuestDB miss. Also: no rise in
+skipped slots or `kql_error`, and `autotrade parity` drift unchanged.
+
+**Step 2: `source = "auto"`, one instance at a time:** `ax1m` first, then `ax5m` after a day without
+`qdb_error` / unexpected `data_source` events on ax1m, then `ax15m`, `ax30m` and `ax1h`. For each, in its config:
+`source = "auto"`, remove `shadow` (shadow needs `kql`), merge, restart when flat. Check:
+
+    journalctl -u ctrader-autotrade-1m -n 40 --no-pager | grep -E "warm-up|data source|data gate"
+    .venv/bin/python -c "import sqlite3; c=sqlite3.connect('file:state/ax1m/autotrade.db?mode=ro', uri=True); [print(r) for r in c.execute('SELECT ts_ms, symbol_id, kind, detail FROM risk_events WHERE kind IN (\'data_source\', \'data_gate\', \'qdb_error\') ORDER BY id DESC LIMIT 20')]"
+
+`signals.reason` now shows `qdb_*` gates and the buckets table source `qdb`. Expect a `data_source` event for
+XAUUSD only if its QuestDB stream is stale while KQL is not.
+
+**Later:** after one week on `auto` without fallbacks, lower `data.grace_s` (QuestDB lag is 0.1 to 0.5 s against
+Kusto's seconds); a separate, reviewed change.
+
+**Rollback** (any step, per instance): set `source = "kql"` (and drop `shadow` if step 1 misbehaves), merge,
+restart when flat. The journal keeps `data_parity`; older code ignores it.
 
 ## Adding a timeframe instance
 

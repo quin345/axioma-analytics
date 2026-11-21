@@ -85,7 +85,8 @@ class Bucket:
     best_bid: Optional[int]
     best_ask: Optional[int]
     events: int
-    # "live" (own depth feed) | "kql" (agg_dom, exact) | "bn" (Binance book ticker from QuestDB, exact)
+    # "live" (own depth feed) | "kql" (agg_dom, exact) | "qdb" (ct_depth from QuestDB, exact)
+    # | "bn" (Binance book ticker from QuestDB, exact)
     # | "tick" | "store" (approximate, see bars.EXACT_SOURCES)
     source: str
 

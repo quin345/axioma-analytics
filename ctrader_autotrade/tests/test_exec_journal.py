@@ -102,7 +102,7 @@ def test_migration_of_an_old_schema_copy(tmp_path):
     j = Journal(path, tmp_path / "x.jsonl")
     assert j.db.execute("SELECT status FROM orders").fetchone()[0] == "SENT"
     assert j.db.execute("SELECT price FROM fills").fetchone()[0] == 1.5
-    assert [r[0] for r in j.db.execute("SELECT version FROM schema_version ORDER BY version")] == [1, 2]
+    assert [r[0] for r in j.db.execute("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
     assert j.db.execute("SELECT instance FROM v_orders").fetchone()[0] is None     # old run: label unknown
     rid = j.start_run(RunMode.DEMO, Settings(instance_name="ax1m"))
     assert j.db.execute("SELECT instance FROM runs WHERE run_id=?", (rid,)).fetchone()[0] == "ax1m"
@@ -115,7 +115,8 @@ def test_migration_of_an_old_schema_copy(tmp_path):
 
 def test_fresh_db_has_version_and_instance(tmp_path):
     j = Journal(tmp_path / "n.db", tmp_path / "n.jsonl")
-    assert [r[0] for r in j.db.execute("SELECT version FROM schema_version")] == [jmod.SCHEMA_VERSION]
+    assert [r[0] for r in j.db.execute("SELECT version FROM schema_version ORDER BY version")] == \
+        list(range(2, jmod.SCHEMA_VERSION + 1))
     assert "instance" in [c[1] for c in j.db.execute("PRAGMA table_info(runs)")]
 
 
