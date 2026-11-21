@@ -18,6 +18,13 @@ class Config:
     public_url: str = "wss://fstream.binance.com/public/stream"
     market_url: str = "wss://fstream.binance.com/market/stream"
     rest_url: str = "https://fapi.binance.com"
+    sink: str = "questdb"               # questdb | both (parallel run) | bus
+    nats_url: str = "nats://127.0.0.1:4222"
+    bus_buffer_msgs: int = 300_000      # drop-oldest beyond this (pseq gap downstream); ~150 MB
+    bus_buffer_mb: int = 160
+
+
+SINKS = ("questdb", "both", "bus")
 
 
 def _f(name, default):
@@ -30,9 +37,16 @@ def load(env=None):
     levels = int(e.get("BOOK_LEVELS", 10))
     if not 1 <= levels <= 10:
         raise SystemExit("BOOK_LEVELS must be 1..10 (bn_book_l2 has 10 fixed levels)")
+    sink = e.get("SINK", "questdb").strip().lower() or "questdb"
+    if sink not in SINKS:
+        raise SystemExit(f"SINK must be one of {'|'.join(SINKS)}, got {sink!r}")
     return Config(
         symbols=syms or ("XAUUSDT",),
         questdb_http=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000").rstrip("/"),
         book_levels=levels,
         snapshot_interval_s=float(e.get("SNAPSHOT_INTERVAL_S", 900)),
+        sink=sink,
+        nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
+        bus_buffer_msgs=int(e.get("BUS_BUFFER_MSGS", 300_000)),
+        bus_buffer_mb=int(e.get("BUS_BUFFER_MB", 160)),
     )

@@ -1,8 +1,8 @@
 # Data platform: target architecture
 
 Status: **design approved by the owner on 2026-11-21 (D1–D10, §11)**. Written 2026-11-21 (branch
-`docs/data-platform-design`). **P2 (bus + library) is built and soak-tested on branch `feat/dataplane-bus`;
-the only thing running is the idle `nats` container.** Everything else is still design. The current state
+`docs/data-platform-design`). **P2 (bus + library) is built, soak-tested and deployed (idle `nats` container);
+P3 (Binance via bus) is built on branch `feat/binance-via-bus`, awaiting deploy.** Everything else is still design. The current state
 is in [SYSTEM_MAP.md](SYSTEM_MAP.md).
 
 **P0 verification (2026-11-21):** the findings for U1–U6 are in §9. Sections they changed: §0, §1, §3.1,
@@ -421,13 +421,26 @@ Design:
 | `md.binance.book_ticker.*` | binance-collector@ | `bn_book_ticker` | `market.bn_book_ticker` | research, live features |
 | `md.binance.depth_update.*` (one msg per diff) | binance-collector@ | `bn_depth_update` (one row per level) | `market.bn_depth_update` | research |
 | `md.binance.depth_snapshot.*` | binance-collector@ | `bn_depth_snapshot` | `market.bn_depth_snapshot` | research, book rebuild |
-| `md.binance.book_l2.*` (derived) | binance-collector@ | `bn_book_l2` | `market.bn_book_l2` | research, live features |
+| `md.binance.book_l2.*` (derived **in the collector**, decision of P3: see below) | binance-collector@ | `bn_book_l2` | `market.bn_book_l2` | research, live features |
 | `md.binance.agg_trade.*` | binance-collector@ | `bn_agg_trade` | `market.bn_agg_trade` | research |
 | `md.binance.mark_price.*` | binance-collector@ | `bn_mark_price` | `market.bn_mark_price` | research |
 | `ops.*.collector_event.*` | both collectors | `ops_collector_event` | `ops.collector_event` | status page, gap audits |
 | `tr.<instance>.<kind>` | trade-warehouse sync (from journals) | `at_*` | `trading.at_*` | execution monitoring (hot), scorecard, reports (Fabric) |
 | (batch) | export_flat | — (SQLite `metrics_*` for the webapp) | `bars.metrics_<tf>` | research, webapp |
 | (batch) | dump / archive fetchers | — | `archive.*` | research |
+
+**`binance.book_l2` (decided in P3).** The collector derives it from the order book it already keeps (the
+snapshot plus `pu`-chain procedure, `binance_collector/book.py`) and publishes it as its own type
+`binance.book_l2` (one message per applied depth diff, top 10 levels per side, best first, plus the
+sums, `mid` and `microprice` the table has today; schema `dataplane/schemas/binance.book_l2/v1.json`,
+golden `dataplane/tests/golden/binance.book_l2.v1.json`; `ts_exch` = `T`, `ts_event` = `E`, `ts_recv` = the
+diff's receipt). QuestDB (`bn_book_l2`) and Fabric (`market.bn_book_l2`) get it through the bus like every
+other type. Why not derive it in the qdb-writer: the book is state (snapshot, `pu` chain, resync after a
+gap), and a sink that rebuilds it would have to replay the stream from a snapshot after every restart, and
+the Fabric shipper would need the same logic; a derived row in the stream is stateless for every consumer and
+byte-identical to today's. Cost: about 10 more messages per second per symbol (one per diff), well inside the
+§6 budget. Consequence: replaying history cannot rebuild a book without the collector's snapshots, which are
+on the bus too (`binance.depth_snapshot`).
 
 ## 5. Event envelope v1
 
@@ -438,7 +451,7 @@ JSON (UTF-8), one message per source message. JetStream header `Nats-Msg-Id = "<
 | `v` | int | yes | envelope version (1) |
 | `type` | string | yes | e.g. `ctrader.depth`, `binance.depth_update` (equals subject kind) |
 | `sv` | int | yes | payload schema version for `type` |
-| `key` | string | yes | natural dedup key, unique per `type`: `ctrader.depth` `<account>-<symbolId>-<eventSeq>` (today's `eventId`); `binance.book_ticker` `<SYMBOL>:<u>`; `binance.depth_update` `<SYMBOL>:<u>`; `binance.agg_trade` `<SYMBOL>:<a>`; `binance.mark_price` `<SYMBOL>:<E>`; `binance.depth_snapshot` `<SYMBOL>:<lastUpdateId>:<recv_us>` |
+| `key` | string | yes | natural dedup key, unique per `type`: `ctrader.depth` `<account>-<symbolId>-<eventSeq>` (today's `eventId`); `binance.book_ticker` `<SYMBOL>:<u>`; `binance.depth_update` `<SYMBOL>:<u>`; `binance.agg_trade` `<SYMBOL>:<a>`; `binance.mark_price` `<SYMBOL>:<E>`; `binance.depth_snapshot` `<SYMBOL>:<lastUpdateId>:<recv_us>`; `binance.book_l2` `<SYMBOL>:<u>` |
 | `src` | string | yes | producer instance, e.g. `binance-collector@XAUUSDT` |
 | `run` | string | yes | producer run id (uuid4 per process start) |
 | `pseq` | int | yes | producer sequence within `run`, +1 per message; a gap means lost messages |
@@ -511,7 +524,7 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 | **P0** Verify | U1, U2, U3 (on a real table), U5 (scratch QuestDB container), U6 | scout (U1, U2, U6), architect (U3, U5) | findings written into this doc: **done 2026-11-21 (§9)**; left for the owner in the Fabric UI: U1 destination list, U2 CU headroom and trial end | — | none |
 | **P1** History in Fabric | the running dump: `ct_tick`, `bn_*`, `at_*`, `metrics_*`, archive → Fabric with per-day count and checksum in `meta.load_log`. **U3 consequence:** the dump created its 12 large tables as clustered columnstore, which are not mirrored to OneLake; they must be rebuilt as PK rowstore `IGNORE_DUP_KEY` + PAGE (new table, batched `INSERT … SELECT`, swap by rename; `market.ct_tick` already holds 202 M rows, ≈ 10 GB as rowstore) | implementer (running) | 100 % of table-days verified; every `market.*`/`archive.*` table `is_replicated = 1` | drop the Fabric tables | D3 (resolved by U3) |
 | **P2** Bus + library | JetStream container (127.0.0.1, file store, limits §3.1), `dataplane/` envelope, schemas, row builders, tests; soak at 10 k msg/s synthetic; restart survival | implementer | soak passes; no service touched. **Status 2026-11-21: PASSED** merged to main; `nats:2.15.2` container running on 127.0.0.1, streams provisioned, 10 k msg/s x 120 s soak with 0 loss and p99 177 ms, restart test with 0 loss (see `dataplane/README.md`, CHANGELOG) | `docker rm`; delete package | **D1** (approved 2026-11-21) |
-| **P3** Binance via bus | collector `SINK=bus` (single write); `qdb-writer` → shadow tables `bn_*_v2` for 48 h while the collector **temporarily** also writes directly; then the collector goes bus-only and the writer targets `bn_*` | implementer | per-minute counts equal; key sets equal; visibility p99 < 500 ms; collector restart and writer restart both lose nothing | `SINK=questdb` env and restart (one line) | none |
+| **P3** Binance via bus | collector `SINK=bus` (single write); `qdb-writer` → shadow tables `bn_*_v2` for 48 h while the collector **temporarily** also writes directly; then the collector goes bus-only and the writer targets `bn_*` | implementer. **Status 2026-11-21: BUILT, awaiting deploy** on branch `feat/binance-via-bus` (collector `SINK=questdb\|both\|bus`, `binance.book_l2` type, `qdb-writer`, `python -m dataplane.check_p3`, deploy steps in `dataplane/README.md`); the 48 h parallel run has not started | per-minute counts equal; key sets equal; visibility p99 < 500 ms; collector restart and writer restart both lose nothing | `SINK=questdb` env and restart (one line) | none |
 | **P4** Fabric shipper | `fabric-shipper` for `bn_*` + ops → `market.*` (Arrow bulk copy into PK rowstore `IGNORE_DUP_KEY` tables; D3 resolved by U3), `meta.ship_offset` | implementer (+ architect review of the idempotency) | 3 days of hourly counts equal to QuestDB; 2 h forced stop catches up | stop the service; the bus retains | **D2, D3** |
 | **P5** cTrader via bus | `BusSink` in the collector (other repo) + `ts_recv` (D5) + optional spot stream (D6); `es-forwarder` → existing Eventstream; `qdb-writer` → `ct_depth`; shipper → `market.ct_depth`; one-off `agg_dom` history → `market.ct_depth` | architect (Twisted + asyncio bridge) then implementer | `agg_dom` per-stream, per-minute counts and `eventId` sets unchanged over 48 h; Kusto lag p50 within +50 ms; `ct_depth` key set equals `agg_dom` | collector env back to the Event Hub sink; restart when the market is closed | **D5, D6** |
 | **P6** Bots on QuestDB | `qdb_source.py`, `qdb-check --verify --against-kql`, fallback, shadow journaling; ax1m → ax5m → rest; then lower `data.grace_s` | architect (gating, timing) + implementer | 100 % bucket parity ≥ 3 trading days; `parity.py` drift unchanged; no rise in skipped slots or `kql_error`; one week before lowering grace | `source = "kql"` and restart when flat | none (deploy approval only) |

@@ -1,0 +1,420 @@
+"""qdb-writer: durable bus consumers -> QuestDB (docs/DATA_PLATFORM.md section 3.1, phase P3).
+
+    python -m dataplane.qdb_writer           # configuration by environment, see Config
+
+One `Consumer` per (stream, durable) pair, default MD_BINANCE/qdb_writer and OPS/qdb_writer. A batch is
+acked only after QuestDB answered 2xx to the ILP write (rows.qdb_rows, the same row builders and
+the same table layout as binance_collector). A failure raises, the consumer naks, the batch comes
+back: every write is idempotent because the tables have DEDUP UPSERT KEYS (bn_collector_event gets
+keys in the writer's copy, see binance_collector.schema.EVENT_DEDUP_KEYS).
+
+TABLE_SUFFIX / TABLE_PREFIX name the physical tables: `_v2` writes the P3 shadow tables bn_*_v2 next to
+the collector's own bn_* tables; empty writes bn_* (after the cutover).
+
+Beside the data it writes three small tables (names get TABLE_PREFIX only):
+  dp_gap         (ts, src, run, from_pseq, to_pseq)  pseq ranges still missing GAP_GRACE_S after the jump
+  dp_visibility  (ts, target, recv_ts, latency_us)   probe: how long after recv_ts a row is queryable
+  dp_writer_event(ts, kind, detail)                  start / stop
+"""
+import asyncio
+import json
+import logging
+import os
+import signal
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass
+
+import requests
+
+from binance_collector.schema import TABLES, ddl_for
+
+from .consumer import Consumer
+from .gaps import GapTracker
+from .metrics import Metrics
+from .rows import KEYS, Row, format_rows, qdb_rows, supported
+
+log = logging.getLogger("dataplane.qdb_writer")
+
+DP_DDL = {
+    "dp_gap": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, src SYMBOL, run SYMBOL, from_pseq LONG, "
+               "to_pseq LONG) TIMESTAMP(ts) PARTITION BY DAY WAL DEDUP UPSERT KEYS(ts, src, run, from_pseq)"),
+    "dp_visibility": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, target SYMBOL, recv_ts TIMESTAMP, "
+                      "latency_us LONG) TIMESTAMP(ts) PARTITION BY DAY WAL"),
+    "dp_writer_event": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, kind SYMBOL, detail STRING) "
+                        "TIMESTAMP(ts) PARTITION BY DAY WAL"),
+}
+
+# Visibility probe: a logical table and the natural-key column that, with ts and symbol, finds one row.
+PROBE_KEYS = {"bn_book_ticker": "update_id", "bn_agg_trade": "agg_id"}
+
+
+@dataclass(frozen=True)
+class Config:
+    nats_url: str = "nats://127.0.0.1:4222"
+    questdb_http: str = "http://127.0.0.1:9000"
+    prefix: str = ""
+    suffix: str = ""
+    consumers: tuple = (("MD_BINANCE", "qdb_writer"), ("OPS", "qdb_writer"))
+    batch: int = 500
+    chunk_rows: int = 20_000        # rows per ILP request
+    probe_interval_s: float = 2.0
+    probe_timeout_s: float = 3.0
+    gap_grace_s: float = 30.0
+    metrics_interval_s: float = 10.0
+    event_dedup: bool = True
+
+    def table(self, logical):
+        """Physical name of a logical bn_* table."""
+        return f"{self.prefix}{logical}{self.suffix}"
+
+    def dp_table(self, name):
+        return f"{self.prefix}{name}"
+
+    @property
+    def names(self):
+        """logical -> physical for every table the row builders can emit (rows.qdb_rows names=)."""
+        return {t: self.table(t) for t in KEYS}
+
+
+def load_config(env=None):
+    e = os.environ if env is None else env
+    pairs = tuple(tuple(p.strip().split(":", 1)) for p in
+                  e.get("WRITER_CONSUMERS", "MD_BINANCE:qdb_writer,OPS:qdb_writer").split(",") if p.strip())
+    return Config(
+        nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
+        questdb_http=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000").rstrip("/"),
+        prefix=e.get("TABLE_PREFIX", ""), suffix=e.get("TABLE_SUFFIX", ""), consumers=pairs,
+        batch=int(e.get("BATCH", 500)), probe_interval_s=float(e.get("PROBE_INTERVAL_S", 2)),
+        gap_grace_s=float(e.get("GAP_GRACE_S", 30)),
+        metrics_interval_s=float(e.get("METRICS_INTERVAL_S", 10)),
+        event_dedup=e.get("EVENT_DEDUP", "1") not in ("0", "false", "no"))
+
+
+def ddl_statements(cfg):
+    """[(physical table, DDL)]: the bn_* layout of binance_collector.schema under the configured names,
+    plus the dp_* bookkeeping tables."""
+    out = [(cfg.table(t), ddl_for(t, cfg.table(t), dedup_events=cfg.event_dedup)) for t in TABLES]
+    out += [(cfg.dp_table(n), d.format(t=cfg.dp_table(n))) for n, d in DP_DDL.items()]
+    return out
+
+
+# -- gap detection --------------------------------------------------------------------------------
+class GapReporter:
+    """GapTracker (by (src, run, pseq)) that only reports a gap once it has stayed open for
+    `grace_s`: a producer retry can deliver a message after later ones (reported by the tracker as
+    gap, then late), which is not a loss. Pass one per consumer as `Consumer(gaps=...)`."""
+
+    def __init__(self, grace_s=30.0, clock=time.monotonic, tracker=None):
+        self.tracker = tracker or GapTracker()
+        self.grace_s = grace_s
+        self.clock = clock
+        self._seen = {}          # (src, run, lo, hi) -> first time seen missing
+        self._reported = {}      # (src, run) -> [(lo, hi)] already reported
+
+    def observe(self, src, run, pseq):
+        res = self.tracker.observe(src, run, pseq)
+        if res[0] == "gap":
+            self._seen[(src, run, res[1], res[2])] = self.clock()
+        return res
+
+    def missing(self, *a, **k):
+        return self.tracker.missing(*a, **k)
+
+    def due(self):
+        """-> [(src, run, lo, hi)] gaps open for >= grace_s and not reported before."""
+        now = self.clock()
+        cur = set(self.tracker.missing())
+        self._seen = {k: t for k, t in self._seen.items() if k in cur}
+        out = []
+        for k in sorted(cur):
+            t = self._seen.setdefault(k, now)
+            if now - t < self.grace_s:
+                continue
+            src, run, lo, hi = k
+            if any(a <= lo and hi <= b for a, b in self._reported.get((src, run), ())):
+                continue
+            self._reported.setdefault((src, run), []).append((lo, hi))
+            out.append(k)
+        return out
+
+    def open_count(self):
+        return len(self.tracker.missing())
+
+
+# -- the sink ---------------------------------------------------------------------------------------
+class QdbSink:
+    """Sink for Consumer: envelopes -> rows -> ILP/HTTP, raising on anything but a confirmed write.
+
+    `send(rows) -> (status, text)` (blocking, run in a thread) is the QuestDB write; the default
+    posts ILP lines to /write. 4xx (QuestDB refuses the data) is isolated down to the offending rows
+    by bisection: those rows are logged and counted (`bad_rows`) and the rest is written, so one
+    poison row cannot stall the stream. 5xx, timeouts and refused connections raise.
+    """
+
+    def __init__(self, cfg, send=None, query=None, metrics=None):
+        self.cfg = cfg
+        self.names = cfg.names
+        self.metrics = metrics or Metrics()
+        self._session = None
+        self._send = send or self._http_send
+        self._query = query or self._http_query
+        self._extra = []            # bookkeeping rows (dp_visibility, dp_writer_event) for the next write
+        self._probe = None          # running probe task
+        self._last_probe = 0.0
+        self.latencies = deque(maxlen=1000)    # recent visibility latencies, ms
+
+    # -- QuestDB I/O (blocking; called through asyncio.to_thread) ------------------------------------
+    def _http(self):
+        if self._session is None:
+            self._session = requests.Session()
+        return self._session
+
+    def _http_send(self, rows):
+        r = self._http().post(self.cfg.questdb_http + "/write?precision=u",
+                              data=format_rows(rows).encode(), timeout=15)
+        return r.status_code, r.text[:300]
+
+    def _http_query(self, sql):
+        r = self._http().get(self.cfg.questdb_http + "/exec", params={"query": sql}, timeout=10)
+        return r.json()
+
+    # -- Sink contract ---------------------------------------------------------------------------------
+    async def write(self, envs):
+        rows = []
+        for env in envs:
+            if not supported(env.type):
+                self.metrics.inc("skipped_msgs")
+                continue
+            try:
+                rows += qdb_rows(env, self.names)
+            except (KeyError, TypeError, ValueError, IndexError) as e:
+                self.metrics.inc("bad_msgs")
+                log.error("cannot build rows for %s (%r), skipped", env.msg_id, e)
+        extra, self._extra = self._extra, []
+        t0 = time.monotonic()
+        try:
+            await self.write_rows(rows + extra)
+        except BaseException:
+            self._extra = extra + self._extra      # bookkeeping rows ride along with the retry
+            raise
+        self.metrics.set("write_ms_last", round((time.monotonic() - t0) * 1000, 2))
+        self.metrics.inc("msgs", len(envs))
+        if envs:
+            self.metrics.set("ilp_lag_ms_last", round((time.time_ns() // 1000 - envs[-1].ts_recv) / 1000, 2))
+        self._maybe_probe(rows)
+
+    async def write_rows(self, rows):
+        """Write rows; raises unless QuestDB confirmed all of them (bad rows excepted)."""
+        n = self.cfg.chunk_rows
+        for i in range(0, len(rows), n):
+            await self._write_chunk(rows[i:i + n])
+
+    async def _write_chunk(self, rows):
+        if not rows:
+            return
+        try:
+            code, text = await asyncio.to_thread(self._send, rows)
+        except Exception as e:
+            self.metrics.inc("write_errors")
+            raise RuntimeError(f"questdb write failed: {e!r}") from e
+        if code in (200, 204):
+            self.metrics.inc("rows", len(rows))
+            self.metrics.inc("batches")
+            return
+        if 400 <= code < 500:
+            if len(rows) == 1:
+                self.metrics.inc("bad_rows")
+                log.error("questdb rejected a row, skipped: status=%s body=%s table=%s ts=%s", code, text,
+                          rows[0].table, rows[0].at_us)
+                return
+            mid = len(rows) // 2
+            await self._write_chunk(rows[:mid])
+            await self._write_chunk(rows[mid:])
+            return
+        self.metrics.inc("write_errors")
+        raise RuntimeError(f"questdb write error: status={code} body={text}")
+
+    def add_extra(self, rows):
+        self._extra += rows
+
+    # -- visibility probe ---------------------------------------------------------------------------------
+    def _maybe_probe(self, rows):
+        if self.cfg.probe_interval_s <= 0 or (self._probe is not None and not self._probe.done()):
+            return
+        now = time.monotonic()
+        if now - self._last_probe < self.cfg.probe_interval_s:
+            return
+        for logical, keycol in PROBE_KEYS.items():
+            table = self.names[logical]
+            for r in reversed(rows):
+                if r.table == table:
+                    self._last_probe = now
+                    self._probe = asyncio.create_task(self._probe_row(table, keycol, r))
+                    return
+
+    async def _probe_row(self, table, keycol, row):
+        """Poll until the row is returned by a query; record now - recv_ts."""
+        sym = str(row.symbols["symbol"]).replace("'", "")
+        sql = (f"SELECT 1 FROM {table} WHERE ts = cast({row.at_us} as timestamp) AND symbol = '{sym}' "
+               f"AND {keycol} = {int(row.columns[keycol])} LIMIT 1")
+        end = time.monotonic() + self.cfg.probe_timeout_s
+        try:
+            while time.monotonic() < end:
+                body = await asyncio.to_thread(self._query, sql)
+                visible_us = time.time_ns() // 1000
+                if body.get("count", 0) >= 1 or body.get("dataset"):
+                    lat = visible_us - row.columns["recv_ts"]
+                    self.latencies.append(lat / 1000)
+                    self.metrics.set("visible_ms_last", round(lat / 1000, 2))
+                    self._extra.append(Row(self.cfg.dp_table("dp_visibility"), {"target": table},
+                                           {"recv_ts": row.columns["recv_ts"], "latency_us": lat}, visible_us))
+                    return
+                await asyncio.sleep(0.01)
+            self.metrics.inc("probe_timeouts")
+        except Exception as e:
+            self.metrics.inc("probe_errors")
+            log.debug("probe failed: %r", e)
+
+    def visibility_ms(self):
+        """(p50, p99) over the recent probes, or None."""
+        if not self.latencies:
+            return None
+        v = sorted(self.latencies)
+        return v[len(v) // 2], v[min(len(v) - 1, int(len(v) * 0.99))]
+
+
+# -- start-up: tables ------------------------------------------------------------------------------------
+def ensure_tables(cfg, retry_for=300.0, query=None):
+    """CREATE TABLE IF NOT EXISTS for every table; waits for QuestDB to come up."""
+    end = time.monotonic() + retry_for
+    delay = 1.0
+    for name, ddl in ddl_statements(cfg):
+        while True:
+            try:
+                if query:
+                    body = query(ddl)
+                else:
+                    body = requests.get(cfg.questdb_http + "/exec", params={"query": ddl}, timeout=15).json()
+                if "error" in body:
+                    raise RuntimeError(body["error"])
+                break
+            except Exception as e:
+                if time.monotonic() > end:
+                    raise SystemExit(f"cannot create {name}: {e!r}")
+                log.warning("schema setup failed for %s (%r), retrying", name, e)
+                time.sleep(delay)
+                delay = min(delay * 2, 15)
+    log.info("tables ready: %s", ", ".join(n for n, _ in ddl_statements(cfg)))
+
+
+# -- the service -----------------------------------------------------------------------------------------
+async def connect(cfg, stop):
+    import nats
+    while not stop.is_set():
+        try:
+            return await nats.connect(cfg.nats_url, name="dataplane-qdb-writer", connect_timeout=3,
+                                      max_reconnect_attempts=-1, reconnect_time_wait=0.5)
+        except Exception as e:
+            log.warning("cannot connect to NATS (%r), retrying", e)
+            await asyncio.sleep(2)
+    return None
+
+
+async def run(cfg):
+    from nats.js.errors import NotFoundError
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    await asyncio.to_thread(ensure_tables, cfg)
+    nc = await connect(cfg, stop)
+    if nc is None:
+        return 0
+    js = nc.jetstream()
+    sink = QdbSink(cfg)
+    reporters, consumers = {}, {}
+    for stream, durable in cfg.consumers:
+        try:
+            await js.consumer_info(stream, durable)
+        except NotFoundError:
+            log.error("consumer %s/%s does not exist: run `python -m dataplane provision`", stream, durable)
+            await nc.close()
+            return 2
+        reporters[stream] = GapReporter(cfg.gap_grace_s)
+        consumers[stream] = Consumer(js, stream, durable, sink, nc=nc, batch=cfg.batch, gaps=reporters[stream])
+    await sink.write_rows([Row(cfg.dp_table("dp_writer_event"), {"kind": "start"},
+                               {"detail": f"suffix={cfg.suffix!r} prefix={cfg.prefix!r} consumers={list(cfg.consumers)}"},
+                               time.time_ns() // 1000)])
+    log.info("starting: suffix=%r prefix=%r consumers=%s questdb=%s", cfg.suffix, cfg.prefix,
+             list(cfg.consumers), cfg.questdb_http)
+
+    async def gap_loop():
+        while True:
+            await asyncio.sleep(5)
+            rows = []
+            for stream, rep in reporters.items():
+                for src, run_, lo, hi in rep.due():
+                    log.error("gap confirmed: stream=%s src=%s run=%s pseq %d..%d missing (%d messages)",
+                              stream, src, run_[:8], lo, hi, hi - lo + 1)
+                    rows.append(Row(cfg.dp_table("dp_gap"), {"src": src, "run": run_},
+                                    {"from_pseq": lo, "to_pseq": hi}, time.time_ns() // 1000))
+            if rows:
+                sink.metrics.inc("gaps_reported", len(rows))
+                try:
+                    await sink.write_rows(rows)
+                except Exception as e:
+                    log.error("cannot record gaps (%r), will retry", e)
+                    sink.add_extra(rows)
+
+    async def metrics_loop():
+        while True:
+            await asyncio.sleep(cfg.metrics_interval_s)
+            out = {"sink": sink.metrics.snapshot()}
+            vis = sink.visibility_ms()
+            if vis:
+                out["visible_ms_p50_p99"] = [round(vis[0], 1), round(vis[1], 1)]
+            for stream, c in consumers.items():
+                out[stream] = c.metrics.snapshot()
+                out[stream]["open_gaps"] = reporters[stream].open_count()
+            log.info("metrics %s", json.dumps(out, default=str, separators=(",", ":")))
+
+    tasks = [asyncio.create_task(c.run(), name=f"consumer-{s}") for s, c in consumers.items()]
+    aux = [asyncio.create_task(gap_loop()), asyncio.create_task(metrics_loop())]
+    waiter = asyncio.create_task(stop.wait())
+    code = 0
+    try:
+        done, _ = await asyncio.wait(tasks + [waiter], return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            if t is not waiter:
+                code = 1
+                log.error("consumer task ended: %r", t.exception())
+    finally:
+        for c in consumers.values():
+            c.stop()                                  # finish and ack the batch in flight
+        await asyncio.gather(*[asyncio.wait_for(t, 20) for t in tasks], return_exceptions=True)
+        for t in aux + [waiter]:
+            t.cancel()
+        await asyncio.gather(*aux, waiter, return_exceptions=True)
+        if sink._probe is not None:
+            sink._probe.cancel()
+        try:
+            sink.add_extra([Row(cfg.dp_table("dp_writer_event"), {"kind": "stop"}, {"detail": f"exit={code}"},
+                                time.time_ns() // 1000)])
+            await sink.write_rows(sink._extra)
+        except Exception:
+            pass
+        await nc.close()
+        log.info("stopped: exit=%d %s", code, json.dumps(sink.metrics.snapshot()))
+    return code
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("nats").setLevel(logging.ERROR)
+    return asyncio.run(run(load_config()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

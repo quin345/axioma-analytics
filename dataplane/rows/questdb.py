@@ -16,6 +16,7 @@ KEYS = {
     "bn_agg_trade": ("ts", "symbol", "agg_id"),
     "bn_depth_update": ("ts", "symbol", "final_update_id", "side", "price"),
     "bn_depth_snapshot": ("ts", "symbol", "snapshot_id", "side", "level"),
+    "bn_book_l2": ("ts", "symbol", "final_update_id"),
     "bn_mark_price": ("ts", "symbol"),
     "bn_collector_event": (),   # no dedup today (section 3.3: ops_collector_event keys ts, symbol, kind)
     "ct_depth": ("ts", "account", "symbol_id", "event_seq"),
@@ -49,6 +50,11 @@ def _t(names, table):
 
 def _json(levels):
     return json.dumps(levels, separators=(",", ":"))
+
+
+def supported(type_):
+    """True if the type has a QuestDB layout (the qdb-writer skips the others)."""
+    return type_ in _BUILDERS
 
 
 def qdb_rows(env, names=None):
@@ -106,6 +112,21 @@ def _depth_snapshot(env, names):
     return rows
 
 
+def _book_l2(env, names):
+    p = env.payload
+    cols = {"event_ts": env.ts_event, "recv_ts": env.ts_recv, "final_update_id": p["final_update_id"]}
+    for side, levels in (("bid", p["bids"]), ("ask", p["asks"])):
+        for i, (px, qty) in enumerate(levels, 1):
+            cols[f"{side}_px_{i}"] = px
+            cols[f"{side}_qty_{i}"] = qty
+    cols["bid_qty_sum_10"] = p["bid_qty_sum_10"]
+    cols["ask_qty_sum_10"] = p["ask_qty_sum_10"]
+    for k in ("mid", "microprice"):
+        if k in p:
+            cols[k] = p[k]
+    return [Row(_t(names, "bn_book_l2"), {"symbol": p["symbol"]}, cols, env.ts_exch)]
+
+
 def _collector_event(env, names):
     p = env.payload
     return [Row(_t(names, "bn_collector_event"), {"symbol": p["symbol"], "kind": p["kind"]},
@@ -132,7 +153,8 @@ def _ct_spot(env, names):
 _BUILDERS = {
     "binance.book_ticker": _book_ticker, "binance.agg_trade": _agg_trade,
     "binance.mark_price": _mark_price, "binance.depth_update": _depth_update,
-    "binance.depth_snapshot": _depth_snapshot, "binance.collector_event": _collector_event,
+    "binance.depth_snapshot": _depth_snapshot, "binance.book_l2": _book_l2,
+    "binance.collector_event": _collector_event,
     "ctrader.depth": _ct_depth, "ctrader.spot": _ct_spot,
 }
 

@@ -81,11 +81,11 @@ class Sink:
         for r in rows:
             self.put(r)
 
-    def event(self, symbol, kind, detail=""):
-        """Collector event row; ts = local time. Also logged."""
+    def event(self, symbol, kind, detail="", at_us=None):
+        """Collector event row; ts = local time (or at_us, so the bus copy carries the same ts)."""
         log.info("event", symbol=symbol, kind=kind, detail=detail)
         self.put(Row("bn_collector_event", {"symbol": symbol, "kind": kind},
-                     {"detail": detail}, time.time_ns() // 1000))
+                     {"detail": detail}, at_us if at_us is not None else time.time_ns() // 1000))
 
     def _post(self, body):
         r = self.session.post(self.url, data=body.encode(), timeout=10)

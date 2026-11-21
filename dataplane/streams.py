@@ -22,13 +22,16 @@ ConsumerSpec = namedtuple("ConsumerSpec", "durable ack_wait_s max_ack_pending fi
 # qdb_writer flushes sub-second (20 k in flight), fabric_shipper holds a 60 s batch (up to
 # 200 k rows; 500 k messages in flight at the 5 k/s peak), es_forwarder sends small batches.
 _QDB = ConsumerSpec("qdb_writer", 30.0, 20_000, None)
+# OPS also receives ops.reject.<stream> (the consumers' copies of invalid messages). The qdb_writer
+# only wants collector events: without a filter it would re-reject its own rejects forever.
+_QDB_OPS = ConsumerSpec("qdb_writer", 30.0, 20_000, "ops.*.collector_event.>")
 _FABRIC = ConsumerSpec("fabric_shipper", 600.0, 500_000, None)
 _ES = ConsumerSpec("es_forwarder", 60.0, 5_000, "md.ctrader.depth.>")
 
 STREAMS = {
     "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC, _ES]),
     "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 50 * GB, [_QDB, _FABRIC]),
-    "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB, _FABRIC]),
+    "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB_OPS, _FABRIC]),
     "TR": StreamSpec("TR", ["tr.>"], 7 * DAY, 2 * GB, [_QDB, _FABRIC]),
 }
 

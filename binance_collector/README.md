@@ -21,6 +21,12 @@ down rows queue (max 2M, then oldest are dropped and counted). Failing for more 
 | QUESTDB_HTTP | http://127.0.0.1:9000 | ILP over HTTP + /exec |
 | BOOK_LEVELS | 10 | 1..10 |
 | SNAPSHOT_INTERVAL_S | 900 | drift check / re-snapshot |
+| SINK | questdb | `questdb` (direct, today) \| `both` (also publish to the NATS bus: P3 parallel run) \| `bus` (bus only, `dataplane.qdb_writer` writes QuestDB) |
+| NATS_URL | nats://127.0.0.1:4222 | bus (SINK both/bus) |
+| BUS_BUFFER_MSGS / BUS_BUFFER_MB | 300000 / 160 | bounded publish buffer, oldest dropped beyond it |
+
+Bus mode: see `dataplane/README.md` (P3 and DEPLOY). `bn_book_l2` is published as its own type
+(`binance.book_l2`); counters are logged every 60 s (`sink stats`). Rollback is `SINK=questdb` and a restart.
 
 ## Ops
     systemctl status binance-collector@XAUUSDT
@@ -32,4 +38,4 @@ Unit: `deploy/binance-collector@.service` (copy to /etc/systemd/system/); option
 and `select median(recv_ts - ts) from bn_book_ticker where ts > dateadd('m', -5, now())`.
 
 ## Tests
-    venv/bin/python -m pytest binance_collector/tests -q
+    venv/bin/python -m pytest binance_collector/tests dataplane/tests -q

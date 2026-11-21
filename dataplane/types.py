@@ -39,6 +39,7 @@ TYPES = {t.name: t for t in (
     _spec("binance.agg_trade", "MD_BINANCE", "md", _sym),
     _spec("binance.mark_price", "MD_BINANCE", "md", _sym),
     _spec("binance.depth_snapshot", "MD_BINANCE", "md", _sym),
+    _spec("binance.book_l2", "MD_BINANCE", "md", _sym),
     _spec("binance.collector_event", "OPS", "ops", _sym, ts_exch_required=False),
     _spec("ctrader.depth", "MD_CTRADER", "md", _ct),
     _spec("ctrader.spot", "MD_CTRADER", "md", _ct),

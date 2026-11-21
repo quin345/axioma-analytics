@@ -1,0 +1,41 @@
+# qdb-writer: durable NATS JetStream consumers (MD_BINANCE, OPS) -> QuestDB (docs/DATA_PLATFORM.md, phase P3).
+#   cp deploy/dataplane-qdb-writer.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now dataplane-qdb-writer
+#   journalctl -u dataplane-qdb-writer -f
+# TABLE_SUFFIX=_v2 (default below) writes the shadow tables bn_*_v2 of the P3 parallel run. At the cutover
+# put TABLE_SUFFIX= (empty) in /etc/dataplane/qdb-writer.env, which overrides it, and restart.
+# Optional overrides (NATS_URL, QUESTDB_HTTP, TABLE_PREFIX, TABLE_SUFFIX, GAP_GRACE_S, PROBE_INTERVAL_S) go
+# in /etc/dataplane/qdb-writer.env. A QuestDB or NATS outage only delays the writer (unacked messages
+# stay in the stream and are redelivered); the consumers must exist: python -m dataplane provision.
+
+[Unit]
+Description=Data platform qdb-writer (NATS JetStream -> QuestDB)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/axioma-analytics
+Environment=TABLE_SUFFIX=_v2 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/dataplane/qdb-writer.env
+ExecStart=/root/axioma-analytics/venv/bin/python -m dataplane.qdb_writer
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=40
+
+Nice=5
+MemoryMax=512M
+CPUQuota=100%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
