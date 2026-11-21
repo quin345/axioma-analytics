@@ -369,6 +369,50 @@ and the FeatureEngine are the same code. The gates and the error event are named
   2026-11-21: first full VAP window at 12:40, first `z_poc` (min_periods 12) at 13:35, full 48-bar z-window at
   16:35.
 
+**`source = "questdb"` / `"auto"`, `shadow = "questdb"` (P6, 2026-11-21).** Since 2026-11-21 18:19 UTC the
+cTrader collectors run `SINK=both`: every depth event goes to Kusto `agg_dom` as before and, over the bus and the
+dataplane qdb-writer, to local QuestDB `ct_depth` (`PARTITION BY HOUR TTL 23 HOURS`, DEDUP on
+`(ts, account, symbol_id, event_seq)`, prices the raw × 1e5 doubles of `agg_dom`, `ts` = the same event stamp).
+`autotrade/qdb_source.py` builds the KQL path's buckets from `ct_depth`.
+
+- **Bucket.** The same rule as `kql_source`: per stream and 10 s bin, the bid and ask of the row with the
+  greatest `(ts, event_seq)` and the row count. QuestDB computes `count()` and `max(ts)` per
+  `timestamp_floor('10s', ts)` and joins back to the rows stamped `max(ts)`. Rows that tie on `ts` all come back
+  and the parser keeps the greatest `event_seq`. The test oracle and `qdb-check --verify` recompute the buckets
+  with `kql_source.reference_rows` itself, so "identical semantics" is checked by the same code that defines the
+  KQL query. One query per hour of history. Bucket source tag `qdb` (exact).
+- **Completeness.** The watermark is the newest `ts` per stream (24 h lookback). One collector writes one stream
+  in order and the qdb-writer keeps bus order, so the KQL rule holds: a row stamped at or after the slot end
+  proves the slot is complete. The quiet-market rule (the bot's spot clock) applies, as with `kql`. The gates
+  are `qdb_error`, `qdb_stale` and `qdb_gap`.
+- **History.** QuestDB holds about 23 h (`RETENTION_H` = 22 h is what a warm-up may count on). The warm-ups are
+  1m 3 h, 5m 16.5 h, 15m 16 h, 30m 22 h, 1h 34 h. `source = "questdb"` is refused when the warm-up needs more than
+  22 h (ax1h). Otherwise the source reports the account's oldest row as `data_start`, and bars whose VAP window
+  reaches before it get a NaN POC, as with `questdb_binance`.
+- **`auto`** (the deployment target): QuestDB for everything at or after its horizon H (the oldest row of the
+  account; plus one hour once H is the TTL horizon, because that partition may be dropped while the warm-up
+  reads it), and KQL for the warm-up before H. So the start-up is one KQL query for the old part plus hourly
+  QuestDB queries, and every slot after that is QuestDB only. Fallback per stream, inside the same fetch:
+  - QuestDB failing or empty: the whole window from KQL;
+  - a stream stale in QuestDB (watermark < slot end − `freshness_s`) or with a gap > `gap_max_s` in the fetched
+    window: KQL is read in the same query and replaces QuestDB for that stream only if it has a newer watermark
+    inside the window or more buckets. A closed market (XAUUSD at weekends) has neither, so QuestDB stays;
+  - KQL failing for the warm-up's old part: QuestDB only, `data_start` = H, so those bars get a NaN POC instead of
+    failing the warm-up;
+  - both failing: the fetch fails and the gate is `qdb_error`.
+  Every switch of the serving store per stream is a `data_source` risk event (`qdb -> kql (qdb_stale)`,
+  `kql -> qdb`). The whole fetch runs in one worker thread under one timeout, with the runner's retries and
+  deadline unchanged.
+- **Shadow.** `shadow = "questdb"` with `source = "kql"`: after each slot's decisions, outside the slot lock, the
+  bot fetches the same window from `ct_depth` and writes one `data_parity` row per symbol: the compared window
+  `[from, to)` (from the first whole bucket QuestDB holds, to where both stores are complete per their
+  watermarks), the status (`equal`, `differ`, `empty`, `error`), counts (`equal`, `differ`, `price_differ`,
+  `only_primary`, `only_shadow`), both watermarks and up to five examples. It never feeds a decision, and a
+  failure only writes an `error` row. Journal schema 3 adds the table (additive; `v_data_parity` view).
+- **Known difference.** Kusto ingestion is at-least-once and `ct_depth` deduplicates, so a duplicated `agg_dom`
+  row makes a KQL bucket's `events` one higher with the same book. `qdb-check` counts these separately and checks
+  them against Kusto duplicates (`events-only differences explained by Kusto duplicate rows`).
+
 **`source = "ctrader"` (fallback).** The bot subscribes to depth, feeds `Stamper` → `Bucketiser`
 itself, stores its buckets in `state/autotrade.db` and warms up from them.
 - **Warm-up.** On restart the bot reloads its stored buckets, then gap-fills from tick data over the

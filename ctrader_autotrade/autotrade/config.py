@@ -18,10 +18,14 @@ DEFAULT_STATE_DIR, DEFAULT_LOG_DIR = "state", "logs"
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,16}$")   # label <= 100, clientOrderId <= 50 chars
 
 
-# [data] source: "kql" and "questdb_binance" pull finished 10 s buckets at each slot close (the runner's pull
-# path, gates <prefix>_stale / _gap / _error); "ctrader" builds them from the bot's own depth feed.
-DATA_SOURCES = ("kql", "ctrader", "questdb_binance")
-PULL_SOURCES = ("kql", "questdb_binance")
+# [data] source: "kql", "questdb", "auto" and "questdb_binance" pull finished 10 s buckets at each slot close (the
+# runner's pull path, gates <prefix>_stale / _gap / _error); "ctrader" builds them from the bot's own depth feed.
+# "questdb" reads the cTrader buckets from local QuestDB ct_depth, "auto" from ct_depth with KQL agg_dom for the
+# warm-up beyond QuestDB's horizon and as per-stream fallback (qdb_source.py).
+DATA_SOURCES = ("kql", "ctrader", "questdb_binance", "questdb", "auto")
+PULL_SOURCES = ("kql", "questdb_binance", "questdb", "auto")
+CT_QDB_SOURCES = ("questdb", "auto")      # cTrader buckets from ct_depth (gate prefix "qdb_")
+SHADOW_SOURCES = ("questdb",)             # [data] shadow: a second source fetched and compared, never traded on
 
 
 class ConfigError(Exception):
@@ -154,6 +158,9 @@ class Settings:
     # instance trades exactly one cTrader symbol (symbols = [<one>]) and data_binance_symbol is its signal feed
     data_binance_symbol: Optional[str] = None   # e.g. "BTCUSDT" (USD-M futures, binance-collector@BTCUSDT)
     data_qdb_url: str = "http://127.0.0.1:9000"  # QuestDB HTTP endpoint (/exec), read-only queries
+    # shadow = "questdb" (source = "kql" only): each slot also reads the same buckets from QuestDB ct_depth and
+    # journals the parity (journal table data_parity); decisions never use them. None = off.
+    data_shadow: Optional[str] = None
     # [instance] (keys get an instance_ prefix): which bot this is. The name is the cTrader `label` of every
     # order the instance sends (so of its positions) and the prefix of its clientOrderIds.
     instance_name: str = DEFAULT_INSTANCE
@@ -300,6 +307,26 @@ def validate(s: Settings) -> None:
             raise ConfigError(f"data.qdb_url must be an http(s)://host[:port] URL, got {s.data_qdb_url!r}")
     elif s.data_binance_symbol is not None:
         raise ConfigError("data.binance_symbol is only used with data.source = 'questdb_binance'")
+    if s.data_shadow in ("", "off", "none"):
+        s.data_shadow = None
+    if s.data_shadow is not None:
+        if s.data_shadow not in SHADOW_SOURCES:
+            raise ConfigError(f"data.shadow must be one of {', '.join(map(repr, SHADOW_SOURCES))} (or absent), "
+                              f"got {s.data_shadow!r}")
+        if s.data_source != "kql":
+            raise ConfigError("data.shadow compares against the KQL buckets: it needs data.source = 'kql'")
+    if s.data_source in CT_QDB_SOURCES or s.data_shadow is not None:
+        import re as _re
+        if not isinstance(s.data_qdb_url, str) or not _re.match(r"^https?://[^\s/]+(:\d+)?/?$", s.data_qdb_url):
+            raise ConfigError(f"data.qdb_url must be an http(s)://host[:port] URL, got {s.data_qdb_url!r}")
+    if s.data_source == "questdb":
+        from . import timeframe as _tfm
+        from .qdb_source import RETENTION_H
+        need_h = max(s.warmup_hours, _tfm.of(s).history_minutes(_tfm.of(s).history_bars) / 60)
+        if need_h > RETENTION_H:
+            raise ConfigError(f"data.source = 'questdb': the warm-up needs {need_h:g} h of buckets but QuestDB "
+                              f"ct_depth keeps about {RETENTION_H:g} h (TTL 23 h); use source = 'auto' (KQL for "
+                              "the older part)")
     for name in ("grace_s", "retry_s", "deadline_s", "timeout_s", "freshness_s", "gap_max_s"):
         v = getattr(s, f"data_{name}")
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < float("inf") \

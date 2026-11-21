@@ -1,8 +1,8 @@
-"""`autotrade` command line: probe | run | flatten | parity | report | trades-report | kill-reset | kql-check | data-check (README.md has the rollout).
+"""`autotrade` command line: probe | run | flatten | parity | report | trades-report | kill-reset | kql-check | data-check | qdb-check (README.md has the rollout).
 
 Only `probe`, `run` and `flatten` connect to cTrader (demo host only). `report` and `parity` read
 the journal db read-only; `kql-check` only reads KQL (and the journal, read-only); `data-check` only reads
-QuestDB (and KQL with --compare-kql). Nothing here prints
+QuestDB (and KQL with --compare-kql); `qdb-check` reads QuestDB ct_depth and KQL. Nothing here prints
 a credential.
 """
 from __future__ import annotations
@@ -505,6 +505,32 @@ def cmd_kql_check(args) -> int:
     return code
 
 
+def cmd_qdb_check(args) -> int:
+    """Read-only P6 check (qdbcheck.py): QuestDB ct_depth buckets for the account's streams; --verify against the
+    Python reference from raw rows, --against-kql against the KQL agg_dom buckets, bucket by bucket."""
+    settings = _load(args)
+    if args.symbol_ids:
+        ids = [int(x) for x in args.symbol_ids.split(",") if x.strip()]
+    else:
+        conn = _open_ro(settings)
+        if conn is None:
+            print("pass --symbol-ids (no journal to take them from)")
+            return 1
+        since = int(time.time() * 1000) - 2 * 86_400_000
+        ids = [r[0] for r in conn.execute("SELECT DISTINCT symbol_id FROM bars WHERE slot_end_ms>=? ORDER BY 1",
+                                          (since,))]
+        conn.close()
+        if not ids:
+            print("no recent bars in the journal: pass --symbol-ids")
+            return 1
+    from . import qdbcheck
+    try:
+        return qdbcheck.run(settings, ids, hours=args.hours, verify=args.verify, against_kql=args.against_kql)
+    except Exception as exc:
+        print(f"qdb-check failed: {type(exc).__name__}: {str(exc)[:300]}")
+        return 1
+
+
 def cmd_data_check(args) -> int:
     """Read-only check of the instance's [data] source: questdb_binance here (kql: `kql-check`)."""
     settings = _load(args)
@@ -568,6 +594,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="features of the last HOURS from this source vs the cTrader feed (KQL) on the same slots")
     dc.add_argument("--kql-symbol-id", type=int, help="cTrader symbolId for --compare-kql (BTCUSD: 10026)")
     dc.add_argument("--symbol-ids", help=argparse.SUPPRESS)   # kql-check compatibility (source = kql)
+    qc = sub.add_parser("qdb-check", help="read-only: QuestDB ct_depth buckets of the account's streams, "
+                                          "parity with the KQL path (P6)")
+    qc.add_argument("--hours", type=float, default=1.0, help="window: the last N hours (default 1)")
+    qc.add_argument("--verify", action="store_true", help="recompute the QuestDB buckets from raw rows and compare")
+    qc.add_argument("--against-kql", action="store_true", help="compare with the KQL agg_dom buckets, bucket by bucket")
+    qc.add_argument("--symbol-ids", help="comma-separated cTrader symbolIds (default: from the journal's bars)")
     return p
 
 
@@ -577,7 +609,7 @@ def main(argv=None) -> int:
     try:
         code = {"probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "report": cmd_report,
                 "parity": cmd_parity, "trades-report": cmd_trades_report, "kill-reset": cmd_kill_reset, "kql-check": cmd_kql_check,
-                "data-check": cmd_data_check}[args.cmd](args)
+                "data-check": cmd_data_check, "qdb-check": cmd_qdb_check}[args.cmd](args)
     except config.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         code = 1
