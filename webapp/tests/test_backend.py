@@ -707,9 +707,11 @@ def test_holding_page_is_self_contained():
 #
 # Everything is faked through status.Sources: no systemd, no Kusto, no files.
 
+import fnmatch  # noqa: E402
 import json as _json  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
 
 import status as status_mod  # noqa: E402
 
@@ -738,6 +740,87 @@ def _st_show_text(blocks):
     return "\n\n".join("\n".join(f"{k}={v}" for k, v in b.items()) for b in blocks) + "\n"
 
 
+
+class _StPlatform:
+    """A healthy fake bus + QuestDB + Fabric; tests mutate the fields they care about."""
+
+    def __init__(self, world):
+        self.world = world
+        self.health = {"status": "ok"}
+        self.bus_error = None
+        self.qdb_error = None
+        self.fabric_error = None
+        self.visibility_ms = [20, 35, 40, 60, 120]
+        self.gaps = 0
+        self.ticker_age = {"XAUUSDT": 1.0, "BTCUSDT": 0.5}
+        self.partitions = {"bn_book_ticker": 20 * 3600, "bn_agg_trade": 20 * 3600, "ct_depth": 300,
+                           "dp_gap": None, "bn_book_ticker_v2": 99 * 3600, "at_trade": 99 * 3600}
+        self.offset = {"updated_age_s": 30, "data_age_s": 45, "rows": 1000, "last_ts": "2026-11-18 11:59:15"}
+        self.streams = {
+            "MD_BINANCE": dict(max_bytes=150 * 2 ** 30, bytes=20 * 2 ** 30, messages=3_000_000, age=36000, max_age=72 * 3600,
+                               consumers={"qdb_writer": (0, 5, 0.5), "fabric_shipper": (0, 20000, 30)}),
+            "OPS": dict(max_bytes=2 ** 30, bytes=2 ** 20, messages=400, age=36000, max_age=7 * 86400,
+                        consumers={"qdb_writer": (0, 0, 10), "fabric_shipper": (0, 0, 10)}),
+            "MD_CTRADER": dict(max_bytes=10 * 2 ** 30, bytes=0, messages=0, age=None, max_age=3 * 86400,
+                               consumers={"es_forwarder": (0, 0, None)}),
+        }
+
+    def _iso(self, age_s):
+        return datetime.fromtimestamp(self.world.clock - age_s, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def jsz(self):
+        details = []
+        for name, st in self.streams.items():
+            used = st["messages"] > 0
+            details.append({
+                "name": name,
+                "config": {"name": name, "max_bytes": st["max_bytes"], "max_age": st["max_age"] * 10 ** 9},
+                "state": {"messages": st["messages"], "bytes": st["bytes"], "last_seq": st["messages"],
+                          "first_ts": self._iso(st["age"]) if used else "0001-01-01T00:00:00Z"},
+                "consumer_detail": [
+                    {"name": n, "num_pending": pend, "num_ack_pending": inflight, "num_redelivered": 0,
+                     "ack_floor": {"last_active": self._iso(age)} if age is not None else {}}
+                    for n, (pend, inflight, age) in st["consumers"].items()
+                ] + [{"name": "gbXo33XD", "num_pending": 10 ** 6, "num_ack_pending": 0, "ack_floor": {}}],
+            })
+        return {"streams": len(details), "consumers": 5, "messages": 1, "bytes": 1,
+                "account_details": [{"name": "$G", "stream_detail": details}]}
+
+    def http_json(self, url):
+        assert url.startswith("http://127.0.0.1:8222/"), url
+        if self.bus_error:
+            raise self.bus_error
+        return self.health if url.endswith("/healthz") else self.jsz()
+
+    def qdb(self, sql):
+        assert sql.lstrip().upper().startswith("SELECT"), sql
+        if self.qdb_error:
+            raise self.qdb_error
+        if "FROM dp_visibility" in sql:
+            return [[v * 1000] for v in sorted(self.visibility_ms)]
+        if "FROM dp_gap" in sql:
+            return [[self.gaps]]
+        if "FROM bn_book_ticker " in sql:
+            return [[sym, self._iso(age)] for sym, age in self.ticker_age.items() if age is not None]
+        if "FROM tables()" in sql:
+            return [[t] for t in self.partitions] + [["ct_backfill_log"]]
+        if "table_partitions(" in sql:
+            table = sql.split("table_partitions('")[1].split("'")[0]
+            age = self.partitions[table]
+            return [[None if age is None else self._iso(age)]]
+        raise AssertionError(sql)
+
+    def fabric(self, sql):
+        assert sql.lstrip().upper().startswith("SELECT") and "meta.ship_offset" in sql, sql
+        if self.fabric_error:
+            raise self.fabric_error
+        o = self.offset
+        if o is None:
+            return []
+        return [("MD_BINANCE", "fabric_shipper", 99, o["last_ts"], o["rows"], o["updated_age_s"], o["data_age_s"]),
+                ("OPS", "fabric_shipper", 5, None, 5, 7200, None)]
+
+
 class _StWorld:
     """A healthy fake host; tests mutate the fields they care about."""
 
@@ -753,8 +836,12 @@ class _StWorld:
             "axioma.service": _st_block("axioma.service"),
             "nginx.service": _st_block("nginx.service"),
             "cron.service": _st_block("cron.service"),
+            "dataplane-qdb-writer.service": _st_block("dataplane-qdb-writer.service"),
+            "dataplane-fabric-shipper.service": _st_block("dataplane-fabric-shipper.service"),
         }
-        self.list_units = [u for u in self.units if u.startswith("ctrader-")]
+        for sym in ("XAUUSDT", "BTCUSDT"):
+            self.units[f"binance-collector@{sym}.service"] = _st_block(f"binance-collector@{sym}.service")
+        self.list_units = [u for u in self.units if u.startswith(("ctrader-", "binance-"))]
         self.list_unit_files = ["ctrader-autotrade.service enabled enabled",
                                 "ctrader-collector@.service indirect enabled"]
         self.wants = [u for u in self.units if u.startswith("ctrader-collector@")]
@@ -784,12 +871,14 @@ class _StWorld:
         self.calls, self.read_paths, self.clock = [], [], ST_NOW
         self.names = {("icmarketssc", "48664595", "41"): "XAUUSD",
                       ("icmarketssc", "48664595", "10026"): "BTCUSD"}
+        self.platform = _StPlatform(self)
 
     def run(self, argv):
         assert isinstance(argv, list) and argv[0] == status_mod.SYSTEMCTL, argv
         self.calls.append(list(argv))
         if argv[1] == "list-units":
-            return "".join(f"{u} loaded {self.units[u]['ActiveState']} x desc\n" for u in self.list_units)
+            return "".join(f"{u} loaded {self.units[u]['ActiveState']} x desc\n" for u in self.list_units
+                           if fnmatch.fnmatch(u, argv[-1]))
         if argv[1] == "list-unit-files":
             return "\n".join(self.list_unit_files) + "\n"
         if argv[1] == "show":
@@ -855,7 +944,8 @@ class _StWorld:
             exists=lambda p: p in self.exists, now=lambda: self.clock, kusto=self.kusto,
             sqlite=self.sqlite, symbol_names=lambda: dict(self.names), kql_table="agg_dom",
             kql_database="dom_ctrader", app_db=ST_APP_DB,
-            broker=app_module.canonical_broker)
+            broker=app_module.canonical_broker, http_json=self.platform.http_json,
+            qdb=self.platform.qdb, fabric=self.platform.fabric)
 
 
 
@@ -872,8 +962,11 @@ def test_status_healthy_world_is_ok_and_shaped():
     assert payload["overall"] == "ok", _json.dumps(payload, indent=1)
     assert payload["checked_at"].startswith("2026-11-18T12:00:00")
     s = payload["sections"]
-    assert set(s) == {"units", "collectors", "autotraders", "kql", "cron", "app"}
-    for entry in s["units"] + s["collectors"] + s["autotraders"] + s["app"] + s["cron"]["jobs"] + [s["kql"], s["cron"]]:
+    assert set(s) == {"units", "collectors", "autotraders", "kql", "cron", "app", "bus", "qdb_writer",
+                      "binance_collectors", "fabric_shipper", "qdb_retention", "fabric"}
+    platform = [e for k in ("bus", "qdb_writer", "binance_collectors", "fabric_shipper", "qdb_retention", "fabric")
+                for e in s[k]]
+    for entry in s["units"] + s["collectors"] + s["autotraders"] + s["app"] + s["cron"]["jobs"] + [s["kql"], s["cron"]] + platform:
         assert {"name", "status", "detail"} <= set(entry) and entry["status"] in ("ok", "warn", "down", "unknown", "n/a")
     col = _st_by_name(s["collectors"])["icmarketssc-48664595-BTCUSD"]
     assert col["symbolId"] == "10026" and col["rows_15m"] == 2200 and col["last_event_age_s"] == 2.0
@@ -901,7 +994,7 @@ def test_status_one_show_call_with_whitelisted_names_only():
     assert all(status_mod.valid_unit(n) for n in names)
     assert "sshd.service" not in names and "ctrader-collector@.service" not in names
     assert "ctrader-autotrade-1m.service" in names
-    assert len(world.calls) == 3          # list-units, list-unit-files, show
+    assert len(world.calls) == 4          # list-units x2 (ctrader, binance), list-unit-files, show
     assert payload["overall"] in ("ok", "warn", "down")
     for bad in ("x;rm", "../x.service", "sshd.service", "ctrader-a b.service", "ctrader-collector@.service",
                 "ctrader-autotrade", "nginx.service\n"):
@@ -1250,6 +1343,218 @@ def test_status_page_is_self_contained():
     assert "15000" in html and "Refresh" in html and 'role="alert"' in html
     assert "--bg:#0b0e12" in html               # the login page's tokens
     assert "innerHTML" not in html              # values are set as text, never as markup
+
+
+def _pl(world):
+    """The platform sections of a collection by section then item name."""
+    s = status_mod.collect(world.sources())["sections"]
+    return {k: _st_by_name(s[k]) for k in ("bus", "qdb_writer", "binance_collectors", "fabric_shipper",
+                                           "qdb_retention", "fabric")}
+
+
+def test_status_platform_healthy_world_items_and_reasons():
+    pl = _pl(_StWorld())
+    bus = pl["bus"]
+    assert bus["nats"]["status"] == "ok"
+    assert bus["stream MD_BINANCE"]["status"] == "ok" and round(bus["stream MD_BINANCE"]["oldest_age_s"]) == 36000
+    assert "20.0 GB of 150.0 GB (13%)" in bus["stream MD_BINANCE"]["detail"] and "oldest 9h 59m" in bus["stream MD_BINANCE"]["detail"]
+    assert bus["consumer MD_BINANCE/fabric_shipper"]["status"] == "ok"      # 20000 in flight but floor moved 30 s ago
+    assert bus["consumer OPS/qdb_writer"]["detail"] == "caught up"
+    assert bus["stream MD_CTRADER"]["status"] == "n/a" and bus["stream MD_CTRADER"]["detail"] == "no messages yet"
+    assert bus["consumer MD_CTRADER/es_forwarder"]["status"] == "n/a"
+    assert not any("gbXo33XD" in name for name in bus)                      # ephemeral consumers are ignored
+    w = pl["qdb_writer"]
+    assert w["dataplane-qdb-writer.service"]["status"] == "ok"
+    assert w["visibility"]["status"] == "ok" and w["visibility"]["probes"] == 5 and w["visibility"]["p99_ms"] < 500
+    assert w["gaps"]["status"] == "ok" and w["gaps"]["gaps"] == 0
+    cols = pl["binance_collectors"]
+    assert set(cols) == {"XAUUSDT", "BTCUSDT"} and cols["XAUUSDT"]["status"] == "ok"
+    assert round(cols["XAUUSDT"]["last_row_age_s"]) == 1
+    assert pl["fabric_shipper"]["ship offset (MD_BINANCE)"]["status"] == "ok"
+    ret = pl["qdb_retention"]
+    assert set(ret) == {"bn_book_ticker", "bn_agg_trade", "ct_depth", "dp_gap"}      # no _v2, at_* or ct_backfill_log
+    assert ret["bn_book_ticker"]["status"] == "ok" and ret["dp_gap"]["status"] == "n/a"
+    assert ret["bn_book_ticker"]["oldest_age_s"] == 20 * 3600
+    fab = pl["fabric"]["last shipped event (MD_BINANCE)"]
+    assert fab["status"] == "ok" and fab["data_age_s"] == 45 and "last load 30s ago" in fab["detail"]
+
+
+def test_status_bus_bytes_and_consumer_thresholds():
+    world = _StWorld()
+    gb = 2 ** 30
+    world.platform.streams["MD_BINANCE"]["bytes"] = 76 * gb          # > 50% of 150 GB
+    assert _pl(world)["bus"]["stream MD_BINANCE"]["status"] == "warn"
+    world.platform.streams["MD_BINANCE"]["bytes"] = 125 * gb         # > 80%
+    item_ = _pl(world)["bus"]["stream MD_BINANCE"]
+    assert item_["status"] == "down" and "discarded" in item_["detail"]
+    cons = world.platform.streams["MD_BINANCE"]["consumers"]
+    cons["qdb_writer"] = (500, 0, 61)                                # writer limit: warn 60 s, down 300 s
+    assert _pl(world)["bus"]["consumer MD_BINANCE/qdb_writer"]["status"] == "warn"
+    cons["qdb_writer"] = (500, 0, 301)
+    assert _pl(world)["bus"]["consumer MD_BINANCE/qdb_writer"]["status"] == "down"
+    cons["qdb_writer"] = (0, 0, 9999)                                # nothing pending: age is irrelevant
+    assert _pl(world)["bus"]["consumer MD_BINANCE/qdb_writer"]["status"] == "ok"
+    cons["fabric_shipper"] = (10, 0, 901)                            # shipper limit: warn 15 min, down 2 h
+    assert _pl(world)["bus"]["consumer MD_BINANCE/fabric_shipper"]["status"] == "warn"
+    cons["fabric_shipper"] = (10, 0, 7201)
+    assert _pl(world)["bus"]["consumer MD_BINANCE/fabric_shipper"]["status"] == "down"
+    # a consumer that never acked is judged by how long the stream's oldest message has waited
+    cons["fabric_shipper"] = (10, 0, None)
+    world.platform.streams["MD_BINANCE"]["age"] = 30
+    assert _pl(world)["bus"]["consumer MD_BINANCE/fabric_shipper"]["status"] == "ok"
+    world.platform.streams["MD_BINANCE"]["age"] = 8000
+    assert _pl(world)["bus"]["consumer MD_BINANCE/fabric_shipper"]["status"] == "down"
+
+
+def test_status_bus_down_and_unwired():
+    world = _StWorld()
+    world.platform.bus_error = OSError("refused")
+    payload = status_mod.collect(world.sources())
+    bus = payload["sections"]["bus"]
+    assert len(bus) == 1 and bus[0]["status"] == "down" and "bus unreachable (OSError)" in bus[0]["detail"]
+    assert payload["overall"] == "down"
+    world = _StWorld()
+    world.platform.health = {"status": "unavailable"}
+    assert _pl(world)["bus"]["nats"]["status"] == "down"
+    sources = _StWorld().sources()
+    sources = dataclasses.replace(sources, http_json=None, qdb=None, fabric=None)
+    s = status_mod.collect(sources)["sections"]
+    assert [i["status"] for i in s["bus"]] == ["n/a"]
+    assert s["fabric"][0]["status"] == "n/a" and s["qdb_retention"][0]["status"] == "n/a"
+    assert s["binance_collectors"][0]["status"] == "ok" or s["binance_collectors"][0]["status"] == "n/a"
+
+
+def test_status_qdb_writer_visibility_gaps_and_unreachable():
+    world = _StWorld()
+    world.platform.visibility_ms = [10] * 90 + [800] * 10               # p99 800 ms
+    v = _pl(world)["qdb_writer"]["visibility"]
+    assert v["status"] == "warn" and "p99 800 ms (limit 500 ms)" in v["detail"]
+    world.platform.visibility_ms = [10] * 90 + [9000] * 10
+    assert _pl(world)["qdb_writer"]["visibility"]["status"] == "down"
+    world.platform.visibility_ms = []
+    v = _pl(world)["qdb_writer"]["visibility"]
+    assert v["status"] == "warn" and "no probes" in v["detail"]
+    world.platform.gaps = 3
+    g = _pl(world)["qdb_writer"]["gaps"]
+    assert g["status"] == "down" and "3 confirmed gap(s)" in g["detail"]
+    world.units["dataplane-qdb-writer.service"] = _st_block("dataplane-qdb-writer.service", active="failed", sub="failed",
+                                                             result="exit-code", code=1)
+    assert _pl(world)["qdb_writer"]["dataplane-qdb-writer.service"]["status"] == "down"
+    # QuestDB unreachable: every QuestDB-backed item is down, and it is asked once (not once per item)
+    world = _StWorld()
+    world.platform.qdb_error = OSError("refused")
+    asked = []
+    real = world.platform.qdb
+    world.platform.qdb = lambda sql: (asked.append(sql), real(sql))[1]
+    pl = _pl(world)
+    assert pl["qdb_writer"]["visibility"]["status"] == "down" and pl["qdb_writer"]["gaps"]["status"] == "down"
+    assert all(i["data_status"] == "down" for i in pl["binance_collectors"].values())
+    assert pl["qdb_retention"]["questdb retention"]["status"] == "down"
+    assert len(asked) == 1, asked
+
+
+def test_status_binance_collector_freshness_and_units():
+    world = _StWorld()
+    cols = lambda: _pl(world)["binance_collectors"]  # noqa: E731
+    world.platform.ticker_age["XAUUSDT"] = 29
+    assert cols()["XAUUSDT"]["status"] == "ok"
+    world.platform.ticker_age["XAUUSDT"] = 31
+    assert cols()["XAUUSDT"]["status"] == "warn"
+    world.platform.ticker_age["XAUUSDT"] = 121
+    assert cols()["XAUUSDT"]["status"] == "down"
+    world.platform.ticker_age["XAUUSDT"] = None            # no row in 30 min
+    c = cols()["XAUUSDT"]
+    assert c["status"] == "down" and "no bn_book_ticker row in the last 30 min" in c["detail"]
+    world.platform.ticker_age["XAUUSDT"] = 1
+    world.units["binance-collector@BTCUSDT.service"] = _st_block(
+        "binance-collector@BTCUSDT.service", active="failed", sub="failed", result="exit-code", code=1)
+    assert cols()["BTCUSDT"]["status"] == "down"
+    world.units["binance-collector@BTCUSDT.service"] = _st_block(
+        "binance-collector@BTCUSDT.service", active="inactive", sub="dead", enabled="disabled")
+    assert cols()["BTCUSDT"]["status"] == "n/a"
+
+
+def test_status_fabric_checks_degrade_without_credentials():
+    world = _StWorld()
+    world.platform.fabric_error = status_mod.FabricUnavailable("no credentials in the service environment")
+    payload = status_mod.collect(world.sources())
+    s = payload["sections"]
+    off = _st_by_name(s["fabric_shipper"])["ship offset (MD_BINANCE)"]
+    assert off["status"] == "n/a" and off["detail"] == "n/a (no credentials in the service environment)"
+    assert s["fabric"][0]["status"] == "n/a"
+    assert payload["overall"] == "ok"
+    # a real failure is `unknown` with the class name only
+    world.platform.fabric_error = RuntimeError(ST_SECRET)
+    payload = status_mod.collect(world.sources())
+    assert _st_by_name(payload["sections"]["fabric_shipper"])["ship offset (MD_BINANCE)"]["detail"] == \
+        "Fabric query failed (RuntimeError)"
+    assert ST_SECRET not in _json.dumps(payload)
+    world.platform.fabric_error = TimeoutError("no answer in 12 s")
+    assert _pl(world)["fabric"]["last shipped event (MD_BINANCE)"]["status"] == "unknown"
+
+
+def test_status_fabric_shipper_and_lag_boundaries():
+    world = _StWorld()
+    off = lambda: _pl(world)["fabric_shipper"]["ship offset (MD_BINANCE)"]  # noqa: E731
+    world.platform.offset["updated_age_s"] = 299
+    assert off()["status"] == "ok"
+    world.platform.offset["updated_age_s"] = 301
+    assert off()["status"] == "warn" and "limit 5m" in off()["detail"]
+    world.platform.offset["updated_age_s"] = 7300
+    assert off()["status"] == "down"
+    world.platform.offset = None
+    assert off()["status"] == "warn" and _pl(world)["fabric"]["last shipped event (MD_BINANCE)"]["status"] == "warn"
+    world.platform.offset = {"updated_age_s": 10, "data_age_s": 901, "rows": 1, "last_ts": "x"}
+    assert _pl(world)["fabric"]["last shipped event (MD_BINANCE)"]["status"] == "warn"
+    world.platform.offset["data_age_s"] = 7300
+    assert _pl(world)["fabric"]["last shipped event (MD_BINANCE)"]["status"] == "down"
+
+
+def test_status_retention_reports_age_and_enforcement_flag():
+    world = _StWorld()
+    world.platform.partitions["bn_agg_trade"] = 27 * 3600
+    ret = _pl(world)["qdb_retention"]["bn_agg_trade"]
+    assert ret["status"] == "n/a" and "27h 0m" in ret["detail"] and "not enforced" in ret["detail"]
+    with mock.patch.object(status_mod, "RETENTION_ENFORCED", True):
+        assert _pl(world)["qdb_retention"]["bn_agg_trade"]["status"] == "warn"
+
+
+def test_status_platform_sources_are_loopback_only_and_cached():
+    for bad in ("http://example.com/x", "https://127.0.0.1:8222/", "file:///etc/passwd", "http://127.0.0.1.evil.com/"):
+        try:
+            status_mod.http_json(bad)
+        except status_mod.CommandError:
+            pass
+        else:
+            raise AssertionError(bad)
+    calls, clock = [], [0.0]
+
+    def flaky(arg):
+        calls.append(arg)
+        if arg == "boom":
+            raise OSError("x")
+        return arg.upper()
+
+    cached = status_mod.TtlCache(flaky, 60.0, clock=lambda: clock[0])
+    assert cached("a") == "A" and cached("a") == "A" and calls == ["a"]
+    for _ in range(2):
+        try:
+            cached("boom")
+        except OSError:
+            pass
+    assert calls == ["a", "boom"]                   # a failure is cached too
+    clock[0] = 61.0
+    assert cached("a") == "A" and calls == ["a", "boom", "a"]
+    # no credentials in the environment -> FabricUnavailable (n/a), never a connection attempt
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from tools.fabric_sink import config as fabric_config
+    with mock.patch.object(fabric_config, "load_config", side_effect=fabric_config.ConfigError("missing")):
+        try:
+            status_mod.fabric_query("SELECT 1")
+        except status_mod.FabricUnavailable as exc:
+            assert "no credentials" in str(exc)
+        else:
+            raise AssertionError("expected FabricUnavailable")
 
 
 def test_status_rollup_rules():

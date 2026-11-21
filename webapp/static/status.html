@@ -93,6 +93,12 @@ footer{padding:16px;border-top:1px solid var(--line);background:var(--panel);
   var REFRESH_MS = 15000;
   var LABELS = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "UNKNOWN", "n/a": "N/A" };
   var TITLES = [
+    ["bus", "Bus (NATS JetStream)"],
+    ["qdb_writer", "QuestDB writer"],
+    ["binance_collectors", "Binance collectors"],
+    ["fabric_shipper", "Fabric shipper"],
+    ["qdb_retention", "QuestDB retention (oldest partition per table)"],
+    ["fabric", "Fabric"],
     ["collectors", "Collectors (depth streams)"],
     ["kql", "KQL database"],
     ["autotraders", "Autotraders"],
