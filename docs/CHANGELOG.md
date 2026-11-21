@@ -5,6 +5,15 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### OpenClaw removed (owner request)
+- Stopped and uninstalled OpenClaw:
+  - gateway user service `openclaw-gateway` (port 18789);
+  - npm package `openclaw@2026.11.5` (518 packages) and its CLI.
+- Deleted its data and workspace: `/root/.openclaw` (1.7 GB, including the old hftbacktest, spot L2 archive and market-making projects), `/root/.openclaw.update-captures`, `/root/.cache/openclaw`, `/usr/lib/openclaw-update-runtime-*`, the package backups, and the `hftbacktest` uv cache.
+- Removed the dead units it left behind: user units `spot-collector` and `spot-questdb`, and system unit `mm-results-server`. Also removed the OpenClaw completion hook from `/root/.bashrc`.
+- `research/embeddings/embed_documents.py` now reads `EMBEDDINGS_BASE_URL` and `EMBEDDINGS_API_KEY` from `.env`. They were copied from OpenClaw's old config first. That Azure endpoint no longer resolves, so a new endpoint and key are needed before the script can run.
+- Nothing else on the host referenced OpenClaw. Older changelog entries mention it as history.
+
 ### P0: data platform unknowns verified
 - Clustered columnstore tables in Fabric SQL are not mirrored to OneLake; PK rowstore tables and heaps are. Per D3, all Fabric tables become PK rowstore (`IGNORE_DUP_KEY`, PAGE compression), about 3.3 GB/day. The dump is rebuilding its 12 columnstore tables.
 - The Fabric capacity is a **trial** (`FTL64`). A paid F SKU is needed before the trial ends (likely ~2027-01-16).
