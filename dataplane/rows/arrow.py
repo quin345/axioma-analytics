@@ -33,6 +33,9 @@ def _l2_columns():
     return cols + [("bid_qty_sum_10", F8), ("ask_qty_sum_10", F8), ("mid", F8), ("microprice", F8)]
 
 
+# The ct_depth PK includes ts (as its QuestDB DEDUP keys do): agg_dom history before the 2026-11-20 collector
+# fix reused eventSeq after every restart (acgmarkets 136, icmarkets 114), so (account, symbol_id, event_seq)
+# alone would make IGNORE_DUP_KEY drop real events. Since the fix eventSeq starts at wall-clock us, unique.
 SPECS = {
     "bn_book_ticker": Spec("market.bn_book_ticker", [
         ("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("update_id", I8),
@@ -63,7 +66,7 @@ SPECS = {
         ("event_seq", I8), ("total_bid", F8), ("total_ask", F8), ("best_bid", F8),
         ("best_ask", F8), ("imbalance", F8), ("imbalance_ratio", F8), ("vwap_bid", F8),
         ("vwap_ask", F8), ("vwap_spread", F8), ("rel_spread", F8), ("rel_vwap_spread", F8),
-        ("valid", BOOL), ("bids", STR), ("asks", STR)], ("account", "symbol_id", "event_seq")),
+        ("valid", BOOL), ("bids", STR), ("asks", STR)], ("account", "symbol_id", "ts", "event_seq")),
     "ct_spot": Spec("market.ct_spot", [
         ("ts", TS), ("ts_recv", TS), ("account", STR), ("symbol_id", STR), ("broker", STR),
         ("seq", I8), ("bid", F8), ("ask", F8)], ("account", "symbol_id", "ts", "seq")),

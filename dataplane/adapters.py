@@ -109,14 +109,18 @@ def _iso_to_us(iso):
 def ctrader_depth(row, timestamp_ms=None):
     """The dict main.on_depth sends to the sink (aggregate fields + bids + asks) -> Event.
 
-    The payload is that body verbatim (bids/asks as [price, size] lists), so the es-forwarder can
-    re-send exactly today's Event Hub JSON. Pass timestamp_ms (the collector has it) for an exact
-    ts_exch; otherwise it is parsed from row['timestamp'].
+    The payload is that body verbatim: same keys in the same order, same value types. The levels
+    become [price, size] lists, which is what json.dumps makes of the collector's tuples, and their
+    numbers are NOT converted (the collector sends cTrader's raw integers, x 1e5 for prices; a float
+    would serialise as "353362000.0" and land in agg_dom as a real instead of a long). That is what
+    lets the es-forwarder re-send byte-identical Event Hub JSON (json.dumps(payload)). Pass
+    timestamp_ms (the collector has it) for an exact ts_exch; otherwise it is parsed from
+    row['timestamp'].
     """
     ts_exch = _us(timestamp_ms) if timestamp_ms is not None else _iso_to_us(row["timestamp"])
     payload = dict(row)
-    payload["bids"] = [[float(p), float(s)] for p, s in row["bids"]]
-    payload["asks"] = [[float(p), float(s)] for p, s in row["asks"]]
+    payload["bids"] = [[p, s] for p, s in row["bids"]]
+    payload["asks"] = [[p, s] for p, s in row["asks"]]
     return Event("ctrader.depth", row["eventId"], payload, ts_exch, None, "last_spot")
 
 

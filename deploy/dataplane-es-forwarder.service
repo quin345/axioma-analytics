@@ -1,0 +1,45 @@
+# es-forwarder: NATS JetStream MD_CTRADER (ctrader.depth) -> the existing Eventstream custom endpoint (Event Hub)
+# -> Eventhouse dom_ctrader.agg_dom (docs/DATA_PLATFORM.md section 3.2, phase P5). Re-sends the collector's exact
+# JSON body with the same partition key; acks JetStream only after Event Hub confirmed.
+#   cp deploy/dataplane-es-forwarder.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now dataplane-es-forwarder        (ONLY at the P5 cutover, see dataplane/README.md DEPLOY (P5))
+#   journalctl -u dataplane-es-forwarder -f
+# /etc/dataplane/es-forwarder.env (mode 0600, never committed) holds the collector's Event Hub settings
+# (eventhub_namespace, eventhub_endpoint, AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET) and ES_FROM_SEQ,
+# the MD_CTRADER sequence from which to forward (everything below was sent by the SINK=both collectors
+# themselves). The service refuses to start without ES_FROM_SEQ. An Event Hub or NATS outage only delays it
+# (unacked messages stay in the stream, 72 h).
+
+[Unit]
+Description=Data platform es-forwarder (NATS JetStream MD_CTRADER -> Event Hub -> KQL agg_dom)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/axioma-analytics
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/dataplane/es-forwarder.env
+ExecStart=/root/axioma-analytics/venv/bin/python -m dataplane.es_forwarder
+Restart=always
+RestartSec=5
+# exit 2 = configuration error (no ES_FROM_SEQ, no consumer): do not loop
+RestartPreventExitStatus=2
+KillSignal=SIGTERM
+TimeoutStopSec=40
+
+Nice=5
+MemoryMax=256M
+CPUQuota=25%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

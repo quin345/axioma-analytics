@@ -22,7 +22,8 @@ KEYS = {
     "ct_spot": ("ts", "account", "symbol_id", "seq"),
 }
 
-# DDL for the new tables (not executed in P2). PARTITION BY HOUR + TTL per section 3.3 / D8.
+# DDL of the cTrader tables (created by the qdb-writer since P5). PARTITION BY HOUR + TTL 23 HOURS per
+# section 3.3 / D8: no row is older than 24 h relative to the newest row; ct_tick-style history lives in Fabric.
 DDL = {
     "ct_depth": (
         "CREATE TABLE IF NOT EXISTS ct_depth (ts TIMESTAMP, ts_recv TIMESTAMP, account SYMBOL, "
@@ -38,6 +39,17 @@ DDL = {
         "TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL "
         "DEDUP UPSERT KEYS(ts, account, symbol_id, seq)"),
 }
+
+CT_TABLES = tuple(DDL)
+
+
+def ct_ddl(table, name=None):
+    """DDL of the cTrader table `table` under another physical name (scratch tests: a TABLE_PREFIX)."""
+    ddl = DDL[table]
+    if name and name != table:
+        ddl = ddl.replace(f"EXISTS {table} (", f"EXISTS {name} (", 1)
+    return ddl
+
 
 _AGG_FLOATS = ("total_bid", "total_ask", "best_bid", "best_ask", "imbalance", "imbalance_ratio",
                "vwap_bid", "vwap_ask", "vwap_spread", "rel_spread", "rel_vwap_spread")
