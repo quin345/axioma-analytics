@@ -20,13 +20,38 @@ def _identifier(name):
 
 
 def _table_columns(conn, table):
+    """{column: DATA_TYPE} of bars.<table> (empty when it does not exist)."""
     cur = conn.cursor()
     try:
-        cur.execute("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+        cur.execute("SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
                     "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", (SCHEMA, table))
-        return {r[0] for r in cur.fetchall()}
+        return {r[0]: str(r[1]).lower() for r in cur.fetchall()}
     finally:
         cur.close()
+
+
+_INT_TYPES = {"bigint", "int", "smallint", "tinyint", "bit"}
+_FLOAT_TYPES = {"float", "real", "decimal", "numeric"}
+
+
+def _bind_value(value, sql_type):
+    """A plain Python value of the type the Fabric column expects (NaN/inf -> None, numpy -> Python).
+
+    The driver cannot bind an int into a float column or a float into an int/varchar column, so the value
+    is cast to the target column's type rather than passed through as SQLite returned it.
+    """
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):     # numpy scalar
+        value = value.item()
+    value = db._metric_value(value)
+    if value is None:
+        return None
+    if sql_type in _FLOAT_TYPES:
+        return float(value)
+    if sql_type in _INT_TYPES:
+        return int(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
 
 
 def upsert_rows(conn, rows, columns, table, computed_at, log=print):
@@ -41,6 +66,7 @@ def upsert_rows(conn, rows, columns, table, computed_at, log=print):
     have = _table_columns(conn, table)
     if not have:
         raise RuntimeError(f"{SCHEMA}.{table} does not exist in Fabric (run tools.fabric_sink init)")
+    types = have
     cols = [c for c in list(columns) + ["computed_at"] if c in have]
     missing = [c for c in list(columns) if c not in have]
     if missing:
@@ -63,12 +89,13 @@ def upsert_rows(conn, rows, columns, table, computed_at, log=print):
     try:
         for (account, symbol_id), group in per_instrument.items():
             stamps = [r["slot_end"] for r in group]
-            payload = [[db._metric_value(dict(r, computed_at=computed_at).get(c)) for c in cols]
+            payload = [[_bind_value(dict(r, computed_at=computed_at).get(c), types[c]) for c in cols]
                        for r in group]
             cur.execute("BEGIN TRANSACTION")
             try:
                 cur.execute(delete, (account, symbol_id, min(stamps), max(stamps)))
-                cur.executemany(insert, payload)
+                for values in payload:          # one execute per row: executemany infers types from row 1,
+                    cur.execute(insert, values)  # which fails when a column is None there and a float later
                 cur.execute("COMMIT")
             except Exception:
                 cur.execute("IF @@TRANCOUNT > 0 ROLLBACK")
