@@ -25,6 +25,14 @@ def _l5_columns():
     return cols + [("bid_qty_sum_5", F8), ("ask_qty_sum_5", F8), ("mid", F8), ("microprice", F8)]
 
 
+def _l2_columns():
+    cols = [("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("final_update_id", I8)]
+    for side in ("bid", "ask"):
+        for kind in ("px", "qty"):
+            cols += [(f"{side}_{kind}_{i}", F8) for i in range(1, 11)]
+    return cols + [("bid_qty_sum_10", F8), ("ask_qty_sum_10", F8), ("mid", F8), ("microprice", F8)]
+
+
 SPECS = {
     "bn_book_ticker": Spec("market.bn_book_ticker", [
         ("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("update_id", I8),
@@ -38,6 +46,12 @@ SPECS = {
         ("ts", TS), ("ts_recv", TS), ("symbol", STR), ("snapshot_id", I8), ("side", STR),
         ("level", I4), ("price", F8), ("qty", F8)], ("symbol", "snapshot_id", "side", "level")),
     "bn_book_l5": Spec("market.bn_book_l5", _l5_columns(), ("symbol", "final_update_id")),
+    # retired types (rows/legacy.py), shipped from the stream's retained messages only; PKs as in the P1 dump
+    "bn_depth_update": Spec("market.bn_depth_update", [
+        ("ts", TS), ("ts_event", TS), ("ts_recv", TS), ("symbol", STR), ("first_update_id", I8),
+        ("final_update_id", I8), ("prev_final_update_id", I8), ("side", STR), ("price", F8), ("qty", F8)],
+        ("ts", "symbol", "final_update_id", "side", "price")),
+    "bn_book_l2": Spec("market.bn_book_l2", _l2_columns(), ("ts", "symbol", "final_update_id")),
     "bn_mark_price": Spec("market.bn_mark_price", [
         ("ts", TS), ("ts_recv", TS), ("symbol", STR), ("mark_px", F8), ("index_px", F8),
         ("est_settle_px", F8), ("funding_rate", F8), ("next_funding_ts", TS)],

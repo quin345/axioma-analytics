@@ -139,7 +139,7 @@ def test_arrow_layouts():
     assert t.column_names == ["ts", "ts_recv", "symbol", "snapshot_id", "side", "level", "price", "qty"]
     assert t.schema.field("ts").type == pa.timestamp("us")
     assert t["side"].to_pylist() == ["bid", "bid", "ask", "ask"]
-    assert "bn_depth_update" not in fa.SPECS and "bn_book_l2" not in fa.SPECS
+    assert "bn_depth_update" in fa.SPECS and "bn_book_l2" in fa.SPECS       # retired types, rows/legacy.py only
     c = fa.to_arrow("ct_depth", qdb_rows(g.envelope("ctrader.depth")))
     assert c.num_rows == 1 and c["event_seq"][0].as_py() == 5021 and c["valid"][0].as_py() is True
     assert json.loads(c["asks"][0].as_py()) == [[2630.45, 4.0], [2630.6, 5.0]]
