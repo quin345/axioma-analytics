@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 08:30 UTC
+Last updated: 2026-11-21 08:45 UTC
 
 ---
 
@@ -37,7 +37,7 @@ flowchart LR
 |---|---|---|---|---|
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub | `/root/data-mining-project/collector/` | Kusto `agg_dom` (icmarketssc/41) | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth | same | `agg_dom` (icmarketssc/10026) | running |
-| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
+| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT}` | L2 book, top of book, trades, mark/index/funding | `binance_collector/` | QuestDB `bn_*` directly **and** the bus (`SINK=both`, P3 parallel run) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE, OPS, TR (72 h / 60 GB), consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running, no publishers yet |
 | `dataplane-qdb-writer` | Bus → QuestDB writer (P3 parallel run: writes shadow tables `bn_*_v2`, gap log `dp_gap`, visibility `dp_visibility`) | `dataplane/qdb_writer.py` | QuestDB | running since 2026-11-21 08:11 |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
@@ -86,6 +86,7 @@ All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (informat
 | ax15m | 15m | `poc_reversion_4h` | 200 | is 15m worth running? | running since 2026-11-20 22:54 |
 | ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
 | ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
+| **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance BTCUSDT** data; trades BTCUSD only on the same demo account | tbd | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | **building** (`feat/ax5m-binance-btc`); BTCUSDT collected since 2026-11-21 08:39 for warm-up |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
@@ -112,6 +113,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
+| ax5m-bn instance | 5m bot whose signal data is Binance BTCUSDT from QuestDB (first use of the P6 QuestDB-source pattern) | `feat/ax5m-binance-btc` | **building** | deploy once tests + data-check pass |
 | Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff instead of exiting (incident 2026-11-21 07:18) | merged | deployed on all five bots 2026-11-21 08:19 (each restarted when flat) | watch `broker_transient` risk events |
 | Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day, every table PK rowstore so it mirrors to OneLake | `feat/fabric-research-dump` | **running** (rebuilding its 12 columnstore tables as rowstore) | verify incl. mirroring |
 | Platform P0 verify | Unknowns U1–U6 | merged (`docs/DATA_PLATFORM.md` §9) | done: CCI tables don't mirror → all Fabric tables PK rowstore (D3); capacity is a **trial** (FTL64); QuestDB TTL semantics verified (evicts on commit only → backstop job needed) | owner UI checks (§8) |

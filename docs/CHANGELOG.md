@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### ax5m-bn started (owner request)
+- New demo instance `ax5m-bn`: the 5-minute strategy computed on Binance BTCUSDT data, trading BTCUSD on the same cTrader demo account under its own label.
+- Started `binance-collector@BTCUSDT` at 08:39 UTC in `SINK=both`: about 4 k QuestDB rows/s and about 950 bus messages/s, so QuestDB grows ~15 GB/day until the 24 h limit.
+- The bot's QuestDB/Binance data source is being built on branch `feat/ax5m-binance-btc`.
+
 ### acgmarkets collector retired (owner decision)
 - Stopped and disabled `ctrader-collector@acgmarkets-49208255-XAUUSD` at 08:20 UTC. The data is redundant and there are no plans to trade with that broker.
 - Its env file, which holds broker credentials, moved to `/etc/ctrader-collector/disabled/`. It is kept, not deleted, and the status page no longer lists the collector.
