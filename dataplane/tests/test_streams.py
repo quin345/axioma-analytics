@@ -13,7 +13,7 @@ def test_stream_definitions_follow_the_design():
     c = {n: stream_config(s) for n, s in STREAMS.items()}
     assert set(c) == {"MD_CTRADER", "MD_BINANCE", "OPS", "TR"}
     assert c["MD_CTRADER"].subjects == ["md.ctrader.>"] and c["MD_CTRADER"].max_bytes == 10 * GB
-    assert c["MD_BINANCE"].subjects == ["md.binance.>"] and c["MD_BINANCE"].max_bytes == 50 * GB
+    assert c["MD_BINANCE"].subjects == ["md.binance.>"] and c["MD_BINANCE"].max_bytes == 150 * GB
     assert c["OPS"].max_bytes == 1 * GB and c["TR"].max_bytes == 2 * GB
     assert c["MD_CTRADER"].max_age == c["MD_BINANCE"].max_age == 72 * 3600
     assert c["OPS"].max_age == c["TR"].max_age == 7 * 86400

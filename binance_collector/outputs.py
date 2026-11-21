@@ -130,7 +130,8 @@ class Outputs:
     def stats(self):
         out = {}
         if self.qdb:
-            out.update(qdb_written=self.qdb.written, qdb_dropped=self.qdb.dropped, qdb_queued=len(self.qdb.q))
+            out.update(qdb_written=self.qdb.written, qdb_dropped=self.qdb.dropped, qdb_queued=len(self.qdb.q),
+                       qdb_skipped=self.qdb.skipped)
         if self.bus:
             out.update(self.bus.stats())
         return out

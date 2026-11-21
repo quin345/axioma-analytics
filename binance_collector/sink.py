@@ -58,12 +58,17 @@ class Sink:
         self.q = deque()
         self.dropped = 0
         self.written = 0
+        self.skip_tables = frozenset(getattr(cfg, "qdb_skip_tables", ()))
+        self.skipped = 0            # rows not written because their table is in QDB_SKIP_TABLES
         self.session = session or requests.Session()
         self._wake = asyncio.Event()
         self._stopping = False
         self._last_drop_log = 0.0
 
     def put(self, row):
+        if row.table in self.skip_tables:
+            self.skipped += 1
+            return
         self.q.append(row)
         if len(self.q) > self.max_rows:
             n = len(self.q) - self.max_rows + self.max_rows // 10
