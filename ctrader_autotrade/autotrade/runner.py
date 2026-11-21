@@ -18,7 +18,7 @@ Lifecycle (DESIGN.md sections 3-5):
    risk tick handles KILL, session close and long disconnects between slots.
 5. Shutdown (SIGTERM/SIGINT, KILL file, SAFE, refusal, --hours): stop entries, cancel own resting
    orders, flatten, flush, record the end of the run, fire `Bot.done` with the exit code
-   (0 ok, 2 refused, 3 SAFE).
+   (0 ok, 2 refused, 3 SAFE, 4 transient broker errors beyond the give-up cap).
 """
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ HISTORY_SLOTS = _tf.TF_5M.history_bars
 RISK_TICK_S = 5
 SHUTDOWN_WAIT_S = 25           # systemd TimeoutStopSec is 45
 KEEP_BUCKETS_MS = 2 * 86_400_000
-EXIT_OK, EXIT_REFUSED, EXIT_SAFE = 0, 2, 3
+EXIT_OK, EXIT_REFUSED, EXIT_SAFE, EXIT_TRANSIENT = 0, 2, 3, 4   # 4: broker unreachable too long, restart me
 PARITY_MARKER = "PARITY_OK"    # state/PARITY_OK: the approximate-bar gate (DESIGN 4) was reviewed
 _PERSIST = object()
 
@@ -172,6 +172,8 @@ class Bot:
         s.on_disconnected = self._on_disconnected
         s.on_refused = self._on_refused
         s.on_safe = self._on_safe
+        s.on_transient = self._on_transient
+        s.on_giveup = self._on_giveup
 
     # ---- lifecycle ----
 
@@ -274,6 +276,21 @@ class Bot:
         self.journal.record_risk_event("safe", reason)
         # trading messages are refused in SAFE mode: nothing can be cancelled or closed from here
         self.shutdown("safe", code=EXIT_SAFE, flatten=False, orders=False)
+
+    def _on_transient(self, code: str, detail: str, delay_s: float) -> None:
+        """Retryable broker error during connect/auth: journal it, the session reconnects by itself."""
+        self.trading_ready = False
+        self._ensure_run(None)
+        if self._down_since is None:
+            self._down_since = self.clock.now_ms()
+        self.journal.record_risk_event("broker_transient", f"{code}: {detail}; retry in {delay_s:.0f}s")
+
+    def _on_giveup(self, reason: str) -> None:
+        # nothing is flattened (no connection): positions keep their broker-side stops; a non-2 exit
+        # makes systemd restart the bot, which reconciles and adopts them
+        self._ensure_run(None)
+        self.journal.record_risk_event("broker_transient_giveup", reason)
+        self.shutdown("transient_giveup", code=EXIT_TRANSIENT, flatten=False, orders=False)
 
     def _on_disconnected(self, reason: str) -> None:
         self.trading_ready = False

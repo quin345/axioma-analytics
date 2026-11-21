@@ -114,6 +114,41 @@ autotrade/
 
 The host is `demo.ctraderapi.com:5035` only.
 
+### Broker errors during connect/auth (2026-11-21)
+
+A broker error in the handshake is **permanent** (refuse, exit 2, systemd does not restart) or **transient**
+(reconnect, the process stays up). The default for any code not listed as permanent is transient, bounded
+by a give-up cap. The codes are the string names of `ProtoOAErrorCode` (`OpenApiModelMessages_pb2`) and
+`ProtoErrorCode` (`OpenApiCommonModelMessages_pb2`) in the vendored `ctrader_open_api`.
+
+| Class | Code (enum) | Why |
+|---|---|---|
+| permanent | `ACCOUNT_NOT_AUTHORIZED`, `CH_CTID_TRADER_ACCOUNT_NOT_FOUND` (OA) | account not usable with this token |
+| permanent | `CH_CLIENT_AUTH_FAILURE`, `CH_OA_CLIENT_NOT_FOUND` (OA) | app id/secret wrong or app not allowed |
+| permanent | `CHANNEL_IS_BLOCKED`, `ALREADY_LOGGED_IN`, `CONNECTIONS_LIMIT_EXCEEDED` (OA) | blocked, or a second login/too many connections: a human must look |
+| permanent | `ACCESS_DENIED` (not in the vendored enums; handled in case the server sends it) | no access |
+| token | `OA_AUTH_TOKEN_EXPIRED`, `CH_ACCESS_TOKEN_INVALID` (OA) | refresh once per connection; no refresh token or a second rejection: SAFE (exit 3). Unchanged |
+| permanent (own refusals, exit 2) | live account (`isLive`), account not in the token's list, DEMO without a verified demo account, account guard (foreign position/order, netted second instance) | our safety checks |
+| transient | `CANT_ROUTE_REQUEST`, `TIMEOUT_ERROR`, `UNKNOWN_ERROR`, `UNSUPPORTED_MESSAGE`, `INVALID_REQUEST`, `ENTITY_NOT_FOUND`, `FRAME_TOO_LONG`, `MARKET_CLOSED`, `CONCURRENT_MODIFICATION`, `BLOCKED_PAYLOAD_TYPE` (`ProtoErrorCode`) | routing/server hiccups |
+| transient | `SERVER_IS_UNDER_MAINTENANCE`, `REQUEST_FREQUENCY_EXCEEDED`, `CH_SERVER_NOT_REACHABLE`, `CH_CLIENT_NOT_AUTHENTICATED`, `CH_CLIENT_ALREADY_AUTHENTICATED` (OA) | maintenance, rate limit, backend unreachable, half-open session |
+| transient | every other `ProtoOAErrorCode` (trading/symbol codes cannot occur in the handshake), `INTERNAL_ERROR` and any unknown string | default |
+| transient | connection lost during auth (`ConnectionLost`, reported as `CONNECTION_LOST`) | the transport reconnects (1 s to 60 s backoff); counted in the streak |
+| unchanged | a handshake request timing out | 3 attempts 5 s apart, then SAFE (exit 3), as before |
+
+Transient handling (`Session._note_transient`):
+
+- The handshake is retried on the same link after `min(300, 5 * 2^n)` s, +-20 % jitter (5 s, 10 s, 20 s ... 5 min).
+  A retry skips ApplicationAuth if it already succeeded on this link. `n` and the streak start survive
+  reconnects and reset only when the handshake completes.
+- Each failure is logged and journalled as risk event `broker_transient` (`CODE: description; retry in Ns`).
+- `verified_demo` is cleared on every transient failure, so `Session.send` refuses trading messages
+  until a full handshake succeeded again. Positions keep their broker-side stop loss meanwhile.
+- After the handshake completes the normal path runs: `_on_ready`, reconcile/adopt, warm-up, re-subscribe. Time
+  exits of adopted/tracked positions resume (a stale one exits at once).
+- After `TRANSIENT_GIVEUP_S` = 1800 s of continuous failure: risk event `broker_transient_giveup`, no flatten
+  (there is no connection), exit **4** (`EXIT_TRANSIENT`). 4 is not in `RestartPreventExitStatus=2 3`, so
+  `Restart=on-failure` restarts the bot, which reconciles and adopts what is open.
+
 ### Order and position state machine (at most one position per symbol)
 
 `IDLE -> PENDING_NEW -> WORKING -> (PARTIAL) -> OPEN -> EXIT_PENDING -> CLOSED -> IDLE`,
@@ -437,3 +472,12 @@ Every signal journals `approx_share` (0 with `kql`).
     flip logic and `max_positions`. Closing at once bounds the exposure to the seconds a close takes, and it
     is still written as a trade (reason `late_fill`), so the P&L gates see it.
   - The periodic sweep is the backstop for anything a lost event leaves behind.
+- 2026-11-21: transient broker errors during connect/auth no longer end the process (section 3, "Broker errors
+  during connect/auth"). Root cause of the 07:18 UTC incident: after a clean server disconnect (probably
+  weekend maintenance) ApplicationAuth answered `CANT_ROUTE_REQUEST`; every handshake `ApiError` was treated as
+  a refusal, so all five bots exited 2, which the units deliberately do not restart. They stayed down about
+  47 minutes until a manual restart; two positions were protected only by their broker-side stops.
+  - Design: an explicit permanent list keeps exit 2; everything else is retried with capped backoff and
+    bounded by a 30-minute cap that exits 4 so systemd restarts it. Unknown codes are transient because
+    a wrongly retried permanent error costs 30 minutes of log noise, a wrongly refused transient one cost a
+    47-minute outage with open positions.

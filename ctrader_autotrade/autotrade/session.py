@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -35,6 +36,22 @@ HANDSHAKE_RETRY_S = 5
 HANDSHAKE_RETRIES = 3
 
 TOKEN_ERROR_CODES = {"OA_AUTH_TOKEN_EXPIRED", "CH_ACCESS_TOKEN_INVALID"}
+
+# Broker errors during the handshake (DESIGN.md section 3a). PERMANENT ends the process with exit 2
+# (systemd does not restart it); everything else, unknown codes included, is TRANSIENT: reconnect with
+# capped exponential backoff + jitter, and after TRANSIENT_GIVEUP_S of continuous failure exit non-2.
+PERMANENT_ERROR_CODES = frozenset({
+    "ACCOUNT_NOT_AUTHORIZED", "CH_CLIENT_AUTH_FAILURE", "CH_CTID_TRADER_ACCOUNT_NOT_FOUND",
+    "CH_OA_CLIENT_NOT_FOUND", "CHANNEL_IS_BLOCKED", "ACCESS_DENIED", "ALREADY_LOGGED_IN",
+    "CONNECTIONS_LIMIT_EXCEEDED"})
+TRANSIENT_BACKOFF_S = (5, 300)      # first delay, cap (x2 per failure)
+TRANSIENT_JITTER = 0.2              # +-20 %
+TRANSIENT_GIVEUP_S = 1800
+
+
+def is_permanent(code: str) -> bool:
+    """Token codes are permanent only after the one refresh per connection has failed (handled apart)."""
+    return code in PERMANENT_ERROR_CODES
 
 TRADING_MESSAGES = (oa.ProtoOANewOrderReq, oa.ProtoOACancelOrderReq, oa.ProtoOAClosePositionReq,
                     oa.ProtoOAAmendOrderReq, oa.ProtoOAAmendPositionSLTPReq)
@@ -79,6 +96,8 @@ class Session:
         self.on_ready: Callable[[dict, dict], Any] = _noop
         self.on_refused: Callable[[str], Any] = _noop
         self.on_safe: Callable[[str], Any] = _noop
+        self.on_transient: Callable[[str, str, float], Any] = _noop   # code, detail, retry delay s
+        self.on_giveup: Callable[[str], Any] = _noop
         self.on_connected: Callable[[], Any] = _noop
         self.on_disconnected: Callable[[str], Any] = _noop
         self.on_spot: Callable[..., Any] = _noop
@@ -106,6 +125,10 @@ class Session:
         self._halted = False
         self._auto_subscribe = False
         self._refreshed_on_conn = False
+        self._app_authed_gen = -1
+        self._transient_since_ms: Optional[int] = None   # first failure of the current streak
+        self._transient_n = 0
+        self.rng = random.Random()
         self._hb: Optional[task.LoopingCall] = None
         self._token_file = Path(settings.state_path()) / "token.json"
 
@@ -176,9 +199,12 @@ class Session:
         self._link_up = False
         self.ready = False
         self.verified_demo = False
+        was_handshaking = self._handshaking
         self._handshaking = False
         self._stop_heartbeat()
         log.warning("disconnected: %s", reason)
+        if was_handshaking and not self._halted:   # the transport reconnects; just count the streak
+            self._note_transient("CONNECTION_LOST", f"connection lost during auth: {reason}", retry=False)
         self._emit(self.on_disconnected, str(reason))
 
     def _start_heartbeat(self):
@@ -219,10 +245,18 @@ class Session:
                             skip_app_auth = True  # application is already authorised on this link
                             continue
                         return
-                    self._refuse(str(exc))
+                    if is_permanent(exc.code):
+                        self._refuse(str(exc))
+                        return
+                    self._handshaking = False
+                    self._note_transient(exc.code, str(exc), retry=True, gen=gen)
                     return
                 except Exception as exc:  # timeout, link loss
                     if gen != self._gen:
+                        return
+                    if isinstance(exc, ConnectionLost):   # link dropped under us: the transport reconnects
+                        self._handshaking = False
+                        self._note_transient("CONNECTION_LOST", f"connection lost during auth: {exc}", retry=False)
                         return
                     log.warning("handshake attempt %d failed: %s", attempt + 1, exc)
                     if attempt + 1 >= HANDSHAKE_RETRIES:
@@ -241,6 +275,7 @@ class Session:
         if gen != self._gen:
             return
         self.ready = True
+        self._transient_since_ms, self._transient_n = None, 0
         yield maybeDeferred(self.on_ready, dict(self.specs), dict(self.trader_info))
         if gen == self._gen and self._auto_subscribe and not self.safe:
             try:
@@ -252,6 +287,35 @@ class Session:
     def _retry_handshake(self, gen: int, attempt: int):
         if gen == self._gen and self._link_up:
             self._start_handshake(skip_app_auth=False, attempt=attempt)
+
+    def _retry_transient(self, gen: int):
+        if gen == self._gen and self._link_up and not self._halted:
+            self._start_handshake(skip_app_auth=self._app_authed_gen == gen)
+
+    def _note_transient(self, code: str, detail: str, retry: bool, gen: Optional[int] = None):
+        """A transient broker failure during connect/auth: record it, give up after TRANSIENT_GIVEUP_S of
+        continuous failure (the process then exits non-2 and systemd restarts it), else back off and
+        (retry=True) schedule another handshake on this link; otherwise the transport's reconnect does it."""
+        self.verified_demo = False   # re-verified by the next handshake; no trading meanwhile
+        now = self._clock.now_ms()
+        if self._transient_since_ms is None:
+            self._transient_since_ms = now
+        elapsed_s = (now - self._transient_since_ms) / 1000
+        first, cap = TRANSIENT_BACKOFF_S
+        delay = min(cap, first * 2 ** self._transient_n) * (1 + self.rng.uniform(-TRANSIENT_JITTER, TRANSIENT_JITTER))
+        self._transient_n += 1
+        if elapsed_s >= TRANSIENT_GIVEUP_S:
+            reason = f"transient broker errors for {elapsed_s:.0f}s, last {code}: {detail}"
+            self._halted = True
+            log.error("giving up: %s", reason)
+            self._emit(self.on_giveup, reason)
+            self._tx.stop()
+            return
+        log.warning("transient broker error %s: retry %s (streak %.0fs)", detail,
+                    f"in {delay:.1f}s" if retry else "after reconnect", elapsed_s)
+        self._emit(self.on_transient, code, detail, delay)
+        if retry:
+            self._clock.call_later(delay, self._retry_transient, gen)
 
     @inlineCallbacks
     def _handshake_once(self, gen: int, skip_app_auth: bool):
@@ -272,6 +336,7 @@ class Session:
         if not skip_app_auth:
             yield step(oa.ProtoOAApplicationAuthReq(clientId=s.client_id, clientSecret=s.client_secret))
             alive()
+            self._app_authed_gen = gen
         res = yield step(oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access))
         alive()
         acct = next((a for a in res.ctidTraderAccount if a.ctidTraderAccountId == self.account_id), None)

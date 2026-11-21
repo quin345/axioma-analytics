@@ -276,3 +276,75 @@ def test_long_disconnect_flattens_after_reconnect(h):
     assert [t[0] for t in x.q("SELECT reason FROM trades")] == ["disconnect", "disconnect"]
     assert ("reconnected",) in x.q("SELECT kind FROM risk_events")
     x.bot.shutdown("test")
+
+
+def test_transient_auth_failure_after_maintenance_disconnect_resumes_and_time_exits(h):
+    """Incident 2026-11-21: clean disconnect, then ApplicationAuth answers CANT_ROUTE_REQUEST. The bot must
+    stay up, back off, reconnect, keep its positions and run the time exits."""
+    x = h()
+    x.start()
+    x.feed_until(610)
+    assert x.bot.om.open_count() == 2
+    orders = len(x.fake.sent_of(oa.ProtoOANewOrderReq))
+    x.fake.disconnect("ConnectionDone: Connection was closed cleanly.")
+    fails = []
+
+    def app_auth(m):
+        fails.append(1)
+        return (oa.ProtoOAErrorRes(errorCode="CANT_ROUTE_REQUEST", description="Cannot route request")
+                if len(fails) <= 2 else oa.ProtoOAApplicationAuthRes())
+    x.fake.respond(oa.ProtoOAApplicationAuthReq, app_auth)
+    x.fake.connect()
+    assert not x.bot.done.called and not x.bot.trading_ready
+    x.clock.advance(6.1)
+    assert not x.bot.trading_ready and not x.bot.done.called
+    x.clock.advance(12.1)
+    assert x.bot.trading_ready and x.bot.om.open_count() == 2
+    kinds = [k[0] for k in x.q("SELECT kind FROM risk_events")]
+    assert kinds.count("broker_transient") == 2 and "reconnected" in kinds and "refused" not in kinds
+    assert "CANT_ROUTE_REQUEST" in x.q("SELECT detail FROM risk_events WHERE kind='broker_transient'")[0][0]
+    x.feed_until(1000)                  # the slot 3 close: time exits run after the reconnect
+    assert x.q("SELECT COUNT(*) FROM trades")[0][0] == 2 and x.bot.om.open_count() == 0
+    assert len(x.fake.sent_of(oa.ProtoOANewOrderReq)) == orders
+    x.bot.shutdown("test")
+
+
+def test_demo_reconnect_after_transient_auth_failure_reconciles(h):
+    x = h(mode=RunMode.DEMO)
+    x.start()
+    first = len(x.fake.sent_of(oa.ProtoOAReconcileReq))
+    assert first == 1
+    x.fake.disconnect("maintenance")
+    x.fake.respond(oa.ProtoOAApplicationAuthReq,
+                   oa.ProtoOAErrorRes(errorCode="CANT_ROUTE_REQUEST", description="Cannot route request"))
+    x.fake.connect()
+    assert not x.bot.trading_ready and not x.bot.done.called
+    x.fake.respond(oa.ProtoOAApplicationAuthReq, oa.ProtoOAApplicationAuthRes())
+    x.clock.advance(6.1)
+    assert x.bot.trading_ready
+    assert len(x.fake.sent_of(oa.ProtoOAReconcileReq)) == 2    # the normal reconcile ran again
+    x.bot.shutdown("test")
+
+
+def test_transient_failures_beyond_cap_exit_non_2_for_systemd_restart(h):
+    from autotrade.runner import EXIT_TRANSIENT
+    x = h()
+    x.start()
+    x.fake.disconnect("maintenance")
+    x.fake.respond(oa.ProtoOAApplicationAuthReq, oa.ProtoOAErrorRes(errorCode="CANT_ROUTE_REQUEST"))
+    x.fake.connect()
+    for _ in range(40):
+        x.clock.advance(60)
+        if x.bot.done.called:
+            break
+    assert x.bot.done.called and x.bot.exit_code == EXIT_TRANSIENT and EXIT_TRANSIENT not in (2, 3)
+    kinds = [k[0] for k in x.q("SELECT kind FROM risk_events")]
+    assert "broker_transient" in kinds and "broker_transient_giveup" in kinds and "refused" not in kinds
+
+
+def test_permanent_auth_error_still_exits_2(h):
+    x = h()
+    x.fake.respond(oa.ProtoOAApplicationAuthReq, oa.ProtoOAErrorRes(errorCode="CH_CLIENT_AUTH_FAILURE"))
+    x.start()
+    assert x.bot.done.called and x.bot.exit_code == EXIT_REFUSED
+    assert ("refused",) in x.q("SELECT kind FROM risk_events")
