@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 23:30 UTC
+Last updated: 2026-11-21 23:45 UTC
 
 ---
 
@@ -37,7 +37,7 @@ flowchart LR
 |---|---|---|---|---|
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub **and** the bus (`SINK=both` since 2026-11-21 18:19, P5 parallel run) | `/root/data-mining-project/collector/` (`bus_sink.py`) | Kusto `agg_dom` (icmarketssc/41); QuestDB `ct_depth`/`ct_spot`; Fabric `market.ct_depth` | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth, same as XAUUSD (`SINK=both` since 18:19) | same | `agg_dom` (icmarketssc/10026); `ct_depth`/`ct_spot` | running |
-| `binance-collector@{XAUUSDT,XAGUSDT,PAXGUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | the bus only (`SINK=bus`, since 2026-11-21 18:13) | running |
+| `binance-collector@{XAUUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` (XAGUSDT, PAXGUSDT stopped and disabled 2026-11-21; their history stays in Fabric) | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | the bus only (`SINK=bus`, since 2026-11-21 18:13) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running |
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
 | `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS, MD_CTRADER via `SHIP_STREAMS` in `/etc/dataplane/fabric-shipper.env`) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
