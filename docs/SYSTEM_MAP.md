@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 03:45 UTC
+Last updated: 2026-11-21 04:00 UTC
 
 ---
 
@@ -110,11 +110,14 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment (§8) |
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
+| Fabric research dump | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day | `feat/fabric-research-dump` | **running** | verify, then incremental shipping |
+| Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | `docs/data-platform-design` | **designing** (`docs/DATA_PLATFORM.md`) | owner review of the phase plan |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed; no uncommitted changes and no pending branches. (Two `worktree-bridge-cse_*`
-worktrees predate this work and are not part of it.)
+`main` = what is deployed. Pending: `feat/fabric-research-dump` and `docs/data-platform-design`
+(independent). The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
 
@@ -124,7 +127,7 @@ worktrees predate this work and are not part of it.)
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
 | Wire any Binance factor into a bot | no entry signal; candidates for sizing / stops / spread guard: Binance activity → next-minute CFD vol and quote rate (H46/H48, B8), OI change → vol (H30); filter B9a/H54 weak | sealed confirmation | 2027-01-08 |
 | Correct ax1m trade 58 | needs broker deal history for position 699530769 | owner | open |
-| QuestDB retention | e.g. keep `bn_depth_update` N days, others longer | owner | within ~3 weeks |
+| QuestDB retention | **decided:** 24 h maximum (hourly partitions + TTL), after Fabric copy + fan-out are live | owner (2026-11-21) | per the phase plan |
 | Local receive time in cTrader collector | add `recv_ts` (changes `agg_dom` contract) | owner | open |
 
 ## 9. Key findings in force

@@ -5,6 +5,15 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
+### Data platform redesign started (owner decision)
+- QuestDB becomes the hot operational store, holding at most 24 hours.
+- Microsoft Fabric becomes the permanent research and analytics platform. Research data moves to the Fabric SQL database `axioma-research`.
+- Market streams will be written once and fanned out to both QuestDB and Fabric, event-driven.
+- Verified access to Fabric SQL as the service principal (db_owner, FabricSQLDB edition, 3 TB). The `.env` connection string uses interactive sign-in, so services connect as the service principal with `mssql-python`.
+- Installed the system package `libltdl7`, needed by `mssql-python`'s bundled ODBC driver.
+- Started: history dump (`feat/fabric-research-dump`) and architecture design (`docs/data-platform-design` → `docs/DATA_PLATFORM.md`).
+- Ordering rule: no QuestDB retention is applied until the Fabric copy is verified and the fan-out is live.
+
 ### Daily tick top-up installed
 - The owner installed `/etc/cron.d/axioma-ctrader-backfill` and its logrotate file (identical to `deploy/`). It tops up `ct_tick` daily at 03:23 UTC for the last 7 days.
 
