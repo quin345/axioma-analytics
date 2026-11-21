@@ -50,7 +50,18 @@ Run from this directory (`state/` and `logs/` are relative to it, see `config.to
 | `autotrade kql-check [--minutes 30] [--symbol-ids 41,10026] [--verify]` | Read-only. Prints the instance's data gates, times the slot-close query (two slots of buckets) three times, runs the bot's KQL bucket query for its own streams and prints buckets, events, watermark lag and gaps. `--verify` recomputes the buckets from the raw rows and compares them. Does not connect to cTrader. Symbol ids default to those in the journal's recent bars. |
 
 Exit codes: 0 normal (including KILL), 1 error or timeout, 2 refused (live account, wrong host,
-account not in the token's list), 3 SAFE mode (token expired without a refresh token).
+account not in the token's list, a permanent broker error such as `CH_CLIENT_AUTH_FAILURE` or
+`ACCOUNT_NOT_AUTHORIZED`), 3 SAFE mode (token expired without a refresh token), 4 the broker stayed
+unreachable or kept answering transient errors for 30 minutes. The unit restarts on 4 (and on 1) but not on 2 and 3.
+
+Transient broker errors during connect/auth (`CANT_ROUTE_REQUEST`, `SERVER_IS_UNDER_MAINTENANCE`,
+`REQUEST_FREQUENCY_EXCEEDED`, timeouts, internal or unknown codes, a connection lost during auth) do not end the
+process. The bot retries with a 5 s to 5 min exponential backoff (+-20 % jitter), logs each failure and writes a
+`broker_transient` risk event with the code. It sends no orders until a full handshake has passed; open
+positions keep their broker-side stops, and after the reconnect the normal reconcile runs and time exits resume.
+After 30 minutes of continuous failure it exits 4 (`broker_transient_giveup`). Table of codes: DESIGN.md section 3,
+"Broker errors during connect/auth". Check with
+`sqlite3 state/<instance>/autotrade.db "select * from risk_events where kind like 'broker_transient%'"`.
 
 ## Recommended rollout
 

@@ -295,3 +295,140 @@ def test_in_flight_request_fails_on_disconnect(env):
     s.send(oa.ProtoOAGetTickDataReq()).addErrback(out.append)
     fake.disconnect()
     assert out and out[0].check(ConnectionLost)
+
+
+# ---- transient vs permanent broker errors during connect/auth (DESIGN.md section 3a) ----
+
+def _flaky_app_auth(fake, code, failures):
+    """ApplicationAuth answers `code` for the first `failures` calls, then succeeds."""
+    n = []
+
+    def fn(m):
+        n.append(1)
+        return error_res(code, "Cannot route request") if len(n) <= failures else oa.ProtoOAApplicationAuthRes()
+    fake.respond(oa.ProtoOAApplicationAuthReq, fn)
+    return n
+
+
+def test_cant_route_at_app_auth_backs_off_and_reconnects(env):
+    s, fake, clock, rec, _ = env()
+    s.rng.seed(1)
+    transient = []
+    s.on_transient = lambda *a: transient.append(a)
+    _flaky_app_auth(fake, "CANT_ROUTE_REQUEST", 3)
+    fake.connect()
+    assert not s.ready and not rec.of("on_refused") and not rec.of("on_safe") and not fake.stopped
+    assert len(fake.sent_of(oa.ProtoOAApplicationAuthReq)) == 1
+    clock.advance(6.1)                      # 5 s +-20 %
+    assert len(fake.sent_of(oa.ProtoOAApplicationAuthReq)) == 2
+    clock.advance(12.1)                     # 10 s +-20 %
+    assert len(fake.sent_of(oa.ProtoOAApplicationAuthReq)) == 3 and not s.ready
+    clock.advance(24.1)                     # 20 s +-20 %
+    assert s.ready and s.verified_demo and len(rec.of("on_ready")) == 1
+    assert [t[0] for t in transient] == ["CANT_ROUTE_REQUEST"] * 3
+    d = [t[2] for t in transient]
+    assert 4 <= d[0] <= 6 and 8 <= d[1] <= 12 and 16 <= d[2] <= 24
+    # the streak is over: a later failure starts again at 5 s
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("CANT_ROUTE_REQUEST"))
+    fake.reconnect()
+    assert 4 <= transient[-1][2] <= 6
+
+
+def test_transient_backoff_is_capped(env):
+    s, fake, clock, rec, _ = env()
+    transient = []
+    s.on_transient = lambda *a: transient.append(a)
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("SERVER_IS_UNDER_MAINTENANCE"))
+    fake.connect()
+    for _ in range(9):
+        clock.advance(max(transient[-1][2], 0) + 0.01)
+    assert max(t[2] for t in transient) <= 300 * 1.2 and transient[-1][2] >= 300 * 0.8
+    assert not rec.of("on_refused")
+
+
+@pytest.mark.parametrize("code", ["REQUEST_FREQUENCY_EXCEEDED", "SERVER_IS_UNDER_MAINTENANCE",
+                                  "TIMEOUT_ERROR", "INTERNAL_ERROR", "SOMETHING_NEW", "CH_SERVER_NOT_REACHABLE"])
+def test_transient_and_unknown_codes_are_retried_not_refused(env, code):
+    s, fake, clock, rec, _ = env()
+    _flaky_app_auth(fake, code, 1)
+    fake.connect()
+    assert not rec.of("on_refused") and not s.ready
+    clock.advance(6.1)
+    assert s.ready
+
+
+@pytest.mark.parametrize("code", ["ACCOUNT_NOT_AUTHORIZED", "CH_CLIENT_AUTH_FAILURE", "CH_OA_CLIENT_NOT_FOUND",
+                                  "CH_CTID_TRADER_ACCOUNT_NOT_FOUND", "ACCESS_DENIED", "CHANNEL_IS_BLOCKED"])
+def test_permanent_codes_still_refuse(env, code):
+    s, fake, clock, rec, _ = env()
+    transient = []
+    s.on_transient = lambda *a: transient.append(a)
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res(code))
+    fake.connect()
+    assert code in rec.of("on_refused")[0][0] and fake.stopped and not transient
+    clock.advance(600)
+    assert len(fake.sent_of(oa.ProtoOAApplicationAuthReq)) == 1
+
+
+def test_transient_error_after_app_auth_retries_without_reauthenticating_the_app(env):
+    s, fake, clock, rec, _ = env()
+    n = []
+    good = fake.responders[oa.ProtoOATraderReq]
+
+    def trader(m):
+        n.append(1)
+        return error_res("CANT_ROUTE_REQUEST") if len(n) == 1 else good(m)
+    fake.respond(oa.ProtoOATraderReq, trader)
+    fake.connect()
+    assert not s.ready and not s.verified_demo      # no trading until the handshake is whole again
+    clock.advance(6.1)
+    assert s.ready and len(fake.sent_of(oa.ProtoOAApplicationAuthReq)) == 1
+
+
+def test_transient_streak_beyond_cap_gives_up(env):
+    s, fake, clock, rec, _ = env()
+    giveup = []
+    s.on_giveup = giveup.append
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("CANT_ROUTE_REQUEST"))
+    fake.connect()
+    for _ in range(40):
+        clock.advance(60)
+        if giveup:
+            break
+    assert len(giveup) == 1 and "CANT_ROUTE_REQUEST" in giveup[0] and fake.stopped
+    assert not rec.of("on_refused") and not rec.of("on_safe")
+    assert clock.now_ms() - 1_700_000_000_000 >= 1800 * 1000
+
+
+def test_connection_lost_during_auth_counts_towards_the_cap(env):
+    s, fake, clock, rec, _ = env()
+    giveup = []
+    s.on_giveup = giveup.append
+    from twisted.internet import defer
+    fake.respond(oa.ProtoOAApplicationAuthReq, lambda m: defer.Deferred())   # never answers
+    transient = []
+    s.on_transient = lambda *a: transient.append(a)
+    fake.connect()
+    fake.disconnect("drop")
+    assert transient[0][0] == "CONNECTION_LOST" and not giveup
+    for _ in range(40):
+        clock.advance(60)
+        fake.connect()
+        fake.disconnect("drop")
+        if giveup:
+            break
+    assert giveup and not rec.of("on_refused")
+
+
+def test_no_trading_while_reconnecting(env):
+    s, fake, clock, rec, _ = env()
+    fake.respond(oa.ProtoOANewOrderReq, oa.ProtoOAExecutionEvent())
+    fake.connect()
+    s.send(oa.ProtoOANewOrderReq(symbolId=1))
+    fake.disconnect("maintenance")
+    fake.respond(oa.ProtoOAApplicationAuthReq, error_res("CANT_ROUTE_REQUEST"))
+    fake.connect()
+    with pytest.raises(TradingRefused):
+        s.send(oa.ProtoOANewOrderReq(symbolId=1))
+    with pytest.raises(TradingRefused):
+        s.send(oa.ProtoOAAmendPositionSLTPReq(positionId=1))
