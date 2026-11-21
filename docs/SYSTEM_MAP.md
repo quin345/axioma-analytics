@@ -127,6 +127,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 |---|---|---|---|
 | **Fabric capacity is a trial** (`FTL64`, Southeast Asia) | buy an F SKU and move workspace `prod_axioma` to it before the trial ends (likely ~2027-01-16; check Fabric → Account manager); check CU headroom in the Capacity Metrics app | owner | before 2027-01-08 |
 | Eventstream UI checks | in `dom_stream` → Add destination: is "SQL database" offered? Is the Activator `My activator` (receives every event) used by any rule — if not, remove it to save CU | owner | any time |
+| Embeddings API for `research/embeddings` | set a working `EMBEDDINGS_BASE_URL` / `EMBEDDINGS_API_KEY` in `.env` (the old Azure endpoint no longer exists) | owner | when embeddings research resumes |
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
 | Wire any Binance factor into a bot | no entry signal; candidates for sizing / stops / spread guard: Binance activity → next-minute CFD vol and quote rate (H46/H48, B8), OI change → vol (H30); filter B9a/H54 weak | sealed confirmation | 2027-01-08 |
