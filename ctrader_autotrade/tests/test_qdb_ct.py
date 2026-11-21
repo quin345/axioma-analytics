@@ -372,7 +372,7 @@ def test_config_sources_and_shadow(make_env, make_toml):
     for k in ("toml", "15m", "30m", "1h", "1m"):
         name = "config.toml" if k == "toml" else f"config.{k}.toml"
         shipped = config.load(make_env(), config.ROOT / name)
-        assert shipped.data_source == "kql" and shipped.data_shadow is None       # the default stays KQL
+        assert shipped.data_source == "kql" and shipped.data_shadow == "questdb"  # source stays KQL; P6 shadow on
 
 
 @pytest.mark.parametrize("toml,match", [
@@ -391,10 +391,10 @@ def test_config_errors(make_env, make_toml, toml, match):
 
 def test_questdb_source_fits_up_to_30m(make_env):
     for k in ("1m", "15m", "30m"):
-        s = config.load(make_env(), config.ROOT / f"config.{k}.toml", overrides=dict(data=dict(source="questdb")))
+        s = config.load(make_env(), config.ROOT / f"config.{k}.toml", overrides=dict(data=dict(source="questdb", shadow="")))
         assert s.data_source == "questdb"
     with pytest.raises(ConfigError, match="34 h"):
-        config.load(make_env(), config.ROOT / "config.1h.toml", overrides=dict(data=dict(source="questdb")))
+        config.load(make_env(), config.ROOT / "config.1h.toml", overrides=dict(data=dict(source="questdb", shadow="")))
 
 
 def test_journal_v2_file_migrates_to_data_parity(tmp_path):
