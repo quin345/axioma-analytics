@@ -5,7 +5,7 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-21
 
-### Late-fill fix (branch `fix/late-fill-after-cancel`, not yet deployed)
+### Late-fill fix (merged and deployed)
 - **Root cause** of the 2026-11-20 ax1m BTCUSD defect, from the journal and the log. It was not a broker cancel
   of the market order:
   - at 17:19:02 and 17:28:02 a flip closed the old position, then sent the new entry;
@@ -29,6 +29,17 @@ Dated record of changes, decisions and findings, newest first. The current state
   - startup no longer cancels protective stop orders.
 - Tests: 21 new in `tests/test_late_fill.py`, including the exact incident sequence. Full suite 389 passed,
   1 skipped (main: 368 passed, 1 skipped).
+
+### Historical cTrader ticks
+- Merged `feat/ctrader-tick-backfill` as `tools/ctrader_backfill/` (18 tests).
+- `ct_tick` now holds XAUUSD bid/ask ticks from 2025-12-11 to 2026-11-20 for both brokers: icmarketssc 36.6 M + 36.6 M, acgmarkets (`XAUUSD.pro`) 64.5 M + 64.5 M.
+- Empty days are Saturdays and holidays only.
+- Checked against `agg_dom`:
+  - icmarketssc matches exactly.
+  - acgmarkets prices match, but its `agg_dom` stamps lag the ticks by 0.1–0.3 s.
+- No disruption to the collectors or bots during the run (21:54–02:33 UTC). QuestDB grew from 4 GB to 16 GB.
+- A daily top-up cron was proposed. It is not installed yet and awaits the owner's decision.
+- Earlier, at 23:10 UTC on 11-20, all five bots were restarted on purpose to apply the daily-limit change.
 
 ## 2026-11-20
 
