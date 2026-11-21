@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 03:10 UTC
+Last updated: 2026-11-21 03:30 UTC
 
 ---
 
@@ -88,9 +88,7 @@ Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verd
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
 clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below the minimum edge).
 
-**Known defect (fix in progress, §6):** an entry reported CANCELLED and then FILLED leaves an untracked
-position (seen twice on ax1m 2026-11-20; account checked clean at 23:00 UTC). The scorecard prints an ALERT
-when it happens.
+**Known data issue:** ax1m trade 58 (2026-11-20 ~17:35, position 699530769) carries another position's P&L because of the since-fixed late-fill bug; the real close of 699530769 is unrecorded. Exclude it or correct it from broker deal history.
 
 ## 6. Workstreams
 
@@ -105,7 +103,7 @@ when it happens.
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
 | Execution analysis | Trade warehouse, cost decomposition, playbook, timeframe verdicts | merged (`tools/trade_warehouse/`) | deployed: 5-min sync + Monday scorecard | first lever experiment once the fix is in |
-| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | `fix/late-fill-after-cancel` | **running** | merge + restart all five bots |
+| Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed 2026-11-21 (all five bots) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
 
 ## 7. Branches and merge order
@@ -115,20 +113,17 @@ after review and tests — owner approved 2026-11-20):
 
 ```mermaid
 flowchart LR
-  M[main] --> FX[fix/late-fill-after-cancel]
   M --> BW[research/binance-wide-hypotheses]
-  FX -.blocks.-> EXP[first execution experiment]
 ```
 
-Order: `fix/late-fill-after-cancel` first (restart all five bots, each when flat), then
-`research/binance-wide-hypotheses`.
+Only `research/binance-wide-hypotheses` is pending.
 
 ## 8. Open decisions
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
 | Keep or drop each bot timeframe | CONTINUE / DROP / NEED MORE DATA per the execution playbook's rule | weekly scorecard | first verdict once each instance has its minimum sample |
-| First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | after the late-fill fix |
+| First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
 | Daily `ct_tick` top-up cron | `tools/ctrader_backfill/run_all.sh` for the last 7 days at 03:23 UTC: read-only Open API, one connection, broker creds from `/etc/ctrader-collector` | owner | open (not installed) |
 | Wire any Binance factor into a bot | none today; candidates B8 (sizing), B9a (filter) | live reruns | ~2026-12-12 |
 | QuestDB retention | e.g. keep `bn_depth_update` N days, others longer | owner | within ~3 weeks |

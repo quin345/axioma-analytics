@@ -15,6 +15,14 @@ clientOrderId "<instance>-<symbol>-<slot start s>-<leg>" and, on entries, the co
 matching consider only positions/orders whose label the instance owns (Settings.owns_label): its own
 name, plus for the default instance its pre-instance label "axq-poc4h-v1" (and unlabelled ones only with
 instance.claim_unlabelled). Another instance's positions are never touched.
+
+Late fills and untracked positions (DESIGN.md section 3, "Late fills"): an execution report is attributed to
+a symbol only by clientOrderId, orderId or positionId (never by label alone), and lifecycle events of a
+position's protective STOP_LOSS_TAKE_PROFIT order never drive the state machine. A fill of an own order that
+the state machine no longer expects is never ignored: it resumes the entry it belongs to when the symbol is
+idle, otherwise the position is closed at once as an "orphan" (trade reason late_fill / untracked). A
+periodic sweep (`sweep()`, every Settings.sweep_interval_s) closes own positions and cancels own opening
+orders the bot does not track.
 """
 from __future__ import annotations
 
@@ -41,7 +49,13 @@ EXIT_BACKSTOP_S = 10.0         # safety exit this long after exit_at if the stra
                                # 1-minute slot: decision <= slot_end + data.deadline_s (< grace_s + 10 s),
                                # backstop at slot_end + grace_s + 10 s, next slot at slot_end + 60 s
 HOLD_EXTEND_MS = 5 * 60_000    # rollover (5-minute default; tf.slot_ms)
-TRADE_REASONS = ("time", "flip", "stop", "kill", "session", "disconnect", "risk", "shutdown", "manual")
+TRADE_REASONS = ("time", "flip", "stop", "kill", "session", "disconnect", "risk", "shutdown", "manual",
+                 "late_fill", "untracked")
+PROTECTIVE = "STOP_LOSS_TAKE_PROFIT"   # orderType of a position's server-side stop (relativeStopLoss)
+FILL_TYPES = ("ORDER_FILLED", "ORDER_PARTIAL_FILL")
+ORPHAN_RETRY_S = 5.0           # resend the close of an orphan position this long after a failure / no fill
+ORPHAN_MAX_ATTEMPTS = 5        # then leave it to the periodic sweep (which resends)
+SWEEP_MIN_AGE_S = 15.0         # the sweep leaves positions younger than this alone (their events may be in flight)
 
 
 class RefusedError(Exception):
@@ -126,6 +140,9 @@ def to_exec_report(raw: Any, money_digits: Optional[int] = None) -> ExecReport:
         ts = order.utcLastUpdateTimestamp
     if not ts and pos is not None:
         ts = pos.utcLastUpdateTimestamp
+    otype = None
+    if order is not None and order.HasField("orderType"):
+        otype = mm.ProtoOAOrderType.Name(order.orderType)
     md = (cpd.moneyDigits if cpd is not None and cpd.HasField("moneyDigits") else None)
     if md is None and deal is not None and deal.HasField("moneyDigits"):
         md = deal.moneyDigits
@@ -152,7 +169,9 @@ def to_exec_report(raw: Any, money_digits: Optional[int] = None) -> ExecReport:
         order_update_ms=((order.utcLastUpdateTimestamp or None) if order is not None else None),
         deal_id=((deal.dealId or None) if deal is not None else None),
         deal_create_ms=((deal.createTimestamp or None) if deal is not None else None),
-        deal_volume=((deal.volume or None) if deal is not None else None))
+        deal_volume=((deal.volume or None) if deal is not None else None),
+        order_type=otype,
+        close_entry_price=((cpd.entryPrice or None) if cpd is not None else None))
 
 
 def to_error_report(raw: Any, now_ms: int) -> ExecReport:
@@ -386,6 +405,36 @@ class _Sym:
     pending_flip: Optional[Intent] = None
     flip_now_ms: int = 0
     timers: dict = field(default_factory=dict)
+    gen: int = 0                            # +1 on every transition (the sweep skips symbols that moved)
+    late_added: bool = False                # late entry volume added while the exit was in flight
+
+
+@dataclass
+class _Orphan:
+    """An own position the state machine does not track (late fill, reconcile extra, sweep find): it is
+    closed at once and written as a trade with reason `reason` ("late_fill" | "untracked")."""
+    symbol_id: int
+    position_id: Optional[int]
+    side: Optional[Side]
+    volume: int
+    reason: str
+    entry_price: Optional[float] = None
+    entry_ms: int = 0
+    entry_coid: Optional[str] = None
+    entry_comm: int = 0
+    signal_id: str = ""
+    exit_coid: Optional[str] = None
+    exit_order_id: Optional[int] = None
+    sent_ms: int = 0
+    attempts: int = 0
+    closed: int = 0
+    exit_value: float = 0.0
+    gross: Optional[int] = None
+    comm: int = 0
+    swap: int = 0
+    md: Optional[int] = None
+    timer: Any = None
+    volume_known: bool = False              # volume read from the broker (reconcile): later entry fills do not add
 
 
 def _mid(q: Optional[Quote]) -> Optional[float]:
@@ -408,6 +457,10 @@ class OrderManager:
         self._quotes: dict[int, Quote] = {}
         self._pending_flat: Optional[str] = None
         self.foreign: tuple = ([], [])   # last startup reconcile: positions/orders this instance does not own
+        self._orphans: list[_Orphan] = []          # own positions being closed outside the state machine
+        self._flat_ms: int = 0                     # last flatten_all (a late fill after it is exited at once)
+        self._flat_reason: Optional[str] = None
+        self._sweeping = False
 
     def _owns(self, label: Optional[str]) -> bool:
         owns = getattr(self.settings, "owns_label", None)
@@ -444,8 +497,13 @@ class OrderManager:
         return st.state if st else State.IDLE
 
     def open_count(self) -> int:
-        """Symbols that are not IDLE (working orders count: they will become positions)."""
+        """Symbols that are not IDLE (working orders count: they will become positions). Orphan positions
+        being closed are not counted (see orphans())."""
         return sum(1 for s in self._syms.values() if s.state is not State.IDLE)
+
+    def orphans(self) -> list:
+        """(symbol_id, position_id, volume, reason) of own positions being closed outside the state machine."""
+        return [(o.symbol_id, o.position_id, o.volume, o.reason) for o in self._orphans]
 
     def _snap(self, symbol_id: int, now_ms: int, q: Optional[Quote] = None) -> dict:
         """Quote snapshot (bid/ask/spread in price units, the quote's own ts and its age on the local clock)."""
@@ -524,6 +582,7 @@ class OrderManager:
     def flatten_all(self, reason: str, now_ms: Optional[int] = None) -> None:
         """Cancel working orders and close positions (kill, session end, disconnect, shutdown)."""
         now = now_ms or self.clock.now_ms()
+        self._flat_ms, self._flat_reason = self.clock.now_ms(), reason
         for st in list(self._syms.values()):
             st.pending_flip = None
             self._request_exit(st, reason, now)
@@ -550,21 +609,42 @@ class OrderManager:
         now = r.ts_ms or self.clock.now_ms()
         if r.execution_type == "ORDER_ERROR":
             return self._on_error(r, now)
-        st = self._find(r)
-        if st is None:
-            return                                   # foreign label / unknown: not ours
         et = r.execution_type
         if et in ("SWAP", "DEPOSIT_WITHDRAW", "BONUS_DEPOSIT_WITHDRAW", "ORDER_REPLACED"):
             return
+        fill = et in FILL_TYPES and r.filled_volume > 0
+        if r.order_type == PROTECTIVE and not fill:
+            # a position's stop order was placed / amended / cancelled (cTrader cancels it when the position
+            # closes): never an entry or exit event. On 2026-11-20 such a cancel, arriving right after a flip's
+            # close, was taken for the new entry's cancel and its real fill was then ignored.
+            log.debug("protective order event %s order=%s position=%s", et, r.order_id, r.position_id)
+            return
+        o = self._orphan_of(r)
+        if o is not None:
+            return self._on_orphan_report(o, r, now)
+        st = self._find(r)
+        if st is None:
+            if fill and self._own_report(r):
+                self._late_fill(None, r, now)          # own fill nobody tracks: never ignored
+            return                                   # foreign label / unknown: not ours
         if self._is_exit_report(st, r):
             self._on_exit_report(st, r, now)
         elif st.state in _ENTRY_STATES or (st.state is State.RECONCILING and st.prev_state in _ENTRY_STATES):
             self._on_entry_report(st, r, now)
         elif st.state is State.OPEN and r.gross_profit is not None:
             self._on_exit_report(st, r, now)         # server-side stop (or external close)
+        elif fill:
+            self._late_fill(st, r, now)
         else:
             self.journal.record_transition(st.symbol_id, st.state.value, st.state.value, r.client_order_id,
                                            f"ignored {et}", now)
+
+    def _own_report(self, r: ExecReport) -> bool:
+        """An explicit own label or an own clientOrderId prefix (never "no label")."""
+        if r.label and r.label in getattr(self.settings, "own_labels", (self._label,)):
+            return True
+        pfx = getattr(self.settings, "coid_prefix", "")
+        return bool(r.client_order_id and pfx and r.client_order_id.startswith(pfx))
 
     # ----- internals: lookup ----------------------------------------------------------------------
     def _sym(self, symbol_id: int, spec: Optional[SymbolSpec] = None) -> _Sym:
@@ -583,15 +663,15 @@ class OrderManager:
         for st in self._syms.values():
             if r.position_id is not None and st.position_id == r.position_id:
                 return st
-        # an explicit own label only (never "no label": a manual or other bot's event must not match)
-        if r.label and r.label in getattr(self.settings, "own_labels", (self._label,)) and r.symbol_id in self._syms:
-            st = self._syms[r.symbol_id]
-            return st if st.state is not State.IDLE else None
+        # no label-only fallback: a report that names neither the symbol's clientOrderId, orderId nor
+        # positionId is about some other order/position (e.g. the previous position's stop order) and must
+        # not be taken for the current entry or position (DESIGN.md section 3, "Late fills")
         return None
 
     def _set(self, st: _Sym, new: State, detail: str = "", now_ms: Optional[int] = None) -> None:
         old = st.state
         st.state = new
+        st.gen += 1
         self.journal.record_transition(st.symbol_id, old.value, new.value, st.exit_coid if new in (
             State.EXIT_PENDING,) else st.coid, detail, now_ms or self.clock.now_ms())
 
@@ -640,7 +720,7 @@ class OrderManager:
         st.exit_at_ms = (slot_s + slot_len + s.grace_s) * 1000
         st.want_exit = st.exit_reason = st.exit_coid = st.exit_order_id = None
         st.closed, st.exit_value, st.exit_gross, st.exit_comm, st.exit_swap = 0, 0.0, None, 0, 0
-        st.exit_attempts, st.cancel_rejected, st.entry_ms = 0, False, now_ms
+        st.exit_attempts, st.cancel_rejected, st.entry_ms, st.late_added = 0, False, now_ms, False
         st.ostats, st.exit_send, st.entry_recv_ms, st.entry_broker_ms = {}, None, None, None
         st.exit_recv_ms = st.exit_broker_ms = None
         send_ms = self.clock.now_ms()
@@ -824,12 +904,12 @@ class OrderManager:
             return self._arm_exit_timer(st, (st.exit_at_ms - now) / 1000)
         self._request_exit(st, st.exit_reason or "time", now)
 
-    def _next_exit_coid(self, st: _Sym, now_ms: int) -> str:
+    def _next_exit_coid(self, st: _Sym, now_ms: int, leg: str = "X") -> str:
         slot_len = self.tf.slot_s
         slot_s = now_ms // 1000 // slot_len * slot_len
         name = st.spec.name if st.spec else st.symbol_id
         for n in range(1000):                       # bounded: never spin on a misbehaving journal
-            c = self._coid(name, slot_s, f"X{'' if n == 0 else n}")
+            c = self._coid(name, slot_s, f"{leg}{'' if n == 0 else n}")
             if not self.journal.has_client_order_id(c):
                 return c
         raise RefusedError("no free exit clientOrderId")
@@ -877,6 +957,12 @@ class OrderManager:
     def _is_exit_report(self, st: _Sym, r: ExecReport) -> bool:
         if st.state is State.EXIT_PENDING or (st.state is State.RECONCILING and
                                               st.prev_state is State.EXIT_PENDING):
+            # a (late) report of the ENTRY order while the exit is in flight is not about the exit
+            if r.client_order_id and r.client_order_id == st.coid and r.client_order_id != st.exit_coid:
+                return False
+            if (not r.client_order_id and r.order_id is not None and r.order_id == st.order_id
+                    and r.order_id != st.exit_order_id):
+                return False
             return True
         return False
 
@@ -920,6 +1006,8 @@ class OrderManager:
                                      side=r.side, price=r.price, volume=vol, commission=r.commission,
                                      gross=r.gross_profit, swap=r.swap, money_digits=r.money_digits,
                                      **self._fill_extra(st, r, recv))
+            if st.late_added and 0 < st.closed < st.filled and et == "ORDER_FILLED":
+                return self._exit_remainder(st, now)
             if et == "ORDER_FILLED" or st.closed >= st.filled:
                 self._finalize(st, now)
         elif et in ("ORDER_REJECTED", "ORDER_CANCELLED", "ORDER_EXPIRED"):
@@ -931,6 +1019,17 @@ class OrderManager:
                 self._finalize(st, now)
             else:
                 self._exit_failed(st, et.lower(), now)
+
+    def _exit_remainder(self, st: _Sym, now: int) -> None:
+        """The close filled but late entry volume was added meanwhile: close the rest at once."""
+        st.late_added = False
+        self._cancel_timer(st, "reply")
+        st.prev_state = None
+        self.journal.record_risk_event("late_fill", f"close the remaining {st.filled - st.closed} after the exit",
+                                       st.symbol_id, now, client_order_id=st.coid)
+        self._set(st, State.OPEN, f"exit remainder {st.filled - st.closed} (late fill)", now)
+        st.exit_at_ms = min(st.exit_at_ms, now)
+        self._request_exit(st, st.exit_reason or "time", now)
 
     def _exit_failed(self, st: _Sym, why: str, now: int) -> None:
         """Close did not go through: stay OPEN and retry (5 s, then 30 s after 5 attempts)."""
@@ -990,6 +1089,348 @@ class OrderManager:
         if flip is not None:
             self._enter(st, flip, st.flip_now_ms or now)
 
+    # ----- late fills and orphans (DESIGN.md section 3, "Late fills") ---------------------------------
+    def _late_fill(self, st: Optional[_Sym], r: ExecReport, now: int) -> None:
+        """A fill of an own order that the state machine does not expect. Never ignored:
+        - a closing deal of a position nobody tracks (e.g. an orphan's server stop): written as a trade;
+        - more volume of the symbol's own entry while OPEN / closing: added to the tracked position;
+        - the symbol's dead entry (cancelled, lost on reconcile, refused; symbol IDLE): the entry is resumed
+          (OPEN, time exit of its slot, broker stop, trade row; exited at once after a flatten_all);
+        - anything else (another order, the symbol busy, max_positions reached): the position is closed at
+          once as an orphan, trade reason "late_fill"."""
+        if r.gross_profit is not None:
+            return self._untracked_close(r, now)
+        et = r.execution_type
+        own_entry = st is not None and st.coid is not None and (
+            (r.client_order_id is not None and r.client_order_id == st.coid) or
+            (r.order_id is not None and r.order_id == st.order_id))
+        coid = r.client_order_id or (st.coid if own_entry else None)
+        detail = (f"{et} {coid or r.order_id} vol={r.filled_volume} px={r.price} position={r.position_id}"
+                  f"{'' if st is None else f' (symbol {st.state.value})'}")
+        sid = r.symbol_id if r.symbol_id is not None else (st.symbol_id if st is not None else None)
+        if own_entry and (st.state in (State.OPEN, State.EXIT_PENDING) or
+                          (st.state is State.RECONCILING and st.prev_state is State.EXIT_PENDING)) \
+                and r.position_id in (None, st.position_id) and st.filled > 0:
+            self.journal.record_risk_event("late_fill", f"added to the open position: {detail}", st.symbol_id, now,
+                                           client_order_id=coid, order_id=r.order_id)
+            self._update_entry_order(st, r)
+            self._record_entry_fill(st, r, now)
+            st.requested = max(st.requested, st.filled)
+            if st.state is not State.OPEN:
+                st.late_added = True               # the close in flight covers the old volume only
+            self._note(st, now, f"late fill added: position {st.filled - st.closed}")
+            return
+        max_pos = getattr(self.settings, "max_positions", 1)
+        if own_entry and st.state is State.IDLE and st.filled == 0 and st.side is not None \
+                and self.open_count() < max_pos:
+            self.journal.record_risk_event("late_fill", f"entry resumed: {detail}", st.symbol_id, now,
+                                           client_order_id=coid, order_id=r.order_id)
+            if r.order_id:
+                st.order_id = r.order_id
+            if r.position_id:
+                st.position_id = r.position_id
+            st.prev_state, st.closed = None, 0
+            self._update_entry_order(st, r)
+            self._record_entry_fill(st, r, now)
+            sent = (st.entry_send or {}).get("send_ms") or st.entry_ms
+            if self._flat_ms and self._flat_ms >= sent:      # flattened after this entry was sent
+                st.want_exit = self._flat_reason if self._flat_reason in TRADE_REASONS else "risk"
+            self._go_open(st, now)
+            return
+        why = ("not this symbol's entry" if not own_entry else
+               "max_positions" if st.state is State.IDLE and st.filled == 0 else f"symbol {st.state.value}")
+        self.journal.record_risk_event("late_fill", f"closing at once ({why}): {detail}", sid, now,
+                                       client_order_id=coid, order_id=r.order_id)
+        log.warning("late fill %s: closing at once (%s)", detail, why)
+        recv = self.clock.now_ms()
+        self.journal.record_fill(ts_ms=now, symbol_id=sid, client_order_id=coid, order_id=r.order_id,
+                                 position_id=r.position_id, deal=et, side=r.side, price=r.price,
+                                 volume=r.filled_volume, commission=r.commission, gross=None, swap=r.swap,
+                                 money_digits=r.money_digits, recv_ms=recv, broker_ts_ms=r.ts_ms or None,
+                                 broker_create_ms=r.deal_create_ms, deal_id=r.deal_id, deal_volume=r.deal_volume)
+        if coid and self.journal.has_client_order_id(coid):
+            self.journal.update_order(coid, status=et, **({"order_id": r.order_id} if r.order_id else {}),
+                                      **({"position_id": r.position_id} if r.position_id else {}))
+        if sid is None:
+            return
+        side = r.side or (st.side if own_entry else None)
+        self._start_orphan(_Orphan(sid, r.position_id, side, r.filled_volume, "late_fill", entry_price=r.price,
+                                   entry_ms=now, entry_coid=coid, entry_comm=r.commission or 0,
+                                   signal_id=st.signal_id if own_entry else ""), now)
+
+    def _update_entry_order(self, st: _Sym, r: ExecReport) -> None:
+        if st.coid and self.journal.has_client_order_id(st.coid):
+            self.journal.update_order(st.coid, status=r.execution_type,
+                                      **({"order_id": r.order_id} if r.order_id else {}),
+                                      **({"position_id": r.position_id} if r.position_id else {}),
+                                      **self._order_timing(st, st.coid, r, True))
+
+    def _untracked_close(self, r: ExecReport, now: int) -> None:
+        """A closing deal of an own position the bot does not track (e.g. an orphan's broker stop that
+        fired before the close): written as a trade so the daily-loss gate and kill switch see the P&L."""
+        sid = r.symbol_id
+        recv = self.clock.now_ms()
+        self.journal.record_risk_event("untracked_close", f"{r.execution_type} position={r.position_id} "
+                                       f"vol={r.filled_volume} px={r.price} gross={r.gross_profit}", sid, now,
+                                       client_order_id=r.client_order_id, order_id=r.order_id)
+        log.warning("closing deal of an untracked own position %s on %s", r.position_id, sid)
+        self.journal.record_fill(ts_ms=now, symbol_id=sid, client_order_id=r.client_order_id, order_id=r.order_id,
+                                 position_id=r.position_id, deal=r.execution_type, side=r.side, price=r.price,
+                                 volume=r.filled_volume, commission=r.commission, gross=r.gross_profit, swap=r.swap,
+                                 money_digits=r.money_digits, recv_ms=recv, broker_ts_ms=r.ts_ms or None,
+                                 deal_id=r.deal_id, deal_volume=r.deal_volume)
+        side = None if r.side is None else (Side.SELL if r.side is Side.BUY else Side.BUY)   # the position's side
+        o = _Orphan(sid, r.position_id, side, r.filled_volume, "untracked", entry_price=r.close_entry_price,
+                    entry_coid=f"untracked-{r.position_id}")
+        o.closed, o.exit_value = r.filled_volume, (r.price or 0.0) * r.filled_volume
+        o.gross, o.comm, o.swap, o.md = r.gross_profit, r.commission or 0, r.swap or 0, r.money_digits
+        o.exit_coid = r.client_order_id
+        self._orphan_trade(o, now)
+
+    def _orphan_of(self, r: ExecReport) -> Optional[_Orphan]:
+        hedged = self.broker.account_type != "NETTED"   # NETTED: one position id per symbol, shared
+        for o in self._orphans:
+            if r.client_order_id and r.client_order_id == o.exit_coid:
+                return o
+            if r.order_id is not None and r.order_id == o.exit_order_id:
+                return o
+            if hedged and r.position_id is not None and r.position_id == o.position_id:
+                return o
+        return None
+
+    def _tracked_pid(self, pid: Optional[int]) -> bool:
+        return pid is not None and (
+            any(s.position_id == pid and s.state is not State.IDLE for s in self._syms.values())
+            or any(o.position_id == pid for o in self._orphans))
+
+    def _orphan_from_position(self, p: BrokerPosition, now: int, kind: str, why: str) -> None:
+        """Close an own broker position the state machine does not track (risk event `kind`)."""
+        self.journal.record_risk_event(kind, f"{why}: position {p.position_id} {p.side.name} {p.volume} "
+                                       f"@ {p.price} label={p.label}", p.symbol_id, now)
+        log.warning("%s: %s position %s on %s: closing", kind, why, p.position_id, p.symbol_id)
+        self._start_orphan(_Orphan(p.symbol_id, p.position_id, p.side, p.volume, "untracked", entry_price=p.price,
+                                   entry_ms=p.open_ms or now, entry_coid=f"untracked-{p.position_id}",
+                                   volume_known=True), now)
+
+    def _start_orphan(self, o: _Orphan, now: int) -> None:
+        self._orphans.append(o)
+        self._close_orphan(o, now)
+
+    def _close_orphan(self, o: _Orphan, now: int) -> None:
+        if o not in self._orphans:
+            return
+        vol = o.volume - o.closed
+        if vol <= 0:
+            return self._orphan_done(o, now)
+        st = self._syms.get(o.symbol_id)
+        spec = st.spec if st is not None else None
+        netted = self.broker.account_type == "NETTED"
+        opp = None if o.side is None else (Side.SELL if o.side is Side.BUY else Side.BUY)
+        if (netted and (spec is None or opp is None)) or (not netted and o.position_id is None):
+            self.journal.record_risk_event("orphan_unclosable", f"position {o.position_id}: "
+                                           f"{'no spec/side for a netted close' if netted else 'no positionId'}",
+                                           o.symbol_id, now)
+            o.attempts = ORPHAN_MAX_ATTEMPTS          # the sweep retries
+            return
+        try:
+            o.exit_coid = self._next_exit_coid(st or _Sym(o.symbol_id), now, leg="O")
+        except RefusedError as e:
+            self.journal.record_risk_event("orphan_unclosable", str(e), o.symbol_id, now)
+            return
+        o.exit_order_id, o.attempts, o.sent_ms = None, o.attempts + 1, self.clock.now_ms()
+        self.journal.record_order(o.exit_coid, ts_ms=now, symbol_id=o.symbol_id, side=opp, volume=vol, kind="EXIT",
+                                  order_type="MARKET" if netted else "CLOSE", signal_id=o.signal_id or None,
+                                  label=self._label, position_id=o.position_id, status="SENT", send_ms=o.sent_ms)
+        log.warning("closing orphan position %s sym=%s vol=%s reason=%s attempt %d (%s)", o.position_id,
+                    o.symbol_id, vol, o.reason, o.attempts, o.exit_coid)
+        if not netted:      # a position close is idempotent: resend if no fill; never for a netted opposite order
+            self._orphan_retry(o, 2 * ORPHAN_RETRY_S)
+        if netted:
+            coid = o.exit_coid
+            self._send_raw(lambda: self.broker.place_entry(spec, opp, vol, ExecMode.TAKER, None, None, None, coid,
+                                                           self._label, f"{self._label} close {o.reason}"),
+                           o.symbol_id)
+        else:
+            self._send_raw(lambda: self.broker.close(o.position_id, vol), o.symbol_id)
+
+    def _orphan_retry(self, o: _Orphan, delay_s: float) -> None:
+        if o.timer is not None and o.timer.active():
+            o.timer.cancel()
+        o.timer = self.clock.call_later(delay_s, self._orphan_timer, o)
+
+    def _orphan_timer(self, o: _Orphan) -> None:
+        o.timer = None
+        if o not in self._orphans:
+            return
+        now = self.clock.now_ms()
+        if o.attempts >= ORPHAN_MAX_ATTEMPTS:
+            self.journal.record_risk_event("orphan_close_failing", f"position {o.position_id}: {o.attempts} "
+                                           f"attempts, the sweep retries", o.symbol_id, now)
+            return
+        self._close_orphan(o, now)
+
+    def _on_orphan_report(self, o: _Orphan, r: ExecReport, now: int) -> None:
+        et = r.execution_type
+        about_exit = r.client_order_id == o.exit_coid if r.client_order_id else True
+        if et in FILL_TYPES and r.filled_volume > 0:
+            vol = r.filled_volume
+            recv = self.clock.now_ms()
+            if r.gross_profit is None:               # more opening volume of the orphan (an entry's next fill)
+                self.journal.record_fill(ts_ms=now, symbol_id=o.symbol_id, client_order_id=r.client_order_id,
+                                         order_id=r.order_id, position_id=r.position_id, deal=et, side=r.side,
+                                         price=r.price, volume=vol, commission=r.commission, money_digits=r.money_digits,
+                                         recv_ms=recv, broker_ts_ms=r.ts_ms or None, deal_id=r.deal_id)
+                if o.entry_price is None:
+                    o.entry_price = r.price
+                o.entry_comm += r.commission or 0
+                if not o.volume_known:
+                    o.volume += vol
+                    self.journal.record_risk_event("late_fill", f"{et} {r.client_order_id} vol={vol} added to "
+                                                   f"orphan position {o.position_id}", o.symbol_id, now)
+                return
+            o.closed += vol
+            o.exit_value += (r.price or 0.0) * vol
+            o.gross = (o.gross or 0) + r.gross_profit
+            o.comm += r.commission or 0
+            o.swap += r.swap or 0
+            o.md = r.money_digits or o.md
+            if r.close_entry_price and o.entry_price is None:
+                o.entry_price = r.close_entry_price
+            self.journal.record_fill(ts_ms=now, symbol_id=o.symbol_id, client_order_id=o.exit_coid,
+                                     order_id=r.order_id, position_id=r.position_id, deal=et, side=r.side,
+                                     price=r.price, volume=vol, commission=r.commission, gross=r.gross_profit,
+                                     swap=r.swap, money_digits=r.money_digits, recv_ms=recv,
+                                     broker_ts_ms=r.ts_ms or None, deal_id=r.deal_id, deal_volume=r.deal_volume)
+            if o.exit_coid and about_exit:
+                self.journal.update_order(o.exit_coid, status=et, **({"order_id": r.order_id} if r.order_id else {}))
+            if o.closed >= o.volume:
+                self._orphan_done(o, now)
+            elif et == "ORDER_FILLED":
+                self._close_orphan(o, now)           # volume grew meanwhile: close the rest
+            return
+        if not about_exit:
+            return                                   # e.g. the orphan entry's own (late) ORDER_ACCEPTED
+        if et == "ORDER_ACCEPTED":
+            if r.order_id and o.exit_order_id is None:
+                o.exit_order_id = r.order_id
+            if o.exit_coid:
+                self.journal.update_order(o.exit_coid, status=et, **({"order_id": r.order_id} if r.order_id else {}))
+        elif et in ("ORDER_REJECTED", "ORDER_CANCELLED", "ORDER_EXPIRED"):
+            self._orphan_failed(o, f"{et} {r.error_code or ''}", r, now)
+
+    def _orphan_failed(self, o: _Orphan, why: str, r: ExecReport, now: int) -> None:
+        self.journal.record_risk_event("orphan_close_failed", f"position {o.position_id}: {why}", o.symbol_id, now,
+                                       error_code=r.error_code, error_desc=r.error_desc,
+                                       client_order_id=o.exit_coid, order_id=r.order_id)
+        if o.exit_coid:
+            self.journal.update_order(o.exit_coid, status=r.execution_type,
+                                      **self._order_error(o.exit_coid, r))
+        self._orphan_retry(o, ORPHAN_RETRY_S)
+
+    def _orphan_done(self, o: _Orphan, now: int) -> None:
+        if o.timer is not None and o.timer.active():
+            o.timer.cancel()
+        if o in self._orphans:
+            self._orphans.remove(o)
+        self._orphan_trade(o, now)
+
+    def _orphan_trade(self, o: _Orphan, now: int) -> None:
+        entry = o.entry_price
+        exit_p = o.exit_value / o.closed if o.closed and o.exit_value else None
+        sign = o.side.value if o.side is not None else None
+        pnl_price = sign * (exit_p - entry) / entry * 1e4 if sign and entry and exit_p else None
+        md = o.md if o.md is not None else getattr(self.broker, "money_digits", 2)
+        scale = 10 ** md
+        net = (o.gross + o.entry_comm + o.comm + o.swap) / scale if o.gross is not None else None
+        self.journal.record_trade(
+            symbol_id=o.symbol_id, side=o.side, volume=o.closed or o.volume, signal_id=o.signal_id or None,
+            client_order_id=o.entry_coid or f"untracked-{o.position_id}", position_id=o.position_id,
+            entry_ms=o.entry_ms or None, exit_ms=now, entry_price=entry, exit_price=exit_p, reason=o.reason,
+            pnl_bps_price=pnl_price, pnl_net=net, gross=None if o.gross is None else o.gross / scale,
+            commission=(o.entry_comm + o.comm) / scale, swap=o.swap / scale, money_digits=md,
+            exit_client_order_id=o.exit_coid)
+        log.warning("orphan position %s sym=%s closed: reason=%s pnl_net=%s", o.position_id, o.symbol_id,
+                    o.reason, net)
+
+    # ----- periodic safety net ---------------------------------------------------------------------
+    def sweep(self) -> defer.Deferred:
+        """One broker reconcile: close own positions and cancel own opening orders the bot does not track;
+        resend stuck orphan closes; settle tracked positions the broker no longer has. Symbols in a
+        transitional state, or whose state moved while the request was out, are skipped. Cheap: one
+        ProtoOAReconcileReq."""
+        if self._sweeping:
+            return defer.succeed(None)
+        self._sweeping = True
+        snap = {sid: (st.state, st.gen) for sid, st in self._syms.items()}
+        d = defer.maybeDeferred(self.broker.reconcile)
+        d.addCallback(lambda res: self._swept(snap, *res))
+        d.addErrback(lambda f: self.journal.record_risk_event("sweep_failed", str(f.value)))
+
+        def done(res):
+            self._sweeping = False
+            return res
+        d.addBoth(done)
+        return d
+
+    def _settled(self, snap: dict, sid: int) -> bool:
+        st = self._syms.get(sid)
+        if st is None:
+            return sid not in snap
+        return snap.get(sid) == (st.state, st.gen) and st.state in (State.IDLE, State.OPEN)
+
+    def _swept(self, snap: dict, positions: list, orders: list) -> None:
+        now = self.clock.now_ms()
+        hedged = self.broker.account_type != "NETTED"
+        live = {p.position_id for p in positions}
+        for p in positions:
+            if not self._owns(p.label):
+                continue
+            o = next((o for o in self._orphans if hedged and o.position_id == p.position_id), None)
+            if o is not None:
+                if now - o.sent_ms > 6 * ORPHAN_RETRY_S * 1000:
+                    o.attempts = 0
+                    self.journal.record_risk_event("orphan_close_retry", f"position {p.position_id} still open",
+                                                   p.symbol_id, now)
+                    self._close_orphan(o, now)
+                continue
+            if self._tracked_pid(p.position_id) or not self._settled(snap, p.symbol_id):
+                continue
+            if p.open_ms and now - p.open_ms < SWEEP_MIN_AGE_S * 1000:
+                continue                            # its fill event may still be on the way
+            if not hedged and any(s.state is not State.IDLE for s in self._syms.values()
+                                  if s.symbol_id == p.symbol_id):
+                continue                            # NETTED: the tracked position is this position
+            self._orphan_from_position(p, now, "untracked_position", "sweep")
+        if hedged:
+            for st in list(self._syms.values()):
+                if st.state is State.OPEN and st.position_id is not None and st.position_id not in live \
+                        and self._settled(snap, st.symbol_id):
+                    self.journal.record_risk_event("position_vanished", f"position {st.position_id} not at the "
+                                                   f"broker (closed, report lost)", st.symbol_id, now,
+                                                   client_order_id=st.coid)
+                    st.exit_reason = st.exit_reason or "stop"
+                    st.closed, st.exit_value, st.exit_ms = st.filled, 0.0, now    # exit price unknown
+                    self._finalize(st, now)
+            for o in list(self._orphans):
+                if o.position_id is not None and o.position_id not in live and now - o.sent_ms > 6 * ORPHAN_RETRY_S * 1000:
+                    self.journal.record_risk_event("position_vanished", f"orphan position {o.position_id} not at "
+                                                   f"the broker (closed, report lost)", o.symbol_id, now)
+                    self._orphan_done(o, now)
+        for o in orders:
+            if not self._owns(o.label) or o.order_type == PROTECTIVE or o.position_id:
+                continue                            # protective / closing orders belong to their position
+            if any(o.client_order_id in (s.coid, s.exit_coid) or o.order_id in (s.order_id, s.exit_order_id)
+                   for s in self._syms.values() if s.state is not State.IDLE):
+                continue
+            if any(o.client_order_id == x.exit_coid or o.order_id == x.exit_order_id for x in self._orphans):
+                continue
+            if not self._settled(snap, o.symbol_id):
+                continue
+            self.journal.record_risk_event("untracked_order", f"sweep: order {o.order_id} {o.client_order_id} "
+                                           f"{o.order_type} {o.side.name} {o.volume}: cancel", o.symbol_id, now,
+                                           client_order_id=o.client_order_id, order_id=o.order_id)
+            self._send_raw(lambda o=o: self.broker.cancel(o.order_id), o.symbol_id)
+
     # ----- reconcile ------------------------------------------------------------------------------
     def _reconcile(self, st: _Sym) -> None:
         d = defer.maybeDeferred(self.broker.reconcile)
@@ -1005,9 +1446,11 @@ class OrderManager:
             return
         now = self.clock.now_ms()
         prev, st.prev_state = st.prev_state, None
-        mine = [p for p in positions if self._owns(p.label) and p.symbol_id == st.symbol_id]
+        mine = [p for p in positions if self._owns(p.label) and p.symbol_id == st.symbol_id
+                and not any(o.position_id == p.position_id for o in self._orphans)]
         if prev is State.EXIT_PENDING:
             p = next((p for p in mine if st.position_id in (None, p.position_id)), None)
+            self._close_extras(st, mine, p, now)
             if p is not None:
                 st.filled = st.closed + p.volume
                 self._exit_failed(st, "not closed per reconcile", now)
@@ -1033,7 +1476,8 @@ class OrderManager:
                 if st.want_exit:
                     self._request_exit(st, st.want_exit, now)
             return
-        p = next((p for p in mine if st.position_id in (None, p.position_id)), None)
+        p = self._pick_position(st, mine)
+        self._close_extras(st, mine, p, now)
         if p is not None:
             st.position_id = p.position_id
             st.entry_value, st.filled = p.price * p.volume, p.volume
@@ -1045,6 +1489,25 @@ class OrderManager:
             self.journal.record_risk_event("order_lost", st.coid or "", st.symbol_id, now)
             self._entry_dead(st, "reconciled: order not found, not resending", now)
 
+    @staticmethod
+    def _pick_position(st: _Sym, mine: list) -> Optional[BrokerPosition]:
+        """The position the entry produced: its positionId when known, else the newest on the entry's side."""
+        if st.position_id is not None:
+            return next((p for p in mine if p.position_id == st.position_id), None)
+        same = [p for p in mine if st.side is None or p.side is st.side] or mine
+        return max(same, key=lambda p: p.open_ms or 0) if same else None
+
+    def _close_extras(self, st: _Sym, mine: list, keep: Optional[BrokerPosition], now: int) -> None:
+        """Every other own position on the symbol is untracked (e.g. an earlier late fill): close it."""
+        if self.broker.account_type == "NETTED":
+            return                                   # one position per symbol
+        for p in mine:
+            if keep is not None and p.position_id == keep.position_id:
+                continue
+            if self._tracked_pid(p.position_id):
+                continue
+            self._orphan_from_position(p, now, "untracked_position", f"reconcile of {st.coid}: extra own position")
+
     def _on_error(self, r: ExecReport, now: int) -> None:
         """OrderErrorEvent has orderId/positionId only; attribute it, else reconcile the candidates."""
         st = None
@@ -1053,6 +1516,11 @@ class OrderManager:
                     (r.position_id is not None and r.position_id == s.position_id):
                 st = s
                 break
+        if st is None:
+            o = next((o for o in self._orphans if (r.order_id is not None and r.order_id == o.exit_order_id) or
+                      (r.position_id is not None and r.position_id == o.position_id)), None)
+            if o is not None:
+                return self._orphan_failed(o, f"order_error {r.error_code}", r, now)
         cands = [st] if st else [s for s in self._syms.values() if
                                  (s.state is State.PENDING_NEW and s.order_id is None) or
                                  (s.state is State.EXIT_PENDING and s.exit_order_id is None) or
@@ -1091,18 +1559,21 @@ class OrderManager:
         self.foreign = ([p for p in positions if not self._owns(p.label)],
                         [o for o in orders if not self._owns(o.label)])
         for o in orders:
+            if o.order_type == PROTECTIVE:
+                continue                             # an adopted position's broker stop: keep it
             if self._owns(o.label):
                 self.journal.record_risk_event("startup_cancel_order", f"{o.client_order_id} {o.order_id}",
                                                o.symbol_id, now)
                 self._send_raw(lambda o=o: self.broker.cancel(o.order_id), o.symbol_id)
         for p in positions:
-            if not self._owns(p.label):
-                continue
+            if not self._owns(p.label) or any(o.position_id == p.position_id for o in self._orphans):
+                continue                             # not ours / an orphan whose close is already in flight
             st = self._sym(p.symbol_id, specs.get(p.symbol_id))
             if st.state is not State.IDLE:
-                self.journal.record_risk_event("startup_extra_position", f"close {p.position_id}",
-                                               p.symbol_id, now)
-                self._send_raw(lambda p=p: self.broker.close(p.position_id, p.volume), p.symbol_id)
+                if self._tracked_pid(p.position_id):
+                    continue
+                # a second own position on the symbol: closed as an orphan (trade row, reason "untracked")
+                self._orphan_from_position(p, now, "startup_extra_position", "startup: more than one own position")
                 continue
             opened = p.open_ms or now
             st.side, st.filled, st.requested, st.closed = p.side, p.volume, p.volume, 0
