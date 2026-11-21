@@ -42,7 +42,7 @@ TOKEN_ERROR_CODES = {"OA_AUTH_TOKEN_EXPIRED", "CH_ACCESS_TOKEN_INVALID"}
 # capped exponential backoff + jitter, and after TRANSIENT_GIVEUP_S of continuous failure exit non-2.
 PERMANENT_ERROR_CODES = frozenset({
     "ACCOUNT_NOT_AUTHORIZED", "CH_CLIENT_AUTH_FAILURE", "CH_CTID_TRADER_ACCOUNT_NOT_FOUND",
-    "CH_OA_CLIENT_NOT_FOUND", "CHANNEL_IS_BLOCKED", "ACCESS_DENIED", "ALREADY_LOGGED_IN",
+    "CH_OA_CLIENT_NOT_FOUND", "CHANNEL_IS_BLOCKED", "ACCESS_DENIED",
     "CONNECTIONS_LIMIT_EXCEEDED"})
 TRANSIENT_BACKOFF_S = (5, 300)      # first delay, cap (x2 per failure)
 TRANSIENT_JITTER = 0.2              # +-20 %
@@ -192,9 +192,18 @@ class Session:
         self.ready = False
         self._start_heartbeat()
         self._emit(self.on_connected)
+        if self._transient_n >= 2 and not self._halted:
+            # repeated transient failures: honour the backoff on reconnects too (the server drops the link
+            # after CANT_ROUTE_REQUEST and the transport reconnects within seconds); a single drop retries now
+            first, cap = TRANSIENT_BACKOFF_S
+            delay = min(cap, first * 2 ** (self._transient_n - 2))
+            log.info("reconnected during a transient streak: handshake in %.1fs", delay)
+            self._clock.call_later(delay, self._retry_transient, self._gen)
+            return
         self._start_handshake(skip_app_auth=False)
 
     def _on_link_down(self, reason):
+        noted_this_link = getattr(self, "_noted_gen", None) == self._gen
         self._gen += 1
         self._link_up = False
         self.ready = False
@@ -203,7 +212,9 @@ class Session:
         self._handshaking = False
         self._stop_heartbeat()
         log.warning("disconnected: %s", reason)
-        if was_handshaking and not self._halted:   # the transport reconnects; just count the streak
+        if (was_handshaking or self._transient_since_ms is not None) and not noted_this_link and not self._halted:
+            # the transport reconnects; count the streak (also while a backed-off handshake is pending),
+            # once per link: a failure already noted on this link is not counted again
             self._note_transient("CONNECTION_LOST", f"connection lost during auth: {reason}", retry=False)
         self._emit(self.on_disconnected, str(reason))
 
@@ -259,11 +270,14 @@ class Session:
                         self._note_transient("CONNECTION_LOST", f"connection lost during auth: {exc}", retry=False)
                         return
                     log.warning("handshake attempt %d failed: %s", attempt + 1, exc)
-                    if attempt + 1 >= HANDSHAKE_RETRIES:
-                        self._enter_safe(f"handshake failed {HANDSHAKE_RETRIES} times: {exc}")
-                        return
                     self._handshaking = False
-                    self._clock.call_later(HANDSHAKE_RETRY_S, self._retry_handshake, gen, attempt + 1)
+                    if attempt + 1 < HANDSHAKE_RETRIES:
+                        self._clock.call_later(HANDSHAKE_RETRY_S, self._retry_handshake, gen, attempt + 1)
+                        return
+                    # repeated timeouts: treat like a transient broker failure (backoff; give-up exits 4 and
+                    # systemd restarts the process) instead of SAFE, which stops the bot for good
+                    self._note_transient("HANDSHAKE_TIMEOUT", f"handshake timed out {HANDSHAKE_RETRIES} times: {exc}",
+                                         retry=True, gen=gen)
                     return
                 break
             if outcome != "ready":
@@ -297,6 +311,7 @@ class Session:
         continuous failure (the process then exits non-2 and systemd restarts it), else back off and
         (retry=True) schedule another handshake on this link; otherwise the transport's reconnect does it."""
         self.verified_demo = False   # re-verified by the next handshake; no trading meanwhile
+        self._noted_gen = self._gen
         now = self._clock.now_ms()
         if self._transient_since_ms is None:
             self._transient_since_ms = now
@@ -334,7 +349,14 @@ class Session:
                 raise _Stale()
 
         if not skip_app_auth:
-            yield step(oa.ProtoOAApplicationAuthReq(clientId=s.client_id, clientSecret=s.client_secret))
+            try:
+                yield step(oa.ProtoOAApplicationAuthReq(clientId=s.client_id, clientSecret=s.client_secret))
+            except ApiError as exc:
+                # a previous attempt on this link timed out on our side but the server accepted it:
+                # the application IS authorised, carry on with account auth
+                if exc.code != "ALREADY_LOGGED_IN":
+                    raise
+                log.info("application already authorised on this link; continuing")
             alive()
             self._app_authed_gen = gen
         res = yield step(oa.ProtoOAGetAccountListByAccessTokenReq(accessToken=access))
