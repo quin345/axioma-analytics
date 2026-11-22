@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>System status - Axioma admin</title>
+<!--
+  Self-contained: inline CSS/JS, no bundle, no external assets. Served by the admin app
+  behind the admin login; polls /admin/api/status (read-only) every 15 s. Status is always
+  written out as text (OK / WARN / DOWN / UNKNOWN / N/A), colour only reinforces it.
+-->
+<style>
+*{box-sizing:border-box}
+body{font-family:sans-serif;max-width:56rem;margin:2rem auto;padding:0 1rem;color:#111;background:#fff;line-height:1.45}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:1rem}
+header h1{font-size:1.5rem;margin:0}
+header .meta{color:#444;font-size:.9rem;flex:1;min-width:12rem}
+header nav a{color:#0645ad;font-size:.9rem;margin-right:.5rem}
+header form{display:inline;margin:0}
+button{font:inherit;font-size:.9rem;padding:.25rem .7rem;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+.banner{display:none;margin:0 0 1rem;padding:.5rem .75rem;border:1px solid #b00020;color:#b00020;background:#fff5f5}
+.overall{display:flex;align-items:center;gap:.75rem;padding:.6rem .75rem;margin-bottom:1.25rem;border:1px solid #bbb}
+section{margin-bottom:1.25rem}
+section h2{font-size:1.1rem;margin:0 0 .4rem}
+.items{display:grid;gap:.4rem}
+details.item{border:1px solid #bbb}
+details.item summary{display:grid;grid-template-columns:auto 1fr;gap:.15rem .75rem;align-items:start;
+  padding:.4rem .6rem;cursor:pointer;list-style:none}
+details.item summary::-webkit-details-marker{display:none}
+.name{font-weight:bold;word-break:break-all}
+.detail{grid-column:2;color:#444;font-size:.85rem}
+.badge{display:inline-block;min-width:4.5rem;text-align:center;padding:0 .4rem;font-size:.8rem;font-weight:bold;border:1px solid currentColor}
+.s-ok{color:#0a6b35} .s-warn{color:#8a5300} .s-down{color:#b00020}
+.s-unknown{color:#5a3aa5} .s-na{color:#555}
+dl{display:grid;grid-template-columns:minmax(8rem,max-content) 1fr;gap:.1rem .9rem;margin:0;
+  padding:.3rem .6rem .6rem;font-size:.85rem;border-top:1px solid #ddd}
+dt{color:#555} dd{margin:0;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.empty{color:#555;font-size:.85rem}
+.notes{color:#555;font-size:.85rem}
+footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid #ddd;color:#555;font-size:.85rem}
+@media (max-width:560px){
+  details.item summary{grid-template-columns:1fr}
+  .detail{grid-column:1}
+  dl{grid-template-columns:1fr}
+  dt{margin-top:.25rem}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>System status</h1>
+  <div class="meta" aria-live="polite">
+    <span id="checked">Checking&hellip;</span>
+    <span id="age"></span>
+  </div>
+  <nav><a href="/admin/">Admin</a></nav>
+  <button type="button" id="refresh">Refresh</button>
+  <form method="post" action="/admin/logout"><button type="submit">Sign out</button></form>
+</header>
+<main>
+  <p class="banner" id="banner" role="alert"></p>
+  <div class="overall" id="overall"><span class="badge s-unknown">LOADING</span><strong>Overall</strong></div>
+  <div id="sections"></div>
+  <p class="notes" id="notes"></p>
+</main>
+<footer>Read-only. Refreshes every 15 s; the server re-checks at most every 10 s.</footer>
+
+<script>
+(function () {
+  "use strict";
+  var REFRESH_MS = 15000;
+  var LABELS = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "UNKNOWN", "n/a": "N/A" };
+  var TITLES = [
+    ["bus", "Bus (NATS JetStream)"],
+    ["qdb_writer", "QuestDB writer"],
+    ["binance_collectors", "Binance collectors"],
+    ["fabric_shipper", "Fabric shipper"],
+    ["qdb_retention", "QuestDB retention (oldest partition per table)"],
+    ["fabric", "Fabric"],
+    ["collectors", "Collectors (depth streams)"],
+    ["kql", "KQL database"],
+    ["autotraders", "Autotraders"],
+    ["cron", "Cron jobs (exports, daily trade reports)"],
+    ["app", "Web app and dependencies"],
+    ["units", "systemd units (ctrader-*)"]
+  ];
+  var button = document.getElementById("refresh");
+  var banner = document.getElementById("banner");
+  var lastChecked = null, timer = null;
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function cls(status) { return "badge s-" + (status === "n/a" ? "na" : (LABELS[status] ? status : "unknown")); }
+  function badge(status) { return el("span", cls(status), LABELS[status] || "UNKNOWN"); }
+  function fmt(value) {
+    if (value === null || value === undefined) return "-";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+  function card(entry, skip) {
+    var details = el("details", "item");
+    var summary = el("summary");
+    summary.appendChild(badge(entry.status));
+    summary.appendChild(el("span", "name", entry.name));
+    summary.appendChild(el("span", "detail", entry.detail));
+    details.appendChild(summary);
+    var list = el("dl");
+    Object.keys(entry).forEach(function (key) {
+      if (key === "name" || key === "status" || key === "detail" || (skip && skip[key])) return;
+      list.appendChild(el("dt", null, key));
+      list.appendChild(el("dd", null, fmt(entry[key])));
+    });
+    details.appendChild(list);
+    return details;
+  }
+  function section(title, entries) {
+    var box = el("section");
+    box.appendChild(el("h2", null, title));
+    var items = el("div", "items");
+    if (!entries.length) items.appendChild(el("p", "empty", "Nothing found."));
+    entries.forEach(function (entry) { items.appendChild(entry); });
+    box.appendChild(items);
+    return box;
+  }
+  function render(data) {
+    var overall = document.getElementById("overall");
+    overall.textContent = "";
+    overall.appendChild(badge(data.overall));
+    overall.appendChild(el("strong", null, "Overall: " + (LABELS[data.overall] || "UNKNOWN")));
+    var root = document.getElementById("sections");
+    root.textContent = "";
+    var s = data.sections || {};
+    TITLES.forEach(function (pair) {
+      var key = pair[0], value = s[key];
+      if (value === undefined) return;
+      var entries = [];
+      if (Array.isArray(value)) {
+        value.forEach(function (v) { entries.push(card(v)); });
+      } else {
+        entries.push(card(value, { streams: 1, jobs: 1, service: 1, sources: 1 }));
+        if (value.service) entries.push(card(value.service));
+        (value.streams || []).forEach(function (v) { entries.push(card(v)); });
+        (value.jobs || []).forEach(function (v) { entries.push(card(v)); });
+        if (value.sources) {
+          entries.push(card({ name: "cron sources", status: "n/a",
+                              detail: value.sources.length + " file(s) checked",
+                              files: value.sources }));
+        }
+      }
+      root.appendChild(section(pair[1], entries));
+    });
+    document.getElementById("notes").textContent =
+      (data.notes && data.notes.length) ? "Notes: " + data.notes.join("; ") : "";
+    lastChecked = data.checked_at ? new Date(data.checked_at) : null;
+    document.getElementById("checked").textContent =
+      "Checked at " + (lastChecked ? lastChecked.toISOString().replace("T", " ").slice(0, 19) + " UTC" : "?");
+    tick();
+  }
+  function tick() {
+    if (!lastChecked) return;
+    var secs = Math.max(0, Math.round((Date.now() - lastChecked.getTime()) / 1000));
+    document.getElementById("age").textContent = "(" + secs + " s ago)";
+  }
+  function load() {
+    button.disabled = true;
+    fetch("/admin/api/status", { credentials: "same-origin", cache: "no-store" })
+      .then(function (response) {
+        if (response.status === 401) {
+          location.replace("/admin/login");
+          throw new Error("signed out");
+        }
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        banner.style.display = "none";
+        render(data);
+      })
+      .catch(function (error) {
+        banner.textContent = "Could not load the status (" + error.message +
+          "). Showing the last result; retrying in 15 s.";
+        banner.style.display = "block";
+      })
+      .then(function () {
+        button.disabled = false;
+        clearTimeout(timer);
+        timer = setTimeout(load, REFRESH_MS);
+      });
+  }
+  button.addEventListener("click", load);
+  setInterval(tick, 1000);
+  load();
+})();
+</script>
+</body>
+</html>

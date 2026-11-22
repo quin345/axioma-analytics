@@ -1,6 +1,6 @@
 # System status page: permissions and operations
 
-`/status` and `/api/status` (README "System status") run inside the web app, so
+`/api/status` (README "System status"; page at `/admin/status` in the admin app) runs inside the web app, so
 everything they read is read as the gunicorn user **`axioma`** under the
 `axioma.service` sandbox (`NoNewPrivileges=true`, `PrivateTmp=true`,
 `ProtectSystem=full`; no `ProtectHome`, no `RestrictAddressFamilies`, no

@@ -10,9 +10,11 @@ import os
 import secrets
 import socket
 import time
+from datetime import datetime, timezone
 from functools import wraps
 
-from flask import Flask, abort, redirect, render_template_string, request, session, url_for
+from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
+                   session, url_for)
 
 from . import auth, ctrader_oauth, token_store
 
@@ -20,6 +22,9 @@ log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
 ROUTE_PREFIX = {"collector": "/data-collector", "autotrade": "/auto-trade"}
 LABEL = {"collector": "collector", "autotrade": "autotrade"}
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATUS_UPSTREAM = "http://127.0.0.1:8000/api/status"
+STATUS_TIMEOUT_S = 10
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin</title>
 <body style="font-family:sans-serif;max-width:40rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
@@ -36,6 +41,7 @@ DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Token stores</h1
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
 <p><a href="/data-collector/start"><button>Connect collector</button></a>
 <a href="/auto-trade/start"><button>Connect autotrade</button></a></p>
+<p><a href="/admin/status">System status</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected: {{ consumer }}</h1>
 <p>Store: {{ store }}<br>Expires: {{ s.expires_at }} ({{ s.days_left }} days)<br>Obtained: {{ s.obtained_at }}</p>
@@ -52,6 +58,10 @@ def create_app(config: dict | None = None) -> Flask:
         "http": None,
         "clock": time.time,
         "limiter": None,
+        "status_key_file": os.environ.get("AXIOMA_STATUS_PROXY_KEY", "/etc/axioma/status_proxy.key"),
+        "status_secret": None,
+        "status_http": None,
+        "status_url": STATUS_UPSTREAM,
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -63,6 +73,14 @@ def create_app(config: dict | None = None) -> Flask:
     app.config.update(SESSION_COOKIE_NAME="axioma_admin", SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                       PERMANENT_SESSION_LIFETIME=8 * 3600)
+    status_secret = cfg["status_secret"]
+    if status_secret is None:
+        try:
+            with open(cfg["status_key_file"]) as f:
+                status_secret = f.read().strip()
+        except OSError:
+            log.warning("status proxy key unreadable; /admin/api/status will report unknown")
+            status_secret = ""
     limiter = cfg["limiter"] or auth.RateLimiter(clock=cfg["clock"])
     clock = cfg["clock"]
 
@@ -117,6 +135,38 @@ def create_app(config: dict | None = None) -> Flask:
         stores = [(c, token_store.store_summary(token_store.store_path(c, cfg["token_dir"])))
                   for c in token_store.CONSUMERS]
         return render_template_string(DASH_HTML, stores=stores)
+
+    def status_failure(reason: str) -> dict:
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return {"checked_at": now, "overall": "unknown", "sections": {},
+                "notes": [f"status unavailable: {reason}"]}
+
+    @app.get("/admin/status")
+    @login_required
+    def status_page():
+        return send_from_directory(STATIC_DIR, "status.html")
+
+    @app.get("/admin/api/status")
+    def status_api():
+        if not session.get("admin_user"):
+            return jsonify(error="login required"), 401
+        if not status_secret:
+            return jsonify(status_failure("proxy key missing"))
+        try:
+            http = cfg["status_http"]
+            if http is None:
+                import requests
+                http = requests
+            resp = http.get(cfg["status_url"], headers={"X-Status-Proxy": status_secret},
+                            timeout=STATUS_TIMEOUT_S)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                raise ValueError("bad payload")
+        except Exception as e:
+            log.warning("status proxy failed class=%s", type(e).__name__)
+            return jsonify(status_failure(type(e).__name__))
+        return jsonify(payload)
 
     def make_flow(consumer: str):
         key = f"oauth_state_{consumer}"
