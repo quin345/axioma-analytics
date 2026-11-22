@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Operations runbook
+- Owner asked for instructions to add symbols to the Binance and cTrader collectors, switch a bot off and change a bot's symbol. Written as `docs/OPERATIONS.md` from the live unit and config files.
+
 ### Terminal selectors are real dropdowns
 - Owner: "fix the selector". The instrument and asset-class controls were click-to-cycle boxes with a chevron; with 10 instruments and same-named BTCUSD/XAUUSD rows on different brokers they were unusable. Now listbox dropdowns (`terminal/src/sections/Dropdown.tsx`): grouped cTrader / Binance USD-M, broker · account shown, stale (> 7 d) and historical entries dimmed, keyboard support (arrows, Home/End, Enter, Escape, type-ahead). `MarketActions` has `selectSymbol`/`selectAssetClass` instead of `cycle*`. Verified with a headless browser against mocked data (open, pick, keyboard, Escape, class filter); `tsc` and `pnpm build` clean. Limits: no search box; the popover closes on scroll or resize.
 

@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 01:10 UTC
+Last updated: 2026-11-22 02:40 UTC
 
 ---
 
@@ -178,4 +178,5 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 | Lead-lag / Binance factors | `research/leadlag/INTERPRETATION.md`, `research/binance1m/FINDINGS.md`, `research/binance_wide/FINDINGS.md`, `research/binance_wide/PREREGISTRATION.md` |
 | Historical cTrader ticks | `tools/ctrader_backfill/README.md` |
 | Data platform design and migration plan | `docs/DATA_PLATFORM.md` |
+| Add/remove collector symbols, stop a bot, change a bot's symbol | `docs/OPERATIONS.md` |
 | Working rules | `CLAUDE.md` |
