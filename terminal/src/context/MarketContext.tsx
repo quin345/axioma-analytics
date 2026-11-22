@@ -1,12 +1,15 @@
 import { createContext, useContext } from "react";
-import type { AssetClassCount, InstrumentPair, SeriesPoint } from "../api/types";
+import type { AssetClassCount, Instrument, InstrumentPair, SeriesPoint } from "../api/types";
 import type { Summary } from "../lib/metrics";
 
 export interface MarketActions {
   setTab: (tab: string) => void;
   setWindow: (windowKey: string) => void;
-  cycleAssetClass: () => void;
-  cycleSymbol: () => void;
+  // Pick an instrument by its key (see lib/instrument.keyOf).
+  selectSymbol: (key: string) => void;
+  // Pick a canonical class, or null for "all". Keeps the selected instrument
+  // when it is still in the class, else selects the first one in it.
+  selectAssetClass: (assetClass: string | null) => void;
   run: () => void;
 }
 
@@ -37,6 +40,11 @@ export interface Market {
   refreshKey: number;
   // Display decimals for the selected instrument's prices.
   priceDecimals: number;
+  // The instruments in the selected class, server-ordered, and the key of the
+  // selected one. `symbolsStatus` is "loading" until the list arrives.
+  instruments: Instrument[];
+  selectedKey: string | null;
+  symbolsStatus: "loading" | "error" | "ready";
   // The selected canonical class, or null for "all".
   assetClass: string | null;
   // Every canonical class and its collected-instrument count, server-ordered.
@@ -52,7 +60,7 @@ export interface Market {
 const noop = () => {};
 
 const defaultMarket: Market = {
-  actions: { setTab: noop, setWindow: noop, cycleAssetClass: noop, cycleSymbol: noop, run: noop },
+  actions: { setTab: noop, setWindow: noop, selectSymbol: noop, selectAssetClass: noop, run: noop },
   symbolLabel: "—",
   symbolId: null,
   broker: null,
@@ -66,6 +74,9 @@ const defaultMarket: Market = {
   live: false,
   refreshKey: 0,
   priceDecimals: 2,
+  instruments: [],
+  selectedKey: null,
+  symbolsStatus: "loading",
   assetClass: null,
   assetClasses: [],
   windowMinutes: 240,
