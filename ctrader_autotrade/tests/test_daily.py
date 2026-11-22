@@ -415,3 +415,13 @@ def test_binance_instance_reports_its_data_venue(tmp_path):
     idx = daily.write_index(tmp_path / "rep", a.settings, NOW, None)
     assert idx["symbols"] == ["BTCUSD"] and idx["data_symbols"] == {"BTCUSD": "BTCUSDT (Binance)"}
     a.j.close()
+
+
+def test_broker_field_from_newest_real_run():
+    import sqlite3
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, broker TEXT)")
+    assert daily._broker_field(c) is None
+    c.executemany("INSERT INTO runs (broker) VALUES (?)", [("demo/icmarketssc",), ("sim/x",), ("none/?",)])
+    assert daily._broker_field(c) == "icmarketssc"
+    assert daily._broker_field(None) is None
