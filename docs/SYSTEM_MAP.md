@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-21 23:45 UTC
+Last updated: 2026-11-22 00:30 UTC
 
 ---
 
@@ -47,7 +47,7 @@ flowchart LR
 | `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
 | `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
 | `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
-| `axioma` | Flask webapp (terminal, /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
+| `axioma` | Flask webapp (terminal with two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
 All services run from the **main checkout** `/root/axioma-analytics` (never from a worktree).
@@ -130,9 +130,9 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Platform P7c research loaders | `research/common/fabric.py`; leadlag, binance_wide, binance1m read Fabric for data > 20 h old (`AXIOMA_RESEARCH_SOURCE`, `--live-source`) | merged | gate: 49/49 loader windows identical; D10 frozen extract (349 MB, manifest `research/binance_wide/FROZEN_MANIFEST.json`), `DEVIATION_fabric.md` | rerun `research/common/equiv_check.py` once Fabric has `bn_book_l5` and icmarketssc agg_dom history |
 | Platform P7d bars + webapp | export_flat dual sink SQLite + Fabric `bars.*`; optional QuestDB/Fabric depth sources (`EXPORT_FLAT_SOURCE`, `WEBAPP_RAW_SOURCE`, default Kusto) | merged, dual sink live | gate: re-export of 2026-11-12 and 11-19 equal to SQLite (0 cells differ) | switch sources to QuestDB after P5 |
 | Platform P6 bots on QuestDB | `qdb_source.py`, `[data] source = kql|questdb|auto`, `shadow = "questdb"` → journal table `data_parity`, `autotrade qdb-check` | merged; shadow on ax1m, ax5m, ax15m, ax30m, ax1h (restarted when flat, 2026-11-21 ~19:05) | BTCUSD parity 149/149 buckets equal (18:19–18:44) | gate: 100 % parity ≥ 3 trading days incl. a full XAUUSD session; then `source = "auto"` ax1m → ax5m → rest |
-| Platform P10 Eventhouse | decision D4: keep `dom_ctrader` (KQL bots, warm-up beyond 23 h, fallback for `auto`) | decided | revisit after 30 days of `market.ct_depth` ≡ `agg_dom` (≈ 2026-12-21) | owner |
+| Platform P10 Eventhouse | owner 2026-11-21: retire the Eventhouse once everything is set (bots, webapp, export, research, collectors off Kusto); deleting the Fabric items needs a final owner OK | planned | checklist in the 2026-11-24 gate review | — |
 | Platform P8 status | data-platform sections in `webapp/status.py` (`RETENTION_ENFORCED = True`) | merged, live | — | — |
-| Platform P9 QuestDB 24 h | every QuestDB table HOUR TTL 23 WAL; `dataplane-qdb-retention.timer` (every 10 min, drops only hours Fabric holds); `ct_tick`/`ct_backfill_log` dropped (Fabric only; backfill resolves `BACKFILL_QDB` to off) | **done 2026-11-21 23:22**, `check_p9` PASS | `*_old` rollback copies of the 15 recreated tables kept until 2026-11-22 ≥ 21:00, then `qdb_retention --drop-table <t>_old` | last condition: bots fine for a week (to 2026-11-28) |
+| Platform P9 QuestDB hot store | **48 h** (owner 2026-11-21, supersedes 24 h): every hot table HOUR TTL 47 WAL, source of truth `dataplane/p9.py` `QDB_RETENTION_HOURS`; `dataplane-qdb-retention.timer` keeps 47 h and drops only hours Fabric holds; `ct_tick`/`ct_backfill_log` Fabric only | done; 48 h live since 2026-11-21 23:55 (fills back to 48 h by ≈ 11-23) | `*_old` rollback copies kept until 2026-11-22 ≥ 21:00 | bots fine for a week (to 2026-11-28) |
 | Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | D1–D10 approved 2026-11-21; P0 verify + P2 bus running |
 
 ## 7. Branches and merge order
