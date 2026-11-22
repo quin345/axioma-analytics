@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### ETHUSD on the Binance-signal bots; signal and execution decoupled
+- Merged `feat/bn-multi-symbol` (multi-symbol Binance signals and the `[signal]` table, so signal data is independent of the trading account). Full suite: 505 passed, 1 skipped.
+- `ax5m-bn` and `ax1m-bn` now trade BTCUSD and ETHUSD on the `.env` demo account. Signals: BTCUSDT and ETHUSDT from QuestDB. Probe: ETHUSD resolves (id 10029). Data check: 180 of 180 buckets per symbol, no gaps. ETHUSD spread is about 17.9 bp against 0.85 bp for BTCUSD, so the spread guard will matter.
+- Restarted both flat at 05:30 UTC, with warm-up complete and both symbols subscribed.
+- Still open: cron report lines for `ax1m-bn` (owner install); the cTrader ETH symbol is not collected, which is fine because signals are Binance.
+
 ### Access token timing recorded
 - Owner added `obtained_at_epoch=1793620496` (2026-11-02 11:54:56 UTC) beside `access_token_expires_in=2628000` in `ctrader_autotrade/.env` and both live collector env files. The access token is therefore expected to expire around 2026-12-02 21:54 UTC. The values are not recorded here.
 
