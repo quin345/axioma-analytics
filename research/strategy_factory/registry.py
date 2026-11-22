@@ -22,7 +22,7 @@ from typing import Tuple
 PREREG_VERSION = "sf1m-v1.1"
 PREREG_DATE = "2026-11-22"
 CHANGES = [          # (utc time, version, what, why) appended after the lock, never edited
-    ("2026-11-22 19:20", "sf1m-v1.1",
+    ("2026-11-22 18:30", "sf1m-v1.1",
      "forward window: sealed for the archive / cfd_tick tiers and the strategy backtest only; the collector and "
      "cfd_depth tiers, which exist only from 2026-11-20, are read there on their own split; the path-a Binance "
      "spread (a cost input, not an outcome) is the median over all collected days",

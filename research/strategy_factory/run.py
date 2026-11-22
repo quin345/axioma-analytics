@@ -22,6 +22,7 @@ from . import sources as SRC
 from . import strategy as ST
 
 DRY_DEFAULT_DAY = "2026-11-18"     # inside the test window; one day is far below every minimum sample
+DRY_LATE_END = "2026-11-21"       # dry runs read the late tiers on 2026-11-20 .. 21 only (bounded)
 
 
 def _git_commit():
@@ -93,7 +94,7 @@ def run(symbol, start=None, end=None, dry_run=False, source=None, download=True,
     say = log or (lambda *a: None)
     say(f"run {run_id}: {symbol} {start} .. {end} (prereg: {detail})")
     src = sources if sources is not None else SRC.load_all(symbol, start, end, source=source, download=download,
-                                                          log=log, late_end=late_end if not dry_run else DRY_DEFAULT_DAY)
+                                                          log=log, late_end=late_end if not dry_run else DRY_LATE_END)
     F = FE.build(src, symbol)
     seg = FE.segments(F)
     late = FE.build(src["late"], symbol) if src.get("late") else None

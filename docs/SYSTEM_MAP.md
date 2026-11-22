@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 10:15 UTC
+Last updated: 2026-11-22 18:45 UTC
 
 ---
 
@@ -37,6 +37,7 @@ flowchart LR
 |---|---|---|---|---|
 | `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub **and** the bus (`SINK=both` since 2026-11-21 18:19, P5 parallel run) | `/root/data-mining-project/collector/` (`bus_sink.py`) | Kusto `agg_dom` (icmarketssc/41); QuestDB `ct_depth`/`ct_spot`; Fabric `market.ct_depth` | running |
 | `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth, same as XAUUSD (`SINK=both` since 18:19) | same | `agg_dom` (icmarketssc/10026); `ct_depth`/`ct_spot` | running |
+| `ctrader-collector@icmarketssc-48449283-{XAUUSD,BTCUSD}` | Second icmarketssc account (48449283, live login; BTCUSD symbol 114) depth, same collector code | `ctrader_collector/` | QuestDB / Fabric `ct_depth`, `ct_spot` (48449283/114 since 2026-11-22 05:20; XAUUSD from the 2026-11-22 23:00 reopen) | running |
 | `binance-collector@{XAUUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` (XAGUSDT, PAXGUSDT stopped and disabled 2026-11-21; their history stays in Fabric) | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | the bus only (`SINK=bus`, since 2026-11-21 18:13) | running |
 | `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running |
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
@@ -70,8 +71,9 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
 | QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_book_l5` (top 5 levels, a row only when they change; HOUR partitions, TTL 23 h), `bn_depth_snapshot` (top 5 levels per side), `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); every collected symbol, XAUUSDT included, has this shape: top 5 levels + trades; `bn_depth_update` and `bn_book_l2` are no longer written (old tables age out); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | binance collectors, tick backfill, trade-warehouse sync | research, scorecard, execution report |
 | Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
-| Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache` (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
-| Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution` | reports, plots, CSVs | research runs | owner |
+| Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache`, `research/strategy_factory/cache` (new archive downloads: BTCUSDT/ETHUSDT bookDepth, metrics, ETHUSDT klines; Fabric chunk cache) (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
+| Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
+| Strategy catalog | `research/strategy_catalog/` (committed): one folder per strategy `SYMBOL-strat-name` (card.json, card.md, family_stub.toml) + `INDEX.md` | strategies, research results, verdicts | `research/strategy_factory` runs | autotrade deployment (owner, admin page later) |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
 **Host capacity (2026-11-21 13:46, after commit batching, with ETHUSDT):** load ≈ 12.5 on 8 cores (was ≈ 20), QuestDB ≈ 4.2 cores (was ≈ 6), CPU pressure ≈ 45 % (was 78 %), ≈ 2.7 k QuestDB commits/min (was ≈ 12 k). Writer visibility 20–280 ms in steady state. The 2-minute stalls came from the BTCUSDT collector being throttled at `CPUQuota=50%` (publisher fell 230 k msgs behind in bursts); fixed by the 150 % drop-in and pipelined acks. Remaining levers: P3 cutover (ends the direct double write, ≈ 45 % of commits); QuestDB log level ERROR + docker log rotation (log ≈ 14 GB/day, 6 GB now; 516 GB free); P9 hourly partitions.
@@ -90,6 +92,7 @@ All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (informat
 | ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
 | ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
 | **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance** data (BTCUSDT for BTCUSD, ETHUSDT for ETHUSD); trades BTCUSD and ETHUSD on the same demo account | 100 | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | running since 2026-11-21 09:13 (unit `ctrader-autotrade-5m-bn`); tradable from ~13:35 UTC (warm-up), full z-window 16:35 |
+| **ax15m-bn** | 15m | `poc_reversion_4h` on **Binance XAUUSDT** data; trades **XAUUSD** on the demo account | see its config | does a Binance-sourced 15-minute signal match ax15m on XAUUSD? | running since 2026-11-22 11:44, deployed via the admin page (unit `ctrader-autotrade-ax15m-bn`, config `config.ax15m-bn.toml` installed by the deploy helper, not in the repo); not yet in the trades-report cron |
 | **ax1m-bn** | 1m | `poc_reversion_1h` (= ax1m) on **Binance** data (BTCUSDT for BTCUSD, ETHUSDT for ETHUSD); trades BTCUSD and ETHUSD on the same demo account | 500 | does a Binance-sourced 1-minute signal beat the CFD-sourced ax1m (BTCUSD)? | running since 2026-11-22 04:52, restarted for ETHUSD 05:30 (unit `ctrader-autotrade-1m-bn`); cron trades-report lines NOT yet installed (owner step) |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
@@ -114,6 +117,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
 | Binance 5-minute screen | 21 pre-registered hypotheses on 5 min bars of our collector data (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT) | merged (`research/binance5m/`, `run_screen_binance5m.py`) | refuses until 10 full UTC days exist; first valid run 2026-12-02; findings stub `docs/findings-bn5m-screen.md` |
 | Wide Binance hypotheses | 59 pre-registered hypotheses, 10 families, 11 months of CFD ticks | merged (`research/binance_wide/`) | done: Binance predicts next-minute CFD **activity and volatility**, not direction; reopen gaps track the perp but nothing tradeable | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
+| 1m strategy factory | Per symbol (XAUUSDT, BTCUSDT, ETHUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> strategy `SYMBOL-strat-name` with backtest on Binance taker and cTrader CFD costs -> catalog | `research/strategy-factory-1m` (not merged) | phase 1 done: pre-registration sf1m-v1.1 locked (`research/strategy_factory/prereg.lock`), framework + 22 tests, data inventory `docs/STRATEGY_FACTORY_DATA.md`, dry runs only (no outcome computed) | phase 2: one real run per symbol; collector L2 and BTCUSD-CFD hypotheses refused until 70 valid days (about 2027-01-30) |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done; topped up daily at 03:23 UTC | — |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
@@ -139,7 +143,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: none. Next: P5 gate + cutover (d), P6 gate + `source = "auto"`, drop P9 `*_old` on 2026-11-22 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: `research/strategy-factory-1m` (research only, no service impact). Next: P5 gate + cutover (d), P6 gate + `source = "auto"`, drop P9 `*_old` on 2026-11-22 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
@@ -180,6 +184,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 | Flat export | `docs/flat-export.md` |
 | Status page | `docs/system-status.md` |
 | Research pipeline | `research/README.md` |
+| 1-minute strategy factory and catalog | `research/strategy_factory/README.md`, `research/strategy_factory/PREREGISTRATION.md`, `docs/STRATEGY_FACTORY_DATA.md`, `research/strategy_catalog/INDEX.md` |
 | Binance collector | `binance_collector/README.md`, `binance_collector/SCHEMA.md` |
 | Lead-lag / Binance factors | `research/leadlag/INTERPRETATION.md`, `research/binance1m/FINDINGS.md`, `research/binance_wide/FINDINGS.md`, `research/binance_wide/PREREGISTRATION.md` |
 | Historical cTrader ticks | `tools/ctrader_backfill/README.md` |

@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### 1-minute strategy factory, phase 1: pre-registration, framework, data inventory (branch `research/strategy-factory-1m`)
+- Owner request: per symbol (XAUUSDT, ETHUSDT, BTCUSDT) 20 hypotheses on 1-minute bars, top 3, a strategy named `SYMBOL-strat-name`, a catalog visible to the deployment side.
+- Pre-registration committed before any outcome: `research/strategy_factory/registry.py` + `PREREGISTRATION.md`, lock `prereg.lock` (sf1m-v1, then amendment sf1m-v1.1 at 18:30 UTC before any run: the forward window from 2026-11-20 is sealed for the archive and CFD-tick tiers and the backtest only, because the collector tiers exist only there). 15 shared core hypotheses, 3 collector L1/L2, 2 symbol-specific (cTrader cross-venue for XAUUSDT / BTCUSDT, BTC cross-asset for ETHUSDT).
+- Protocol: fixed split discovery 2025-12-11..2026-07-31 / validation 08-02..09-30 / test 10-02..11-19; minimum 40/15/15 valid days (70 on their own split for late tiers); partial block IC with day clusters + HAC; Simes + BH q 0.10; validation veto; best direction survivor first; NO EDGE rule; roles direction / confirm / filter / size; costs Binance taker 4.5 bp per side and icmarketssc CFD (XAUUSD from ct_tick, BTCUSD 0.84 bp, ETHUSD 17.6 bp from the journals).
+- Framework `research/strategy_factory/` (reuses binance_wide.archive / stats, common.fabric, binance5m.bars), CLI `python -m research.strategy_factory run --symbol S [--dry-run]`, 22 tests on synthetic data; empty catalog `research/strategy_catalog/INDEX.md`. Dry runs on one day for each symbol: machinery only, no IC computed.
+- Data finding: collector L1/L2 history is 1-2 days (Fabric `market.bn_*` from 2026-11-20/21) and the BTCUSD CFD depth about 2.5 days, so L01-L03 and BTCUSDT X01/X02 are refused until about 2027-01-30. Archive history (klines, index, premium, bookDepth, metrics) and XAUUSD ct_tick cover 2025-12-11..2026-11-19. ETHUSDT has no cTrader stream; ETHUSD costs about 17.6 bp per round trip in the journals. Details: `docs/STRATEGY_FACTORY_DATA.md`.
+- SYSTEM_MAP: added ax15m-bn (deployed 11:44 via the admin page, Binance XAUUSDT -> XAUUSD, 15m) and the 48449283 collectors, which were running but not listed.
+
 ### Strategy catalog and deploy page; per-account tokens live
 - Per-account token store migrated (07:35 UTC): `/etc/axioma/tokens/accounts/48664595.json` (demo, login 10112539) and `48449283.json` (live, login 6176637). The account-listing call worked against the real cTrader server. One daily `token-refresh-accounts.timer` replaces the two per-consumer timers (disabled).
 - All seven bots now run the stop-mode code. The last one, ax1m-bn, was restarted flat at 07:59:22 UTC.

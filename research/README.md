@@ -203,6 +203,13 @@ pick): gross, Binance taker (half the Binance spread each way + 4.5 bp fee each 
 tier) and ax5m-bn on the CFD (0.91 bp per round trip, the cTrader BTCUSD spread of the account the bots
 trade; Binance prices stand in for the CFD's, so indicative only).
 
+## 1-minute strategy factory (`strategy_factory/`)
+
+One run per symbol (XAUUSDT, ETHUSDT, BTCUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> a strategy
+`SYMBOL-strat-name` with a backtest on Binance taker and cTrader CFD costs -> a card in `strategy_catalog/`.
+Pre-registration `strategy_factory/PREREGISTRATION.md` (locked), usage and layout `strategy_factory/README.md`,
+data limits `docs/STRATEGY_FACTORY_DATA.md`. CLI: `python -m research.strategy_factory run --symbol BTCUSDT [--dry-run]`.
+
 ## Publishing to the webapp (`/research/`)
 
 `studies/build_report.py` writes a static site to `research/site/` (gitignored): `index.html`,

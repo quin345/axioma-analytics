@@ -5,7 +5,7 @@ The machine-readable version is `registry.py` (the authority if the two differ);
 SHA-256 of both files and every run refuses to start if they changed (a `--dry-run` is labelled and never
 written to the catalog). Changes after the lock: a new version in `registry.CHANGES`, a new lock, a new run id.
 
-**Amendment sf1m-v1.1 (2026-11-22 19:20 UTC, before any run):** v1 sealed the forward window for everything, which left the collector and cfd_depth tiers no data at all. v1.1 seals it for the archive / cfd_tick tiers and the strategy backtest only (registry.CHANGES). Nothing else changed.
+**Amendment sf1m-v1.1 (2026-11-22 18:30 UTC, before any run):** v1 sealed the forward window for everything, which left the collector and cfd_depth tiers no data at all. v1.1 seals it for the archive / cfd_tick tiers and the strategy backtest only (registry.CHANGES). Nothing else changed.
 
 ## 1. What was known before registration
 

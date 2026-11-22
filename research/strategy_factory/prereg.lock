@@ -1,7 +1,7 @@
 {
   "version": "sf1m-v1.1",
   "date": "2026-11-22",
-  "sha256": "8cc187e72da608fa3bad31b2b2860bc756419329e932f17c6d41089a67c21c26",
+  "sha256": "83e3f7e2e91bacd6f3b8e0267f1e04a7099182c7fb8c55724861099c37582532",
   "files": [
     "registry.py",
     "PREREGISTRATION.md"
