@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 19:00 UTC
+Last updated: 2026-11-22 19:30 UTC
 
 ---
 
@@ -73,7 +73,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
 | Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache`, `research/strategy_factory/cache` (new archive downloads: BTCUSDT/ETHUSDT bookDepth, metrics, ETHUSDT klines; Fabric chunk cache) (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
-| Strategy catalog | `research/strategy_catalog/` (committed): one folder per strategy `SYMBOL-strat-name` (card.json, card.md, family_stub.toml) + `INDEX.md` | strategies, research results, verdicts | `research/strategy_factory` runs | autotrade deployment (owner, admin page later) |
+| Strategy catalog | `research/strategy_catalog/` (committed): one folder per strategy `SYMBOL-strat-name` (card.json, card.md, family_stub.toml) + `INDEX.md` | strategies, research results, verdicts | `research/strategy_factory` runs | autotrade deployment (owner); read-only admin pages `/admin/research` (list) and `/admin/research/<name>` (card + family_stub.toml, no deploy button; code in this branch, live after merge and an admin restart) |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
 
 **Host capacity (2026-11-21 13:46, after commit batching, with ETHUSDT):** load ≈ 12.5 on 8 cores (was ≈ 20), QuestDB ≈ 4.2 cores (was ≈ 6), CPU pressure ≈ 45 % (was 78 %), ≈ 2.7 k QuestDB commits/min (was ≈ 12 k). Writer visibility 20–280 ms in steady state. The 2-minute stalls came from the BTCUSDT collector being throttled at `CPUQuota=50%` (publisher fell 230 k msgs behind in bursts); fixed by the 150 % drop-in and pipelined acks. Remaining levers: P3 cutover (ends the direct double write, ≈ 45 % of commits); QuestDB log level ERROR + docker log rotation (log ≈ 14 GB/day, 6 GB now; 516 GB free); P9 hourly partitions.

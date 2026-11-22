@@ -7,7 +7,8 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 * Pre-registration: PREREGISTRATION.md (prose) and registry.py (authority), pinned by prereg.lock
   (sf1m-v1.1). A real run refuses to start if either file changed.
 * Data inventory and history limits: docs/STRATEGY_FACTORY_DATA.md.
-* Catalog: research/strategy_catalog/INDEX.md.
+* Catalog: research/strategy_catalog/INDEX.md. Also visible read-only in the admin app: /admin/research (list) and
+  /admin/research/NAME (card, family_stub.toml); no deploy button (admin_app/research_pages.py).
 
 ## Layout
 

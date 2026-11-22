@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Research catalog visible in the admin app, read-only (branch `research/strategy-factory-1m`)
+- New `admin_app/research_pages.py` and two login-protected GET routes in `admin_app/app.py`: `/admin/research` (table of index.json: grade colour, primary cost path, test trades and net bp, top 3 with roles, bot gaps) and `/admin/research/<name>` (run, data window, pre-registration hash, verdict, bot gaps, top 3, parameters, backtest incl. 90% CI for both cost paths, 20 hypotheses, unknown keys as JSON, family_stub.toml). Dashboard links to it. No write route, no deploy button; deployment still goes through the family registry / deploy page.
+- `<name>` must match the folder pattern and resolve inside the catalog dir (config key `research_dir`, default `research/strategy_catalog`), else 404. Additive: `deploy*.py` untouched so `feat/poc-family-deploy` merges cleanly. Tests: `admin_app/tests/test_research.py`.
+
 ### 1-minute strategy factory, phase 2: three real runs, all NOT DEPLOYABLE (branch `research/strategy-factory-1m`)
 - Runs under lock sf1m-v1.1 (sha256 83e3f7e2e91b, verified by each run), one run per symbol, no reruns, no code changes. 233 s to 262 s each; the catalog index is rebuilt from the card folders, so the two concurrent runs could not lose a card.
 - XAUUSDT-rng60-rev1: direction C04 range_reversal_60m (h 15), confirm C01 reversal_1m, journal C11. entry_z 1.0. Test, CFD path: 3161 trades, gross +0.55 / net -1.16 bp per trade (90% lower bound -1.43); validation net -1.03. NOT DEPLOYABLE.

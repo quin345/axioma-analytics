@@ -21,7 +21,7 @@ from functools import wraps
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
 
-from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, token_store
+from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, research_pages, token_store
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -56,7 +56,7 @@ DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrade
 {% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
 <p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a> |
-<a href="/admin/catalog">Strategy catalog (deploy)</a></p>
+<a href="/admin/catalog">Strategy catalog (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
 <table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
@@ -130,6 +130,7 @@ def create_app(config: dict | None = None) -> Flask:
         "qdb_query": None,            # deploy.qdb_query stand-in (tests): sql -> rows
         "catalog_dir": None,          # default: deploy/catalog of the repo
         "streams": None,              # default: deploy/ctrader_streams.toml
+        "research_dir": None,         # default: research/strategy_catalog of the repo (read-only pages)
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -388,6 +389,21 @@ def create_app(config: dict | None = None) -> Flask:
         return render_template_string(deploy_pages.DEPLOY_HTML, t=t, form=form, errors=errors, accounts=accounts,
                                       choices=choices, rows=range(1, deploy.FORM_ROWS + 1),
                                       csrf=csrf_token()), status
+
+    # ---- research strategy catalog (research_pages.py; read-only, no deploy) ----
+    @app.get("/admin/research")
+    @login_required
+    def research_list():
+        return render_template_string(research_pages.LIST_HTML,
+                                      rows=research_pages.list_rows(research_pages.catalog_root(cfg["research_dir"])))
+
+    @app.get("/admin/research/<name>")
+    @login_required
+    def research_card(name):
+        got = research_pages.load_card(research_pages.catalog_root(cfg["research_dir"]), name)
+        if got is None:
+            abort(404)
+        return render_template_string(research_pages.DETAIL_HTML, **research_pages.detail_context(name, *got))
 
     @app.get("/admin/catalog")
     @login_required
