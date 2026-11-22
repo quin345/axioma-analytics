@@ -10,7 +10,7 @@ first, KQL fallback per slot) instead of KQL. Times are UTC. Config change merge
 | ax5m | `ctrader-autotrade` | kql (QuestDB in shadow) | auto | 2026-11-22 02:12:54 |
 | ax15m | `ctrader-autotrade-15m` | kql (QuestDB in shadow) | auto | 2026-11-22 02:12:55 |
 | ax30m | `ctrader-autotrade-30m` | kql (QuestDB in shadow) | auto | 2026-11-22 02:12:56 |
-| ax1h | `ctrader-autotrade-1h` | kql (QuestDB in shadow) | auto | pending: not flat at the 02:12 to 03:42 window; restart when flat (see CHANGELOG for the time) |
+| ax1h | `ctrader-autotrade-1h` | kql (QuestDB in shadow) | auto | 2026-11-22 04:20:28 (not flat at 02:12; restarted by the flat-restart helper once flat) |
 | ax5m-bn | `ctrader-autotrade-5m-bn` | n/a | questdb_binance (Binance BTCUSDT) | live from its first start, before 2026-11-21 18:05 |
 
 Notes:
