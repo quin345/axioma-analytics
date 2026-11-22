@@ -4,6 +4,7 @@ import {
   fetchActivityByHour,
   fetchAssetClasses,
   fetchBook,
+  fetchComparison,
   fetchImpact,
   fetchOrderFlow,
   fetchSeries,
@@ -20,6 +21,7 @@ import type {
   Autocorrelation,
   BookDepth,
   BurstImpact,
+  Comparison,
   DayActivity,
   HourActivity,
   Instrument,
@@ -151,6 +153,14 @@ export function useVolumeAtPrice(): PollState<VolumeAtPriceProfile | null> {
   const { ref, key, minutes } = useScope();
   const load = ref ? () => fetchVolumeAtPrice(ref, minutes) : null;
   return usePoll(load, [key, minutes], VAP_REFRESH_MS);
+}
+
+// The cross-venue comparison (Binance vs its paired cTrader instrument). Only
+// polls when the selection has a pair, so other instruments make no request.
+export function useComparison(enabled: boolean): PollState<Comparison> {
+  const { ref, key, minutes } = useScope();
+  const load = enabled && ref ? () => fetchComparison(ref, minutes) : null;
+  return usePoll(load, [key, minutes, enabled], DERIVED_REFRESH_MS);
 }
 
 // Every stored lookback's profile, for the price panel's volume-profile

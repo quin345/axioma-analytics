@@ -23,6 +23,19 @@ The React analytics terminal, served by Flask at `/terminal/`. See the root
   hard-coded `/assets/...`.
 - API calls are absolute (`/api/...`) and are not affected by the base.
 - Styling: Tailwind CSS v4 via `@tailwindcss/vite`; globals in `src/index.css`.
+- Two venues share every panel: cTrader (numeric `account` / `symbolId`) and
+  Binance USD-M (`account: "usdm"`, `symbolId` = exchange symbol such as
+  `BTCUSDT`; see the root README, "Binance venue"). `MarketContext` carries
+  `venue`, `venueLabel`, `historical`, `pair` and `eventNoun` (what one "event"
+  is on the venue); panels word their captions from those rather than assuming
+  depth events. Binance payloads add fields (`kind`/`price`/`qty` on ticks,
+  `basis: "trades"` and volumes on order flow), all optional in `api/types.ts`.
+- N/A is not an error: the API answers `{"na": reason}` when the data does not
+  exist for the instrument; `getJson` throws `NotAvailableError`, and
+  `emptyReason` / `isNotAvailable` (panels/ChartCard) render it as N/A with the
+  reason.
+- The cross-venue row (`sections/CrossVenue.tsx`, `panels/VenueComparisonCard.tsx`,
+  `/api/compare`) renders only for an instrument with a mapped `pair`.
 
 ## Commands
 

@@ -20,6 +20,22 @@ export interface Instrument {
   // When the feed last ticked for this instrument (ISO, UTC). A closed market
   // stays listed, with its last session analysed.
   lastSeen: string | null;
+  // "ctrader" (the order-book feed) or "binance" (Binance USD-M futures, broker
+  // "binance", account "usdm", symbolId = the exchange symbol, e.g. BTCUSDT).
+  venue?: string;
+  venueLabel?: string;
+  // A Binance symbol that is no longer collected: history only.
+  historical?: boolean;
+  // The instrument on the other venue this one is compared against
+  // (/api/compare), or null when none is mapped.
+  pair?: InstrumentPair | null;
+}
+
+export interface InstrumentPair {
+  broker: string;
+  account: string;
+  symbolId: string;
+  name: string;
 }
 
 // The instrument a request is scoped to. A symbol id is shared across brokers,
@@ -99,9 +115,14 @@ export interface Autocorrelation {
   lags: { lag: number; acf: number | null }[];
 }
 
-// /api/order-flow - the signed-flow proxy (tick-rule signed depth events).
+// /api/order-flow - the signed-flow proxy (tick-rule signed depth events), or
+// on Binance real trades (basis "trades"): signed = buy - sell quantity,
+// buy/sell_events = trade counts, buy/sell_volume = quantities.
 export interface OrderFlow {
   proxy: string;
+  basis?: "trades";
+  buy_volume?: number | null;
+  sell_volume?: number | null;
   series: { bucket: string; signed: number; cumulative: number }[];
   buy_events: number;
   sell_events: number;
@@ -135,6 +156,10 @@ export interface RawTick {
   bid_size: number | null;
   ask_size: number | null;
   side: "buy" | "sell" | null;
+  // Binance rows are trades (aggressor side) with the prevailing top of book.
+  kind?: "trade";
+  price?: number | null;
+  qty?: number | null;
 }
 
 // One point of the bid-ask spread series: the absolute quoted spread at a
@@ -174,6 +199,48 @@ export interface VolumeAtPriceProfile {
   high_volume_nodes: VapBin[];
   bins: VapBin[];
   // "local" when served from the record-keeping database, "kusto" when freshly
-  // derived from the feed on this request.
-  source: "local" | "kusto";
+  // derived from the feed on this request. Binance profiles are computed on
+  // request from traded quantity: "questdb", "fabric" or "fabric+questdb".
+  source: string;
+  volume_unit?: string;
+}
+
+// /api/compare - a Binance perpetual against its paired cTrader instrument:
+// both mids per 10 s bucket and the basis in bp (Binance mid / cTrader mid - 1).
+export interface ComparisonPoint {
+  bucket: string;
+  binance_mid: number | null;
+  ctrader_mid: number | null;
+  basis_bp: number | null;
+}
+
+export interface Comparison {
+  binance: { broker: string; account: string; symbolId: string; name: string; venue: string };
+  ctrader: {
+    broker: string;
+    account: string;
+    symbolId: string;
+    name: string;
+    error: string | null;
+  };
+  bin_seconds: number;
+  definition: string;
+  series: ComparisonPoint[];
+  basis: {
+    n: number;
+    last: number | null;
+    mean: number | null;
+    median: number | null;
+    min: number | null;
+    max: number | null;
+    std: number | null;
+  };
+  funding: {
+    timestamp: string;
+    mark_price: number | null;
+    index_price: number | null;
+    funding_rate: number | null;
+    next_funding: string | null;
+    premium_bp: number | null;
+  } | null;
 }

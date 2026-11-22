@@ -5,6 +5,7 @@ import type {
   Autocorrelation,
   BookDepth,
   BurstImpact,
+  Comparison,
   DayActivity,
   HourActivity,
   Instrument,
@@ -133,6 +134,13 @@ export function fetchVolumeAtPriceWindows(
   ref: InstrumentRef,
 ): Promise<Record<string, VolumeAtPriceProfile>> {
   return getJson<Record<string, VolumeAtPriceProfile>>("/api/volume-at-price/windows", scope(ref));
+}
+
+// A Binance perpetual against its paired cTrader instrument (either side may be
+// the selection): both mids per 10 s bucket, the basis in bp and the funding
+// read-out. An unpaired instrument answers N/A (NotAvailableError).
+export function fetchComparison(ref: InstrumentRef, minutes: number): Promise<Comparison> {
+  return getJson<Comparison>("/api/compare", scope(ref, { minutes }));
 }
 
 // Re-derive every window's volume-at-price profile from the feed and record

@@ -57,6 +57,16 @@ export function fmtCompact(n: number | null): string {
   return n.toFixed(0);
 }
 
+// A traded quantity (Binance base-asset units: 0.012 BTC, 51.9 XAG): compact
+// when large, with decimals when small, so sub-unit crypto sizes do not read 0.
+export function fmtQty(n: number | null): string {
+  if (n === null || !Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs >= 1_000) return fmtCompact(n);
+  if (abs >= 10) return n.toFixed(0);
+  return n.toFixed(abs >= 1 ? 1 : 3);
+}
+
 // A signed number with an explicit "+" and a true minus sign.
 export function fmtSigned(n: number | null, digits: number, suffix = ""): string {
   if (n === null || !Number.isFinite(n)) return "—";

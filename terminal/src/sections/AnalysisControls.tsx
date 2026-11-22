@@ -5,7 +5,8 @@ import ControlBar from "./ControlBar";
 type Props = { assetClass: string | null; instrument: string; running: boolean };
 
 export default function AnalysisControls({ assetClass, instrument, running }: Props) {
-  const { ticks, windowLabel, status, broker, account, assetClasses, summary, live } = useMarket();
+  const { ticks, windowLabel, status, broker, account, assetClasses, summary, live, eventNoun } =
+    useMarket();
   const start = summary?.firstBucket ?? null;
   const end = summary?.lastBucket ?? null;
   const span =
@@ -80,7 +81,7 @@ export default function AnalysisControls({ assetClass, instrument, running }: Pr
         data-name="Refresh information"
       >
         <p className="relative shrink-0" data-node-id="2007:7182">
-          {fmtInt(ticks)} depth updates · {windowLabel} look-back
+          {fmtInt(ticks)} {eventNoun} · {windowLabel} look-back
         </p>
         <p className="relative shrink-0" data-node-id="2007:7183">
           AUTO REFRESH 5s · {status}

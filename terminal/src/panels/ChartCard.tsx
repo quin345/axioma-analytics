@@ -91,7 +91,9 @@ export default function ChartCard({
         data-name="Chart metadata"
       >
         <p className="font-sans font-normal relative shrink-0 text-[#94a3b3] text-[10px]">{caption}</p>
-        <p className="font-mono relative shrink-0 text-[#79d9ee] text-[11px]">{hasData ? headline : "NO DATA"}</p>
+        <p className="font-mono relative shrink-0 text-[#79d9ee] text-[11px]">
+          {hasData ? headline : isNotAvailable(emptyReason) ? "N/A" : "NO DATA"}
+        </p>
       </div>
       {hasData ? (
         <div
@@ -103,7 +105,9 @@ export default function ChartCard({
         </div>
       ) : (
         <div className="flex flex-1 flex-col gap-[8px] items-center justify-center w-full text-center">
-          <p className="font-mono text-[#94a3b3] text-[11px] tracking-[0.12em]">NO DATA</p>
+          <p className="font-mono text-[#94a3b3] text-[11px] tracking-[0.12em]">
+            {isNotAvailable(emptyReason) ? "N/A" : "NO DATA"}
+          </p>
           <p className="font-sans text-[#647587] text-[11px] max-w-[420px]">{emptyReason}</p>
         </div>
       )}
@@ -116,7 +120,17 @@ export default function ChartCard({
   );
 }
 
-// The empty-state sentence for a card: loading, an error, or nothing selected.
+// The prefix usePoll's error string carries for a server N/A answer
+// (NotAvailableError in api/client.ts).
+const NOT_AVAILABLE = "NotAvailable: ";
+
+// True when an empty-state sentence is an N/A (the data does not exist for this
+// instrument, e.g. "n/a for Binance: ...") rather than missing or failing.
+export function isNotAvailable(reason: string): boolean {
+  return reason.toLowerCase().startsWith("n/a");
+}
+
+// The empty-state sentence for a card: loading, an error, N/A, or nothing selected.
 export function emptyReason(
   symbolId: string | null,
   error: string | null,
@@ -124,6 +138,10 @@ export function emptyReason(
   idle: string,
 ): string {
   if (!symbolId) return "Select an instrument to load this panel.";
+  if (error?.startsWith(NOT_AVAILABLE)) {
+    const reason = error.slice(NOT_AVAILABLE.length);
+    return isNotAvailable(reason) ? reason : `n/a: ${reason}`;
+  }
   if (error) return `Feed unavailable: ${error}`;
   if (!loaded) return "Loading…";
   return idle;

@@ -6,7 +6,7 @@ import { ACCENT, ACCENT_SELL, GRID, LABEL, MONO, Plot } from "../charts/Axes";
 import { useMarket } from "../context/MarketContext";
 import { useBook } from "../hooks/useMarketData";
 import { BOOK_PLOT, buildBookDepth } from "../lib/chart";
-import { fmtPrice, fmtTimeUtc, fmtVolume } from "../lib/format";
+import { fmtPrice, fmtQty, fmtTimeUtc, fmtVolume } from "../lib/format";
 
 // Book depth from the newest two-sided snapshot: cumulative resting size per
 // level, bids growing left from the centre, asks growing right, nearest the
@@ -15,9 +15,11 @@ export default function BookDepthCard() {
   const card = useCardState();
   const [plotRef, plotDims] = useElementSize();
   const box = plotBox(BOOK_PLOT, plotDims, card.expanded);
-  const { symbolId, live } = useMarket();
+  const { symbolId, live, venue } = useMarket();
   const { data, error } = useBook();
-  const model = buildBookDepth(data, fmtVolume, box);
+  // Binance sizes are base-asset quantities (0.057 BTC): keep their decimals.
+  const fmtSize = venue === "binance" ? fmtQty : fmtVolume;
+  const model = buildBookDepth(data, fmtSize, box);
   const hasData = model.rowCount > 0;
   const centerX = (box.left + box.right) / 2;
   const rowH = hasData ? (box.bottom - box.top) / model.rowCount : 0;
@@ -27,7 +29,7 @@ export default function BookDepthCard() {
       card={card}
       title="Book depth"
       caption={`Cumulative resting size · ${model.rowCount} levels${data && !live ? ` · as of ${fmtTimeUtc(data.timestamp)}` : ""}`}
-      headline={`B ${fmtVolume(model.bidTotal)} / A ${fmtVolume(model.askTotal)}`}
+      headline={`B ${fmtSize(model.bidTotal)} / A ${fmtSize(model.askTotal)}`}
       size="h-[248px] flex-[509_1_0px]"
       plotSize="h-[166px]"
       plotRef={plotRef}
@@ -70,7 +72,7 @@ export default function BookDepthCard() {
           ASK {fmtPrice(model.bestAsk)}
         </text>
         <text x={box.right} y={box.bottom + 14} fill={LABEL} fontSize={9} fontFamily={MONO} textAnchor="end">
-          max {fmtVolume(model.maxVolume)}
+          max {fmtSize(model.maxVolume)}
         </text>
       </Plot>
     </ChartCard>

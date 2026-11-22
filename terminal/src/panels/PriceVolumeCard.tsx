@@ -45,7 +45,7 @@ function Toggle({
 
 export default function PriceVolumeCard() {
   const card = useCardState();
-  const { summary, series, windowMinutes } = useMarket();
+  const { summary, series, windowMinutes, eventNoun } = useMarket();
   const k = formatKpis(summary);
   // Line is the default view; candles and the profile overlay are opt-in.
   const [mode, setMode] = useState<PriceMode>("line");
@@ -58,9 +58,9 @@ export default function PriceVolumeCard() {
 
   const candleMinutes =
     mode === "candles" && series.length > 1 ? candlePeriod(series, BIN_SECONDS, CANDLE_TARGET) / 60 : null;
-  let caption = "Mid price · depth events per 10s bucket";
+  let caption = `Mid price · ${eventNoun} per 10s bucket`;
   if (mode === "candles") {
-    caption = "Mid price candles (OHLC of 10s bucket mids) · depth events per candle";
+    caption = `Mid price candles (OHLC of 10s bucket mids) · ${eventNoun} per candle`;
   }
   let profileNote: string | null = null;
   if (showProfile) {

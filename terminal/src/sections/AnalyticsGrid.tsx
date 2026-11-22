@@ -1,5 +1,6 @@
 import GridToolbar from "./GridToolbar";
 import PriceAndFlow from "./PriceAndFlow";
+import CrossVenue from "./CrossVenue";
 import LiquidityAnalysis from "./LiquidityAnalysis";
 import DistributionAndActivity from "./DistributionAndActivity";
 import BehaviourAndImpact from "./BehaviourAndImpact";
@@ -13,6 +14,7 @@ export default function AnalyticsGrid() {
     >
       <GridToolbar />
       <PriceAndFlow />
+      <CrossVenue />
       <LiquidityAnalysis />
       <DistributionAndActivity />
       <BehaviourAndImpact />
