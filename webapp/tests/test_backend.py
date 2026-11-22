@@ -3171,8 +3171,9 @@ class FakeBnQdb:
     """QuestDB /exec stand-in: dispatches on the SQL text, records every statement."""
 
     def __init__(self, newest=BN_NOW - _td(seconds=1), first=BN_NOW - _td(hours=22, minutes=59, seconds=59),
-                 down=False):
+                 down=False, no_l5=False):
         self.newest, self.first, self.down, self.calls = newest, first, down, []
+        self.no_l5 = no_l5
 
     def __call__(self, sql):
         self.calls.append(sql)
@@ -3188,6 +3189,12 @@ class FakeBnQdb:
             return [{"g": None, "n": 1, "ev": 3}, {"g": 3, "n": 1, "ev": 1}, {"g": 17, "n": 1, "ev": 1}]
         if "SAMPLE BY 1h" in sql:
             return [{"ts": "2026-11-21T10:00:00.000000Z", "n": 5}, {"ts": "2026-11-21T11:00:00.000000Z", "n": 7}]
+        if "FROM bn_book_l5" in sql and "SAMPLE BY" in sql:
+            if self.no_l5:
+                return []
+            # Two snapshot buckets: (10-12)/22 and (30-10)/40.
+            return [{"ts": _q(BN_NOW - _td(seconds=20)), "bid": 10.0, "ask": 12.0},
+                    {"ts": _q(BN_NOW - _td(seconds=10)), "bid": 30.0, "ask": 10.0}]
         if "FROM bn_book_l5" in sql:
             row = {"ts": _q(self.newest), "bid_qty_sum_5": 10.0, "ask_qty_sum_5": 12.0}
             for i in range(1, 6):
@@ -3385,7 +3392,8 @@ def test_binance_book_ticks_flow_vap_activity_shapes():
         assert [p["signed"] for p in flow["series"]] == [2.0, -2.0]
         assert [p["cumulative"] for p in flow["series"]] == [2.0, 0.0]
         assert (flow["buy_volume"], flow["sell_volume"], flow["imbalance"]) == (3.5, 3.5, 0.0)
-        assert close(flow["book_imbalance"], 0.1)
+        assert flow["book_levels"] == 5
+        assert close(flow["book_imbalance"], ((10 - 12) / 22 + (30 - 10) / 40) / 2)   # 5-level, not top-of-book
 
         vap = client.get("/api/volume-at-price?symbol=BTCUSDT&account=usdm&window=60").json
         assert vap["poc"] is not None and close(vap["total_volume"], 5.0) and vap["source"] == "questdb"
@@ -3408,6 +3416,23 @@ def test_binance_book_ticks_flow_vap_activity_shapes():
         assert conn.execute("SELECT COUNT(*) FROM vap_run WHERE symbol_id LIKE '%USDT%'").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_binance_book_imbalance_is_bounded_and_falls_back_to_top_of_book():
+    qdb = FakeBnQdb()
+    data = _bn(qdb, None)
+    start, end = data.window("BTCUSDT", 240)
+    imb, levels = data.book_imbalance("BTCUSDT", start, end)
+    assert levels == 5 and close(imb, ((10 - 12) / 22 + (30 - 10) / 40) / 2)
+    sql = [c for c in qdb.calls if "FROM bn_book_l5" in c and "SAMPLE BY" in c]
+    assert len(sql) == 1 and "SAMPLE BY 160s" in sql[0]            # 240 min / 90 snapshots, rounded up
+    # No L5 rows: the top-of-book quantity ratio (imb 0.1 in the quote buckets), flagged as 1 level.
+    flat = _bn(FakeBnQdb(no_l5=True), None)
+    imb, levels = flat.book_imbalance("BTCUSDT", start, end)
+    assert levels == 1 and close(imb, 0.1)
+    with mock.patch.object(app_module, "bn", flat):
+        out = app_module.app.test_client().get("/api/order-flow?symbol=BTCUSDT&account=usdm&minutes=240").json
+        assert out["book_levels"] == 1 and close(out["book_imbalance"], 0.1) and out["basis"] == "trades"
 
 
 def test_binance_gap_histogram_matches_the_per_millisecond_analytics():

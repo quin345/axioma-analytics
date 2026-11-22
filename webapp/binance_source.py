@@ -56,6 +56,7 @@ FIRST_TTL_S = 300.0              # the oldest QuestDB row moves once an hour (TT
 LISTING_TTL_S = 30.0
 CACHE_MAX = 512
 BOOK_LEVELS = 5
+BOOK_SAMPLES = 90            # book snapshots averaged for the depth imbalance
 
 # The instruments. `historical` ones are no longer collected (XAGUSDT / PAXGUSDT stopped 2026-11-21): their
 # history is in Fabric (and in QuestDB until its 23 h TTL drops it); they are listed, marked historical.
@@ -674,14 +675,32 @@ class BinanceData:
         rows = self.flow_range(symbol, start, end, bin_seconds)
         if not rows:
             raise self._na(f"no {symbol} trades in this window")
-        book = None
+        book, levels = self.book_imbalance(symbol, start, end)
+        return flow_payload(rows, book, levels)
+
+    def book_imbalance(self, symbol, start, end):
+        """(imbalance, levels): the 5-level depth imbalance (sum bid qty - sum ask qty) / (sum both), averaged
+        over at most BOOK_SAMPLES snapshot buckets of [start, end), from one bounded QuestDB query on
+        bn_book_l5 (the window beyond QuestDB's horizon has no L5 rows there and is simply absent). Falls back
+        to the mean top-of-book quantity ratio, levels 1, when L5 has no rows or QuestDB fails."""
+        step = max(1, -(-int((end - start).total_seconds()) // BOOK_SAMPLES))
+        try:
+            rows = self._cached("questdb", ("book5", symbol, start, end), lambda: [
+                (r["bid"], r["ask"]) for r in self._q(
+                    "SELECT ts, avg(bid_qty_sum_5) bid, avg(ask_qty_sum_5) ask FROM bn_book_l5 "
+                    f"WHERE symbol = '{symbol}' AND ts >= '{_qt(start)}' AND ts < '{_qt(end)}' "
+                    f"SAMPLE BY {step}s ALIGN TO CALENDAR")])
+            ratios = [(b - a) / (b + a) for b, a in rows if b is not None and a is not None and b + a > 0]
+            if ratios:
+                return sum(ratios) / len(ratios), BOOK_LEVELS
+        except BinanceError:
+            self._note("QuestDB failed")
         try:
             quotes = self.series_range(symbol, start, end, 60)
             ratios = [r["imbalance_ratio"] for r in quotes if r.get("imbalance_ratio") is not None]
-            book = sum(ratios) / len(ratios) if ratios else None
+            return (sum(ratios) / len(ratios) if ratios else None), 1
         except BinanceError:
-            pass
-        return flow_payload(rows, book)
+            return None, 1
 
     def volume_at_price(self, symbol, window_minutes, fresh=False):
         """A VolumeAtPriceProfile of real traded quantity per trade price over the trailing `window_minutes`,
@@ -876,11 +895,11 @@ def trade_tick(ts, agg_id, price, qty, buyer_maker, bid, ask, bid_qty, ask_qty):
     }
 
 
-def flow_payload(rows, book_imbalance=None):
+def flow_payload(rows, book_imbalance=None, book_levels=1):
     """/api/order-flow's shape from [(bucket, buy_qty, sell_qty, buy_trades, trades)].
 
     signed = buy quantity - sell quantity per bucket (aggressor side); buy/sell_events are trade counts and
-    buy/sell_volume quantities; imbalance is on quantity. `basis: "trades"` tells the UI this is not a proxy."""
+    buy/sell_volume quantities; imbalance is on quantity; book_imbalance is over `book_levels` book levels. `basis: "trades"` tells the UI this is not a proxy."""
     series, cumulative = [], 0.0
     buy_qty = sell_qty = 0.0
     buy_n = sell_n = 0
@@ -903,6 +922,7 @@ def flow_payload(rows, book_imbalance=None):
         "sell_volume": _num(sell_qty),
         "imbalance": _num((buy_qty - sell_qty) / total) if total else None,
         "book_imbalance": _num(book_imbalance),
+        "book_levels": book_levels,
     }
 
 
