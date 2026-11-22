@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 03:40 UTC
+Last updated: 2026-11-22 04:10 UTC
 
 ---
 
@@ -145,6 +145,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 | Decision | Options | Decided by | When |
 |---|---|---|---|
 | **Install the live trades-report cron** | run `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` and the same for `axioma-trades-live.logrotate` into `/etc/logrotate.d/axioma-trades-live` (the session guard declined it); until then the analytics page is current only to the nightly run | owner | any time |
+| **Production migration** | plan in `docs/MIGRATION_PLAN.md`; needs M1 to M6 (target, region, demo or live, secrets, access, order vs Eventhouse retirement) | owner | before phase 0 |
 | **Fabric capacity is a trial** (`FTL64`, Southeast Asia) | buy an F SKU and move workspace `prod_axioma` to it before the trial ends (likely ~2027-01-16; check Fabric → Account manager); check CU headroom in the Capacity Metrics app | owner | before 2027-01-08 |
 | Eventstream UI checks | in `dom_stream` → Add destination: is "SQL database" offered? Is the Activator `My activator` (receives every event) used by any rule — if not, remove it to save CU | owner | any time |
 | Embeddings API for `research/embeddings` | set a working `EMBEDDINGS_BASE_URL` / `EMBEDDINGS_API_KEY` in `.env` (the old Azure endpoint no longer exists) | owner | when embeddings research resumes |

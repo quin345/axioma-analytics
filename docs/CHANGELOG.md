@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Migration plan written
+- Owner: this workstation is a prototype; plan a smooth transition. `docs/MIGRATION_PLAN.md`: phases (prepare, make the prototype reproducible from git, shadow run on the new host, per-bot cutover in the weekend window, DNS and cron, soak and decommission), six owner decisions (target, region, demo vs live, secrets, access, order), backups, monitoring, risks. Findings behind it: host-only config not in git (env files, systemd drop-ins, docker run lines, QuestDB config, nginx, certificate), an unpushed `data-mining-project` merge, Fabric trial ends about 2027-01-16. Nothing executed.
+
 ### Binance large-trade impact uses real trades
 - Owner asked to convert it. For Binance, a burst is now a 10 s bucket in the top 5% by traded quantity (`bn_agg_trade`), signed by net aggressor side; the impact curve (mid before the bucket vs 10 s..N later) is unchanged. cTrader keeps the event-count proxy. Live check on BTCUSDT 4 h: 73 bursts, mean impact +4.0 bp at 10 s, +2.8 bp at 60 s, +0.7 bp at 180 s. The threshold ranks only buckets that had trades (idle buckets excluded). Branch `feat/binance-trade-impact`.
 
