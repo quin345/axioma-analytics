@@ -1,4 +1,4 @@
-"""Token stores: one JSON file per consumer, never shared.
+"""Token stores: legacy one JSON file per consumer, and (Phase 1) one JSON file per cTrader account.
 
 Store format: {accessToken, refreshToken, expiresIn, obtained_at_epoch, consumer, host}.
 Writes are atomic (temp file in the same dir, fsync file and dir, mode 0600, os.replace) and keep
@@ -11,6 +11,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -104,5 +105,104 @@ def store_summary(path: str, now: float | None = None) -> dict | None:
         exp = obtained + float(s["expiresIn"])
         return {"consumer": s.get("consumer"), "expires_at": _iso(exp),
                 "days_left": round((exp - now) / 86400, 2), "obtained_at": _iso(obtained)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# ---- per-account stores (Phase 1) -------------------------------------------------------------
+# <token_dir>/accounts/<ctidTraderAccountId>.json holds
+#   {accessToken, refreshToken, expiresIn, obtained_at_epoch, account_id, is_live, broker, trader_login}.
+# Several files may hold the same token pair (one OAuth login authorizing several accounts).
+# Side files: <id>.json.prev, <id>.json.lock and <id>.status.json (no secrets).
+ACCOUNTS_SUBDIR = "accounts"
+_ACCOUNT_FILE = re.compile(r"^(\d+)\.json$")
+
+
+def accounts_dir(base_dir: str | None = None) -> str:
+    base = base_dir or os.environ.get("AXIOMA_TOKEN_DIR", DEFAULT_DIR)
+    return os.path.join(base, ACCOUNTS_SUBDIR)
+
+
+def _account_id(account_id) -> int:
+    if isinstance(account_id, bool):
+        raise ValueError("invalid account id")
+    s = str(account_id)
+    if not s.isdigit() or int(s) <= 0:
+        raise ValueError("invalid account id")
+    return int(s)
+
+
+def account_path(account_id, base_dir: str | None = None) -> str:
+    return os.path.join(accounts_dir(base_dir), f"{_account_id(account_id)}.json")
+
+
+def account_status_path(path: str) -> str:
+    """<dir>/<id>.json -> <dir>/<id>.status.json"""
+    return path[:-len(".json")] + ".status.json"
+
+
+def list_account_paths(base_dir: str | None = None) -> list[str]:
+    d = accounts_dir(base_dir)
+    try:
+        names = os.listdir(d)
+    except FileNotFoundError:
+        return []
+    ids = sorted(int(m.group(1)) for m in map(_ACCOUNT_FILE.match, names) if m)
+    return [os.path.join(d, f"{i}.json") for i in ids]
+
+
+def ensure_accounts_dir(base_dir: str | None = None) -> str:
+    d = accounts_dir(base_dir)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def account_record(account: dict, tokens: dict, obtained_at_epoch) -> dict:
+    return {"accessToken": tokens["accessToken"], "refreshToken": tokens["refreshToken"],
+            "expiresIn": tokens["expiresIn"], "obtained_at_epoch": int(obtained_at_epoch),
+            "account_id": _account_id(account["account_id"]), "is_live": bool(account.get("is_live")),
+            "broker": account.get("broker"), "trader_login": account.get("trader_login")}
+
+
+def write_account_stores(base_dir: str | None, accounts: list[dict], tokens: dict, obtained_at_epoch,
+                         keep_newer: bool = False) -> dict:
+    """Write one file per account, all with the same token pair, each under its own lock.
+
+    keep_newer=True (migration) leaves an existing file alone when it was obtained at or after
+    `obtained_at_epoch`. Returns {"written": [ids], "kept": [ids]}.
+    """
+    ensure_accounts_dir(base_dir)
+    out = {"written": [], "kept": []}
+    for acc in accounts:
+        rec = account_record(acc, tokens, obtained_at_epoch)
+        path = account_path(rec["account_id"], base_dir)
+        with locked(path):
+            if keep_newer:
+                cur = read_store(path)
+                try:
+                    newer = cur is not None and float(cur["obtained_at_epoch"]) >= float(obtained_at_epoch)
+                except (KeyError, TypeError, ValueError):
+                    newer = False
+                if newer:
+                    out["kept"].append(rec["account_id"])
+                    continue
+            _write_locked(path, rec)
+        out["written"].append(rec["account_id"])
+    return out
+
+
+def account_summary(path: str, now: float | None = None) -> dict | None:
+    """Token-free row for the dashboard, or None when the file is missing/unreadable."""
+    try:
+        s = read_store(path)
+        if not s:
+            return None
+        now = time.time() if now is None else now
+        obtained = float(s["obtained_at_epoch"])
+        exp = obtained + float(s["expiresIn"])
+        return {"account_id": int(s["account_id"]), "is_live": bool(s.get("is_live")),
+                "broker": s.get("broker"), "trader_login": s.get("trader_login"),
+                "expires_at": _iso(exp), "days_left": round((exp - now) / 86400, 2),
+                "obtained_at": _iso(obtained)}
     except (OSError, ValueError, KeyError, TypeError):
         return None

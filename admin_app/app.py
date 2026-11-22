@@ -1,6 +1,11 @@
 """Admin Flask app (host admin.axiomanalytics.info, gunicorn on 127.0.0.1:8100).
 
 Everything except /admin/login needs an admin session. No token value is ever rendered or logged.
+
+OAuth: /data-collector/start and /auto-trade/start (optional ?host=demo|live, default demo) send the
+admin to cTrader; the callback exchanges the code, lists the accounts the new access token authorizes
+(ProtoOAGetAccountListByAccessTokenReq on the chosen Open API host) and writes one token file per
+account under <token_dir>/accounts/. The two routes differ only by their registered redirect URI.
 """
 from __future__ import annotations
 
@@ -8,13 +13,12 @@ import hmac
 import logging
 import os
 import secrets
-import socket
 import time
 from functools import wraps
 
 from flask import Flask, abort, redirect, render_template_string, request, session, url_for
 
-from . import auth, ctrader_oauth, token_store
+from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, token_store
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -22,23 +26,34 @@ ROUTE_PREFIX = {"collector": "/data-collector", "autotrade": "/auto-trade"}
 LABEL = {"collector": "collector", "autotrade": "autotrade"}
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin</title>
-<body style="font-family:sans-serif;max-width:40rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
+<body style="font-family:sans-serif;max-width:48rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
 LOGIN_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Admin login</h1>
 {% if error %}<p style="color:#b00">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/login">
 <p><input name="username" placeholder="user" autocomplete="username" required></p>
 <p><input name="password" type="password" placeholder="password" autocomplete="current-password" required></p>
 <button>Log in</button></form>""")
-DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Token stores</h1>
+DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrader accounts</h1>
+{% if accounts %}
+<table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Broker</th><th>Expires</th><th>Days left</th><th>Obtained</th></tr>
+{% for a in accounts %}<tr><td>{{ a.account_id }}</td><td>{{ a.trader_login if a.trader_login is not none else "-" }}</td>
+<td>{{ "live" if a.is_live else "demo" }}</td><td>{{ a.broker or "-" }}</td><td>{{ a.expires_at }}</td><td>{{ a.days_left }}</td><td>{{ a.obtained_at }}</td></tr>{% endfor %}</table>
+{% else %}<p>No accounts connected yet.</p>{% endif %}
+<p>Connect a cTrader login (writes one token file per account it authorizes):<br>
+<a href="/auto-trade/start?host=demo"><button>Connect (demo host)</button></a>
+<a href="/auto-trade/start?host=live"><button>Connect (live host)</button></a>
+<a href="/data-collector/start?host=demo"><button>Connect via collector route (demo)</button></a>
+<a href="/data-collector/start?host=live"><button>Connect via collector route (live)</button></a></p>
+<h2>Legacy token stores</h2>
 <table border="1" cellpadding="6"><tr><th>Store</th><th>Status</th><th>Expires</th><th>Days left</th><th>Obtained</th></tr>
-{% for c, s in stores %}<tr><td>{{ c }}</td>
-{% if s %}<td>present</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
+{% for c, s, migrated in stores %}<tr><td>{{ c }}</td>
+{% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
-<p><a href="/data-collector/start"><button>Connect collector</button></a>
-<a href="/auto-trade/start"><button>Connect autotrade</button></a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
-RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected: {{ consumer }}</h1>
-<p>Store: {{ store }}<br>Expires: {{ s.expires_at }} ({{ s.days_left }} days)<br>Obtained: {{ s.obtained_at }}</p>
+RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
+<table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
+{% for a in accounts %}<tr><td>{{ a.account_id }}</td><td>{{ a.trader_login if a.trader_login is not none else "-" }}</td><td>{{ "live" if a.is_live else "demo" }}</td>
+<td>accounts/{{ a.account_id }}.json</td><td>{{ a.expires_at }}</td><td>{{ a.days_left }}</td></tr>{% endfor %}</table>
 {% else %}<h1>Connection failed</h1><p>The authorization could not be completed. Start again from the dashboard.</p>{% endif %}
 <p><a href="/admin/">Back to the dashboard</a></p>""")
 
@@ -50,6 +65,7 @@ def create_app(config: dict | None = None) -> Flask:
         "creds_path": os.environ.get("AXIOMA_APP_CREDS", ctrader_oauth.APP_CREDS_PATH),
         "secret_key_file": os.environ.get("AXIOMA_ADMIN_SESSION_KEY", "/etc/axioma/admin_session.key"),
         "http": None,
+        "account_lister": None,  # anything with list_accounts(host, creds, access_token)
         "clock": time.time,
         "limiter": None,
     }
@@ -65,6 +81,7 @@ def create_app(config: dict | None = None) -> Flask:
                       PERMANENT_SESSION_LIFETIME=8 * 3600)
     limiter = cfg["limiter"] or auth.RateLimiter(clock=cfg["clock"])
     clock = cfg["clock"]
+    lister = cfg["account_lister"] or ctrader_accounts.OpenApiAccountLister()
 
     def client_ip():
         # nginx sets X-Real-IP; the app only listens on 127.0.0.1.
@@ -114,9 +131,13 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/")
     @login_required
     def dashboard():
-        stores = [(c, token_store.store_summary(token_store.store_path(c, cfg["token_dir"])))
+        now = clock()
+        accounts = [s for s in (token_store.account_summary(p, now)
+                               for p in token_store.list_account_paths(cfg["token_dir"])) if s]
+        stores = [(c, token_store.store_summary(token_store.store_path(c, cfg["token_dir"]), now),
+                   account_tokens.is_migrated(c, cfg["token_dir"]))
                   for c in token_store.CONSUMERS]
-        return render_template_string(DASH_HTML, stores=stores)
+        return render_template_string(DASH_HTML, accounts=accounts, stores=stores)
 
     def make_flow(consumer: str):
         key = f"oauth_state_{consumer}"
@@ -124,21 +145,24 @@ def create_app(config: dict | None = None) -> Flask:
 
         @login_required
         def start():
+            host = request.args.get("host", "demo")
+            if host not in ctrader_accounts.HOSTS:
+                return render_template_string(RESULT_HTML, ok=False), 400
             try:
                 creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
             except Exception:
                 log.error("oauth start consumer=%s outcome=no_app_creds", consumer)
                 return render_template_string(RESULT_HTML, ok=False), 500
             state = secrets.token_urlsafe(32)
-            session[key] = {"state": state, "t": clock()}
-            log.info("oauth start consumer=%s", consumer)
+            session[key] = {"state": state, "t": clock(), "host": host}
+            log.info("oauth start consumer=%s host=%s", consumer, host)
             return redirect(ctrader_oauth.auth_uri(consumer, creds["client_id"], state))
 
         @login_required
         def callback():
             saved = session.pop(key, None)  # single use, before anything else
             got = request.args.get("state", "")
-            # cTrader's redirect may return only `code`. When `state` is echoed it must match; when it is
+            # cTrader's redirect may return only the code. When state is echoed it must match; when it is
             # missing, the pending flow itself (this admin session, started within STATE_MAX_AGE_S, single use)
             # is the binding.
             fresh = (isinstance(saved, dict)
@@ -151,21 +175,27 @@ def create_app(config: dict | None = None) -> Flask:
             if not ok_state or "error" in request.args or not code:
                 log.warning("oauth callback consumer=%s outcome=rejected", consumer)
                 return render_template_string(RESULT_HTML, ok=False), 400
+            host = saved.get("host", "demo")
+            if host not in ctrader_accounts.HOSTS:
+                host = "demo"
             try:
                 creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
                 resp = ctrader_oauth.exchange_code(cfg["http"], creds, consumer, code)
-                path = token_store.store_path(consumer, cfg["token_dir"])
-                token_store.write_store(path, {
-                    "accessToken": resp["accessToken"], "refreshToken": resp["refreshToken"],
-                    "expiresIn": resp["expiresIn"], "obtained_at_epoch": int(clock()),
-                    "consumer": consumer, "host": socket.gethostname()})
-                summary = token_store.store_summary(path, clock())
+                accounts = lister.list_accounts(host, creds, resp["accessToken"])
+                if not accounts:
+                    raise ctrader_accounts.AccountListError("no accounts")
+                obtained = int(clock())
+                res = token_store.write_account_stores(cfg["token_dir"], accounts, resp, obtained)
+                rows = [token_store.account_summary(token_store.account_path(i, cfg["token_dir"]), clock())
+                        for i in res["written"]]
             except Exception as e:
-                log.error("oauth callback consumer=%s outcome=failed class=%s", consumer, type(e).__name__)
+                log.error("oauth callback consumer=%s host=%s outcome=failed class=%s",
+                          consumer, host, type(e).__name__)
                 return render_template_string(RESULT_HTML, ok=False), 502
-            log.info("oauth callback consumer=%s outcome=ok", consumer)
-            return render_template_string(RESULT_HTML, ok=True, consumer=consumer,
-                                          store=f"{consumer}.json", s=summary)
+            log.info("oauth callback consumer=%s host=%s outcome=ok accounts=%s",
+                     consumer, host, ",".join(str(i) for i in res["written"]))
+            return render_template_string(RESULT_HTML, ok=True, consumer=consumer, host=host,
+                                          accounts=[r for r in rows if r])
 
         app.add_url_rule(f"{prefix}/start", f"start_{consumer}", start, methods=["GET"])
         app.add_url_rule(f"{prefix}/callback", f"callback_{consumer}", callback, methods=["GET"])
