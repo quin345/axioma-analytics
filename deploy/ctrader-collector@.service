@@ -1,5 +1,5 @@
 # cTrader depth-of-market collector, one instance per (broker, account, symbol):
-#   /root/data-mining-project/collector/main.py -> Azure Event Hub -> Fabric Eventstream
+#   /root/axioma-analytics/ctrader_collector/collector/main.py -> Azure Event Hub -> Fabric Eventstream
 #   -> KQL dom_ctrader.agg_dom (one row per depth event; what the webapp, research and
 #   ctrader_autotrade read).
 #
@@ -13,7 +13,7 @@
 #   systemctl enable --now ctrader-collector@icmarketssc-48664595-XAUUSD
 #   systemctl status 'ctrader-collector@*'      journalctl -u 'ctrader-collector@*' -f
 #
-# Output (phase P5, feat/bus-sink in data-mining-project, docs/DATA_PLATFORM.md): env SINK in the
+# Output (phase P5, docs/DATA_PLATFORM.md): env SINK in the
 # instance file selects it. SINK=eventhub (default) is the path above, unchanged. SINK=both also publishes
 # every depth event (ctrader.depth, same JSON + ts_recv) and every spot tick (ctrader.spot) to the local
 # NATS bus (md.ctrader.<kind>.<broker>.<account>.<symbolId>); a bus problem is logged, never fatal, and
@@ -35,7 +35,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/root/data-mining-project
+WorkingDirectory=/root/axioma-analytics/ctrader_collector
 EnvironmentFile=/etc/ctrader-collector/%i.env
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ExecStart=/root/axioma-analytics/venv/bin/python collector/main.py
