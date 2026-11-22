@@ -3,7 +3,7 @@ import { useElementSize } from "../hooks/useElementSize";
 import { plotBox } from "../charts/geometry";
 import { useMarket } from "../context/MarketContext";
 import { useVolumeAtPrice } from "../hooks/useMarketData";
-import { emptyReason } from "./ChartCard";
+import { emptyReason, isNotAvailable } from "./ChartCard";
 import { buildVapLadder, VAP_PLOT } from "../lib/chart";
 import { fmtPrice, fmtVolume } from "../lib/format";
 import { imgChevronDown, imgEllipsis, imgMaximize2 } from "../assets";
@@ -17,8 +17,9 @@ export default function VolumeAtPriceCard() {
   const card = useCardState();
   const [plotRef, plotDims] = useElementSize();
   const box = plotBox(VAP_PLOT, plotDims, card.expanded);
-  const { symbolId, windowMinutes } = useMarket();
+  const { symbolId, windowMinutes, venue } = useMarket();
   const { data, error } = useVolumeAtPrice();
+  const empty = emptyReason(symbolId, error, data !== null, "No recorded profile for this window yet.");
   const model = buildVapLadder(data, fmtPrice, fmtVolume, box);
   const hasProfile = model.rowCount > 0;
 
@@ -74,10 +75,12 @@ export default function VolumeAtPriceCard() {
         data-name="Chart metadata"
       >
         <p className="font-sans font-normal relative shrink-0 text-[#94a3b3] text-[10px]">
-          Depth events by mid price · {windowMinutes}m lookback
+          {venue === "binance"
+            ? `Traded quantity by trade price · ${windowMinutes}m lookback`
+            : `Depth events by mid price · ${windowMinutes}m lookback`}
         </p>
         <p className="font-mono relative shrink-0 text-[#79d9ee] text-[11px]">
-          {hasProfile ? `POC ${model.pocLabel} · ${model.volumeLabel}` : "NO DATA"}
+          {hasProfile ? `POC ${model.pocLabel} · ${model.volumeLabel}` : isNotAvailable(empty) ? "N/A" : "NO DATA"}
         </p>
       </div>
 
@@ -130,10 +133,10 @@ export default function VolumeAtPriceCard() {
         </div>
       ) : (
         <div className="flex flex-1 flex-col gap-[8px] items-center justify-center w-full text-center">
-          <p className="font-mono text-[#94a3b3] text-[11px] tracking-[0.12em]">NO DATA</p>
-          <p className="font-sans text-[#647587] text-[11px] max-w-[420px]">
-            {emptyReason(symbolId, error, data !== null, "No recorded profile for this window yet.")}
+          <p className="font-mono text-[#94a3b3] text-[11px] tracking-[0.12em]">
+            {isNotAvailable(empty) ? "N/A" : "NO DATA"}
           </p>
+          <p className="font-sans text-[#647587] text-[11px] max-w-[420px]">{empty}</p>
         </div>
       )}
     </div>

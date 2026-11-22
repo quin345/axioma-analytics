@@ -16,6 +16,8 @@ feed, a React analytics terminal, and a product landing page (public; the rest i
 │   ├── analytics.py    #   pure analytics (VAP, order flow, volatility, ...)
 │   ├── queries.py      #   KQL builders
 │   ├── kusto_client.py #   Fabric Kusto reader
+│   ├── depth_source.py #   cTrader ct_depth from QuestDB / Fabric (WEBAPP_RAW_SOURCE)
+│   ├── binance_source.py # Binance USD-M venue: QuestDB bn_* (23 h) + Fabric market.bn_* history
 │   ├── db.py           #   local SQLite record store (webapp/data/, untracked)
 │   ├── build_vap.py    #   5-minute volume-at-price job (cron/systemd)
 │   ├── export_vap_run.py / sql_mirror.py  # daily Fabric SQL mirror
@@ -57,7 +59,46 @@ requests redirect to `/login?next=<path>`; `/api/*` answers 401.
 | `/api/analytics` | Instances found under the reports dir, each with its `index.json` (empty list when there is none) |
 | `/api/analytics/<instance>/<YYYY-MM-DD>` | One day report (JSON schema in `ctrader_autotrade/README.md`, "Daily trades report"); 400 for a malformed name or date, 404 when absent |
 | `/api/*` | JSON API used by the terminal (401 without a session) |
+| `/api/compare` | Cross-venue comparison: a Binance perpetual against its paired cTrader instrument, both mids per 10 s bucket and the basis in bp (see [Binance venue](#binance-venue)) |
 | `/api/login`, `/api/logout`, `/api/session` | Sign-in endpoints (public) |
+
+## Binance venue
+
+The Binance USD-M futures the collector records (`binance_collector/`) are a second venue in the terminal,
+next to the cTrader order-book feed. `webapp/binance_source.py` serves them.
+
+- **Identity.** Broker `binance`, account `usdm`, symbol id = the exchange symbol: `BTCUSDT`, `ETHUSDT`,
+  `XAUUSDT`, `XAUTUSDT` (collected) and `XAGUSDT`, `PAXGUSDT` (stopped 2026-11-21, listed as
+  `... (historical)`). The list is `binance_source.SYMBOLS` (a whitelist: it is the only way a symbol
+  reaches SQL). `/api/symbols` appends them after the cTrader triples (with `venue`, `venueLabel`,
+  `historical`, `pair`); `/api/asset-classes` counts them. Every per-instrument route takes them as
+  `?symbol=BTCUSDT&account=usdm`.
+- **Data.** Prices are plain decimals (no `PRICE_SCALE`), time is exchange time `ts`.
+  `bn_book_ticker` (top of book) -> series, kpis, spread, volatility, acf, impact, tick gaps, activity;
+  `bn_book_l5` -> book (5 levels); `bn_agg_trade` -> ticks (trades, aggressor side from the buyer-maker
+  flag, with the prevailing top of book), order flow (real signed quantity, `basis: "trades"`, not the
+  tick-rule proxy) and volume-at-price (traded quantity per trade price, computed on request and never
+  written to `vap_run`); `bn_mark_price` -> funding on the comparison. An "event" on this venue is a
+  book-ticker update. `rel_vwap_spread` is null (no VWAP on Binance).
+- **Routing.** QuestDB (`QUESTDB_URL`, default `http://127.0.0.1:9000`) holds 23 h. A window is split at
+  the symbol's oldest QuestDB row (ceiled to the hour): the older part is read from Fabric
+  `market.bn_*` (same credentials as the status page: `.env`, or for the service user
+  `FABRIC_SERVER`/`FABRIC_DATABASE` from `axioma.service.d/fabric.conf` plus the `AZURE_*` values).
+  Every query aggregates server-side (QuestDB `SAMPLE BY` / `lag()`, Fabric `GROUP BY`), so no raw
+  tick stream leaves the store; tick gaps come from a server-side gap histogram. QuestDB down -> all
+  from Fabric. Results are cached per worker (QuestDB pieces 3 s, Fabric pieces 10 min).
+- **Degradation.** Fabric missing or failing: the QuestDB part is served and the
+  `X-Binance-Note` header says what is missing (`X-Binance-Source` names the stores used). When
+  nothing is left the route answers `{"na": "n/a for Binance: ..."}` with HTTP 200 and the terminal shows
+  an N/A state. No store answering at all: 503.
+- **Comparison.** `GET /api/compare?symbol=..&account=..&minutes=..` (either side of a pair:
+  `BTCUSDT` / `BTCUSD` 10026 and `XAUUSDT` / `XAUUSD` 41, both `icmarketssc` 48664595,
+  `binance_source.PAIRS`). The window is the cTrader instrument's lookback through the current cTrader
+  source path (`_series_rows`: Kusto, or QuestDB `ct_depth` with `WEBAPP_RAW_SOURCE=questdb`); the
+  Binance side is read over exactly that range. Returns both mids per 10 s bucket, `basis_bp =
+  (binance_mid / ctrader_mid - 1) * 10000` with a summary (n, last, mean, median, min, max, std) and
+  the `bn_mark_price` row at the window end (funding rate, next funding, mark premium). An unpaired
+  instrument answers `{"na": ...}`.
 
 ## System status
 
@@ -166,6 +207,10 @@ reduced to script and options, e.g. `export_flat.py --timeframe 1m --recent 5`).
 | `MAINTENANCE_MODE` | no | `1` swaps `/terminal/` for the holding page |
 | `DB_PATH`, `VAP_*`, `CACHE_REFRESH_MINUTES` | no | Record store and VAP job tuning, see `docs/volume-at-price.md` |
 | `SQL_SERVER`, `SQL_DATABASE`, `SQL_SCHEMA`, `SQL_TABLE` | no | Fabric SQL mirror |
+| `WEBAPP_RAW_SOURCE` | no | `questdb` serves cTrader series / tick gaps from QuestDB `ct_depth` within 23 h (default `kusto`) |
+| `QUESTDB_URL` | no | QuestDB HTTP endpoint for `ct_depth` and the Binance venue (default `http://127.0.0.1:9000`) |
+| `WEBAPP_BINANCE` | no | `0` removes the Binance venue (default on; see [Binance venue](#binance-venue)) |
+| `WEBAPP_BINANCE_FABRIC` | no | `0` keeps the Binance venue to QuestDB (no Fabric history) |
 
 ## Terminal login
 

@@ -28,6 +28,8 @@ os.environ.update({
     "PRICE_SCALE": "100",
     "TERMINAL_DIST": "/tmp/no-such-dist",
     "LANDING_DIST": "/tmp/no-such-landing",
+    # The Binance venue would read the live QuestDB / Fabric: off here; its tests patch in a fake source.
+    "WEBAPP_BINANCE": "0",
     # A real file, not :memory: - each db.connect() opens its own connection, so
     # an in-memory path would give every call an empty database. Unique per
     # process so a re-run never sees a previous run's rows: the "no record yet,
@@ -3146,6 +3148,362 @@ def test_webapp_reads_questdb_only_when_switched_on_and_in_range():
             with mock.patch.object(stub, "raw_rows", side_effect=depth_source.DepthSourceError("down")):
                 assert client.get("/api/series?symbol=136&account=48449283&minutes=60").status_code == 200
             assert len(fake.calls) == 4
+
+
+# --- Binance venue (binance_source.py) -----------------------------------------
+#
+# A fake QuestDB (SQL text -> rows, recorded) and a fake Fabric (sql, params -> tuples, recorded) stand in for
+# the live stores; `BN_NOW` pins the clock so the 23 h routing is deterministic.
+
+import binance_source  # noqa: E402
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz  # noqa: E402
+
+BN_NOW = _dt(2026, 11, 21, 12, 0, tzinfo=_tz.utc)
+
+
+def _q(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+class FakeBnQdb:
+    """QuestDB /exec stand-in: dispatches on the SQL text, records every statement."""
+
+    def __init__(self, newest=BN_NOW - _td(seconds=1), first=BN_NOW - _td(hours=22, minutes=59, seconds=59),
+                 down=False):
+        self.newest, self.first, self.down, self.calls = newest, first, down, []
+
+    def __call__(self, sql):
+        self.calls.append(sql)
+        if self.down:
+            raise depth_source.DepthSourceError("QuestDB URLError: refused")
+        if "LATEST ON" in sql:
+            return [{"symbol": "BTCUSDT", "ts": _q(self.newest)}, {"symbol": "XAGUSDT", "ts": _q(BN_NOW - _td(hours=12))}]
+        if sql.startswith("SELECT ts FROM") and sql.endswith("LIMIT 1"):
+            return [{"ts": _q(self.first)}] if self.first else []
+        if sql.startswith("SELECT ts FROM") and sql.endswith("LIMIT -1"):
+            return [{"ts": _q(self.newest)}] if self.newest else []
+        if "datediff('T'" in sql:
+            return [{"g": None, "n": 1, "ev": 3}, {"g": 3, "n": 1, "ev": 1}, {"g": 17, "n": 1, "ev": 1}]
+        if "SAMPLE BY 1h" in sql:
+            return [{"ts": "2026-11-21T10:00:00.000000Z", "n": 5}, {"ts": "2026-11-21T11:00:00.000000Z", "n": 7}]
+        if "FROM bn_book_l5" in sql:
+            row = {"ts": _q(self.newest), "bid_qty_sum_5": 10.0, "ask_qty_sum_5": 12.0}
+            for i in range(1, 6):
+                row.update({f"bid_px_{i}": 100.0 - i, f"bid_qty_{i}": 2.0, f"ask_px_{i}": 100.0 + i,
+                            f"ask_qty_{i}": 2.4})
+            return [row]
+        if "ASOF JOIN" in sql:
+            return [{"ts": "2026-11-21T11:59:58.000000Z", "agg_id": 1, "price": 101.0, "qty": 0.5,
+                     "is_buyer_maker": False, "bid_px": 100.9, "ask_px": 101.0, "bid_qty": 3.0, "ask_qty": 1.0},
+                    {"ts": "2026-11-21T11:59:59.000000Z", "agg_id": 2, "price": 100.9, "qty": 0.2,
+                     "is_buyer_maker": True, "bid_px": 100.9, "ask_px": 101.0, "bid_qty": 3.0, "ask_qty": 1.2}]
+        if "FROM bn_agg_trade" in sql and "SAMPLE BY" in sql:
+            return [{"ts": "2026-11-21T11:58:00.000000Z", "buy_qty": 3.0, "sell_qty": 1.0, "buy_n": 6, "n": 8},
+                    {"ts": "2026-11-21T11:59:00.000000Z", "buy_qty": 0.5, "sell_qty": 2.5, "buy_n": 1, "n": 5}]
+        if "GROUP BY price" in sql:
+            return [{"price": 100.0, "vol": 1.0, "n": 2}, {"price": 101.0, "vol": 3.0, "n": 4},
+                    {"price": 102.0, "vol": 1.0, "n": 1}]
+        if "FROM bn_mark_price" in sql:
+            return [{"ts": _q(self.newest), "mark_px": 100.5, "index_px": 100.4, "est_settle_px": None,
+                     "funding_rate": 0.0001, "next_funding_ts": "2026-11-21T16:00:00.000000Z"}]
+        if "FROM bn_book_ticker" in sql and "SAMPLE BY" in sql:
+            # Mids 100, 101, 102, 101 (spread 0.5), the four newest 10 s buckets of the window.
+            return [{"ts": _q(BN_NOW - _td(seconds=40 - 10 * i)), "last_ts": _q(BN_NOW - _td(seconds=31 - 10 * i)),
+                     "bid": m - 0.25, "ask": m + 0.25, "imb": 0.1, "events": 10 * (i + 1)}
+                    for i, m in enumerate((100.0, 101.0, 102.0, 101.0))]
+        raise AssertionError(f"unexpected QuestDB SQL: {sql}")
+
+
+class FakeBnFabric:
+    """Fabric SQL stand-in: records (sql, params); bucketed series rows for the asked range."""
+
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, sql, params=()):
+        self.calls.append((sql, params))
+        if self.fail:
+            raise self.fail
+        if "CROSS APPLY" in sql:
+            start, end = params[1], params[2]
+            k = int((start - _dt(1970, 1, 1)).total_seconds()) // 10
+            # The fetch start (before the window: trimmed away) and two buckets an hour in.
+            return [(k, start + _td(seconds=9), 99.0, 99.5, 1, 0.0),
+                    (k + 360, start + _td(seconds=3609), 99.75, 100.25, 4, 0.0),
+                    (k + 361, start + _td(seconds=3619), 100.75, 101.25, 6, 0.0)]
+        if "MAX(ts)" in sql:
+            return [(_dt(2026, 11, 20, 21, 0),)]
+        return []
+
+
+def _bn(qdb=None, fabric=None):
+    return binance_source.BinanceData(qdb or FakeBnQdb(), fabric, now=lambda: BN_NOW)
+
+
+def test_binance_instruments_are_a_separate_venue():
+    """Binance symbols list as broker binance / account usdm next to the cTrader triples; the paired cTrader
+    instrument carries its pair; the asset classes count both venues."""
+    feed = [feed_row("icmarkets", "48664595", 10026)]
+    rows = [("icmarketssc", "48664595", 10026, "BTCUSD", "Crypto")]
+    cfg = dataclasses.replace(app_module.cfg, db_path=_mapping_db(rows))
+    with mock.patch.object(app_module, "cfg", cfg), \
+         mock.patch.object(app_module, "reader", FakeSymbolReader(feed)), \
+         mock.patch.object(app_module, "bn", _bn()):
+        client = app_module.app.test_client()
+        out = client.get("/api/symbols").json
+        classes = {c["assetClass"]: c["count"] for c in client.get("/api/asset-classes").json}
+
+    ct, venue = out[0], out[1:]
+    assert ct["venue"] == "ctrader" and ct["pair"] == {"broker": "binance", "account": "usdm",
+                                                        "symbolId": "BTCUSDT", "name": "BTCUSDT"}
+    assert [i["symbolId"] for i in venue] == ["BTCUSDT", "ETHUSDT", "XAUUSDT", "XAUTUSDT", "XAGUSDT", "PAXGUSDT"]
+    assert all(i["broker"] == "binance" and i["account"] == "usdm" and i["venue"] == "binance" for i in venue)
+    by = {i["symbolId"]: i for i in venue}
+    assert by["BTCUSDT"]["lastSeen"] == "2026-11-21T11:59:59+00:00" and by["ETHUSDT"]["lastSeen"] is None
+    assert by["XAGUSDT"]["historical"] and by["XAGUSDT"]["standardizedName"] == "XAGUSDT (historical)"
+    assert not by["XAUUSDT"]["historical"] and by["XAUUSDT"]["pair"]["symbolId"] == "41"
+    assert by["ETHUSDT"]["pair"] is None and by["ETHUSDT"]["assetClass"] == "Crypto"
+    assert classes["Crypto"] == 3 and classes["Commodities"] == 4
+
+
+def test_binance_venue_off_or_unknown_symbol_is_rejected():
+    with mock.patch.object(app_module, "bn", _bn()):
+        client = app_module.app.test_client()
+        assert client.get("/api/series?symbol=DOGEUSDT&account=usdm").status_code == 400
+        assert client.get("/api/series?symbol=BTCUSDT'--&account=usdm").status_code == 400
+    # WEBAPP_BINANCE=0 (bn None): "usdm" is not a cTrader account.
+    assert app_module.app.test_client().get("/api/series?symbol=BTCUSDT&account=usdm").status_code == 400
+
+
+def test_binance_series_endpoints_shape_and_questdb_only_within_23h():
+    """Every series-built endpoint answers in the cTrader shapes from QuestDB SAMPLE BY buckets (no raw ticks,
+    no PRICE_SCALE), and a 4 h window never touches Fabric."""
+    qdb, fabric = FakeBnQdb(), FakeBnFabric()
+    with mock.patch.object(app_module, "bn", _bn(qdb, fabric)):
+        client = app_module.app.test_client()
+        r = client.get("/api/series?symbol=BTCUSDT&account=usdm&minutes=240&bin_seconds=10")
+        assert r.status_code == 200 and r.headers["X-Binance-Source"] == "questdb"
+        rows = r.json
+        assert [round((x["best_bid"] + x["best_ask"]) / 2, 6) for x in rows] == [100.0, 101.0, 102.0, 101.0]
+        assert set(rows[0]) == {"bucket", "timestamp", "best_bid", "best_ask", "rel_spread", "rel_vwap_spread",
+                                "imbalance_ratio", "events"}
+        assert rows[0]["bucket"] == "2026-11-21T11:59:20+00:00" and rows[0]["rel_vwap_spread"] is None
+        sample = [s for s in qdb.calls if "SAMPLE BY 10s" in s]
+        assert sample and "last(bid_px)" in sample[0] and "ts >= '2026-11-21T07:59:59.000001Z'" in sample[0]
+        k = client.get("/api/kpis?symbol=BTCUSDT&account=usdm&minutes=240").json
+        assert k["ticks"] == 100 and close(k["last_mid"], 101.0) and close(k["avg_spread"], 0.5)
+        assert client.get("/api/spread?symbol=BTCUSDT&account=usdm").json["median"] == 0.5
+        assert len(client.get("/api/volatility?symbol=BTCUSDT&account=usdm&window=2").json) == 2
+        assert client.get("/api/acf?symbol=BTCUSDT&account=usdm&max_lag=2").json["lags"][0]["lag"] == 1
+        assert "curve" in client.get("/api/impact?symbol=BTCUSDT&account=usdm").json
+    assert fabric.calls == []
+
+
+def test_binance_routes_older_ranges_to_fabric():
+    """A window reaching past QuestDB's oldest row is split: Fabric before the hour-ceiled cutover (hour-aligned
+    fetch, trimmed), QuestDB after; QuestDB down -> everything from Fabric."""
+    bn = _bn(FakeBnQdb(), None)
+    first = _dt(2026, 11, 20, 13, 0, 0, 5000, tzinfo=_tz.utc)          # a TTL-trimmed hourly partition
+    bn._qdb_first = lambda table, symbol: first
+    end = BN_NOW
+    assert bn.segments("bn_book_ticker", "BTCUSDT", _dt(2026, 11, 20, 14, 0, tzinfo=_tz.utc), end) == \
+        [("questdb", _dt(2026, 11, 20, 14, 0, tzinfo=_tz.utc), end)]
+    split = bn.segments("bn_book_ticker", "BTCUSDT", _dt(2026, 11, 20, 12, 0, tzinfo=_tz.utc), end)
+    cut = _dt(2026, 11, 20, 14, 0, tzinfo=_tz.utc)
+    assert split == [("fabric", _dt(2026, 11, 20, 12, 0, tzinfo=_tz.utc), cut), ("questdb", cut, end)]
+    assert bn.segments("bn_book_ticker", "BTCUSDT", _dt(2026, 11, 19, 0, 0, tzinfo=_tz.utc),
+                       _dt(2026, 11, 20, 0, 0, tzinfo=_tz.utc))[0][0] == "fabric"
+    bn._qdb_first = lambda table, symbol: None
+    assert bn.segments("bn_book_ticker", "BTCUSDT", cut, end) == [("fabric", cut, end)]
+
+    qdb, fabric = FakeBnQdb(), FakeBnFabric()
+    with mock.patch.object(app_module, "bn", _bn(qdb, fabric)):
+        r = app_module.app.test_client().get("/api/series?symbol=XAUUSDT&account=usdm&minutes=1440")
+    assert r.status_code == 200 and set(r.headers["X-Binance-Source"].split("+")) == {"questdb", "fabric"}
+    sql, params = fabric.calls[0]
+    assert "market.bn_book_ticker" in sql and params[0] == "XAUUSDT"
+    assert params[1] == _dt(2026, 11, 20, 11, 0) and params[2] == _dt(2026, 11, 20, 14, 0)   # hour-aligned, naive
+    buckets = [x["bucket"] for x in r.json]
+    assert buckets[:2] == ["2026-11-20T12:00:00+00:00", "2026-11-20T12:00:10+00:00"]      # trimmed to the window
+    assert buckets == sorted(buckets)
+
+    down, fabric = FakeBnQdb(down=True), FakeBnFabric()
+    with mock.patch.object(app_module, "bn", _bn(down, fabric)):
+        r = app_module.app.test_client().get("/api/series?symbol=XAUUSDT&account=usdm&minutes=60")
+    assert r.status_code == 200 and r.headers["X-Binance-Source"] == "fabric"
+    assert "QuestDB unreachable" in r.headers["X-Binance-Note"]
+
+
+def test_binance_without_fabric_is_na_not_an_error():
+    """History that only Fabric holds, with Fabric unavailable: the QuestDB part is still served (noted); with
+    nothing left the answer is an n/a payload (200); with no store at all for a live read, a 503."""
+    old = FakeBnQdb(first=BN_NOW - _td(hours=2))
+    with mock.patch.object(app_module, "bn", _bn(old, None)):
+        client = app_module.app.test_client()
+        r = client.get("/api/series?symbol=BTCUSDT&account=usdm&minutes=1440")
+        assert r.status_code == 200 and isinstance(r.json, list)
+        assert "needs Fabric" in r.headers["X-Binance-Note"]
+    stopped = FakeBnQdb(newest=None, first=None)
+    with mock.patch.object(app_module, "bn", _bn(stopped, None)):
+        client = app_module.app.test_client()
+        for url in ("/api/series?symbol=XAGUSDT&account=usdm", "/api/kpis?symbol=XAGUSDT&account=usdm",
+                    "/api/tick-gaps?symbol=XAGUSDT&account=usdm", "/api/ticks?symbol=XAGUSDT&account=usdm",
+                    "/api/order-flow?symbol=XAGUSDT&account=usdm",
+                    "/api/volume-at-price?symbol=XAGUSDT&account=usdm&window=60"):
+            r = client.get(url)
+            assert r.status_code == 200 and r.json["na"].startswith("n/a for Binance"), url
+        assert client.get("/api/volume-at-price/windows?symbol=XAGUSDT&account=usdm").json == {}
+    gone = FakeBnQdb(newest=BN_NOW, first=BN_NOW - _td(hours=1))
+    with mock.patch.object(app_module, "bn", _bn(gone, FakeBnFabric(fail=TimeoutError("slow")))):
+        r = app_module.app.test_client().get("/api/series?symbol=BTCUSDT&account=usdm&minutes=1440")
+        assert r.status_code == 200 and "Fabric query failed" in r.headers["X-Binance-Note"]
+    with mock.patch.object(app_module, "bn", _bn(FakeBnQdb(), None)):
+        with mock.patch.object(app_module.bn, "series", side_effect=binance_source.BinanceError("QuestDB: down")):
+            assert app_module.app.test_client().get("/api/series?symbol=BTCUSDT&account=usdm").status_code == 503
+
+
+def test_binance_book_ticks_flow_vap_activity_shapes():
+    """Book from bn_book_l5, ticks = trades with the aggressor side, order flow = real signed quantity,
+    volume-at-price = traded quantity per trade price (not stored), activity from hourly counts."""
+    with mock.patch.object(app_module, "bn", _bn()):
+        client = app_module.app.test_client()
+        book = client.get("/api/book?symbol=BTCUSDT&account=usdm").json
+        assert book["best_bid"] == 99.0 and book["best_ask"] == 101.0 and len(book["bids"]) == 5
+        assert book["bids"][0] == [99.0, 2.0] and book["asks"][-1] == [105.0, 2.4]
+        assert (book["total_bid"], book["total_ask"]) == (10.0, 12.0)
+
+        ticks = client.get("/api/ticks?symbol=BTCUSDT&account=usdm&limit=2").json
+        assert [t["seq"] for t in ticks] == [2, 1]                         # newest first
+        assert ticks[0]["side"] == "sell" and ticks[1]["side"] == "buy"    # buyer-maker -> seller aggressed
+        assert ticks[0]["kind"] == "trade" and ticks[0]["price"] == 100.9 and ticks[0]["qty"] == 0.2
+        assert close(ticks[0]["spread"], 0.1) and ticks[0]["bid_size"] == 3.0
+
+        flow = client.get("/api/order-flow?symbol=BTCUSDT&account=usdm&minutes=240&bin_seconds=60").json
+        assert flow["basis"] == "trades" and flow["buy_events"] == 7 and flow["sell_events"] == 6
+        assert [p["signed"] for p in flow["series"]] == [2.0, -2.0]
+        assert [p["cumulative"] for p in flow["series"]] == [2.0, 0.0]
+        assert (flow["buy_volume"], flow["sell_volume"], flow["imbalance"]) == (3.5, 3.5, 0.0)
+        assert close(flow["book_imbalance"], 0.1)
+
+        vap = client.get("/api/volume-at-price?symbol=BTCUSDT&account=usdm&window=60").json
+        assert vap["poc"] is not None and close(vap["total_volume"], 5.0) and vap["source"] == "questdb"
+        assert sum(b["ticks"] for b in vap["bins"]) == 7 and vap["volume_unit"] == "traded quantity"
+        assert set(client.get("/api/volume-at-price/windows?symbol=BTCUSDT&account=usdm").json) == \
+            {"60", "120", "180", "240"}
+        refreshed = client.post("/api/volume-at-price/refresh?symbol=BTCUSDT&account=usdm").json
+        assert refreshed["account"] == "usdm" and set(refreshed["windows"]) == {"60", "120", "180", "240"}
+
+        assert client.get("/api/activity?symbol=BTCUSDT&account=usdm&days=1").json == \
+            [{"hour": 10, "events": 5}, {"hour": 11, "events": 7}]
+        assert client.get("/api/activity-days?symbol=BTCUSDT&account=usdm&days=2").json == \
+            [{"day": "2026-11-21", "events": 12}]
+        gaps = client.get("/api/tick-gaps?symbol=BTCUSDT&account=usdm").json
+        assert gaps == analytics.tick_gaps([{"epoch_ms": 1000, "events": 3}, {"epoch_ms": 1003, "events": 1},
+                                            {"epoch_ms": 1020, "events": 1}])
+    # The Binance profile is never written to the cTrader record store.
+    conn = db_module.connect(app_module.cfg.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM vap_run WHERE symbol_id LIKE '%USDT%'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_binance_gap_histogram_matches_the_per_millisecond_analytics():
+    import random
+    rng = random.Random(7)
+    stamps, ms = [], 1_000
+    for _ in range(500):
+        ms += rng.choice([1, 1, 2, 3, 7, 40, 600, 2500, 9000])
+        stamps.append({"epoch_ms": ms, "events": rng.randint(1, 4)})
+    hist = {}
+    prev = None
+    for r in stamps:
+        gap = None if prev is None else r["epoch_ms"] - prev
+        n, ev = hist.get(gap, (0, 0))
+        hist[gap] = (n + 1, ev + r["events"])
+        prev = r["epoch_ms"]
+    rows = [(g, n, ev) for g, (n, ev) in hist.items()]
+    assert binance_source.gaps_from_histogram(rows) == analytics.tick_gaps(stamps)
+    from statistics import median
+    for values in ([1], [1, 2], [5, 1, 3, 3], [2, 2, 9, 1, 1]):
+        counts = {}
+        for v in values:
+            counts[v] = counts.get(v, 0) + 1
+        assert binance_source.weighted_median(counts) == median(values)
+    assert binance_source.weighted_median({}) is None
+
+
+def test_binance_basis_maths():
+    b = [{"bucket": "2026-11-21T10:00:00+00:00", "best_bid": 100.9, "best_ask": 101.1},
+         {"bucket": "2026-11-21T10:00:10+00:00", "best_bid": 101.9, "best_ask": 102.1},
+         {"bucket": "2026-11-21T10:00:20+00:00", "best_bid": None, "best_ask": 103.0}]
+    c = [{"bucket": "2026-11-21T10:00:00Z", "best_bid": 99.5, "best_ask": 100.5},       # Kusto's spelling
+         {"bucket": "2026-11-21T10:00:10Z", "best_bid": 101.5, "best_ask": 102.5},
+         {"bucket": "2026-11-21T10:00:30Z", "best_bid": 103.0, "best_ask": 103.0}]
+    points, s = binance_source.basis(b, c)
+    assert [p["bucket"] for p in points] == ["2026-11-21T10:00:00+00:00", "2026-11-21T10:00:10+00:00",
+                                             "2026-11-21T10:00:20+00:00", "2026-11-21T10:00:30+00:00"]
+    assert close(points[0]["basis_bp"], 100.0) and close(points[1]["basis_bp"], 0.0)
+    assert points[2]["basis_bp"] is None and points[2]["binance_mid"] is None and points[3]["binance_mid"] is None
+    assert s["n"] == 2 and close(s["mean"], 50.0) and close(s["last"], 0.0) and close(s["max"], 100.0)
+    assert close(s["std"], math.sqrt(2 * 50.0 ** 2))
+    assert binance_source.basis([], c)[1]["n"] == 0
+
+
+class _CtReader:
+    """The cTrader feed for the comparison: four 10 s buckets matching FakeBnQdb's, mids 99, 100, 101, 100."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, query):
+        self.calls.append(query)
+        return [{"bucket": f"2026-11-21T11:59:{20 + 10 * i}Z", "best_bid": (m - 0.5) * 100, "best_ask": (m + 0.5) * 100,
+                 "events": 1, "rel_spread": None, "rel_vwap_spread": None}
+                for i, m in enumerate((99.0, 100.0, 101.0, 100.0))]
+
+
+def test_compare_endpoint_mids_basis_and_funding():
+    ct = _CtReader()
+    with mock.patch.object(app_module, "bn", _bn()), mock.patch.object(app_module, "reader", ct):
+        client = app_module.app.test_client()
+        out = client.get("/api/compare?symbol=BTCUSDT&account=usdm&minutes=60").json
+        # Either side of the pair may be the selection.
+        assert client.get("/api/compare?symbol=10026&account=48664595&minutes=60").json["basis"] == out["basis"]
+        assert client.get("/api/compare?symbol=ETHUSDT&account=usdm").json["na"].startswith("n/a")
+        assert client.get("/api/compare?symbol=136&account=49208255").json["na"].startswith("n/a")
+    assert "symbolId == '10026' and ctidTraderAccountId == '48664595'" in ct.calls[0]
+    assert out["ctrader"]["name"] == "BTCUSD" and out["binance"]["symbolId"] == "BTCUSDT"
+    assert [p["binance_mid"] for p in out["series"]] == [100.0, 101.0, 102.0, 101.0]
+    assert [p["ctrader_mid"] for p in out["series"]] == [99.0, 100.0, 101.0, 100.0]
+    expected = [(100 / 99 - 1) * 1e4, 100.0, (102 / 101 - 1) * 1e4, 100.0]
+    assert all(close(p["basis_bp"], e, 1e-6) for p, e in zip(out["series"], expected))
+    assert out["basis"]["n"] == 4 and close(out["basis"]["last"], 100.0, 1e-6)
+    assert out["funding"]["funding_rate"] == 0.0001 and close(out["funding"]["premium_bp"], (100.5 / 100.4 - 1) * 1e4, 1e-6)
+    assert app_module.app.test_client().get("/api/compare?symbol=10026&account=48664595").json["na"]
+
+
+def test_binance_cache_is_per_key_and_expires():
+    clock = [0.0]
+    cache = binance_source.Cache(clock=lambda: clock[0], max_entries=8)
+    calls = []
+    def load(v):
+        calls.append(v)
+        return v
+    assert cache.get(("a",), 3, lambda: load(1)) == 1 and cache.get(("a",), 3, lambda: load(2)) == 1
+    assert cache.get(("b",), 3, lambda: load(3)) == 3
+    clock[0] = 4
+    assert cache.get(("a",), 3, lambda: load(4)) == 4 and calls == [1, 3, 4]
+    for i in range(20):
+        cache.get(("k", i), 3, lambda: i)
+    assert len(cache._entries) <= 8
+    # Five panels built on one window share a single QuestDB scan.
+    qdb = FakeBnQdb()
+    with mock.patch.object(app_module, "bn", _bn(qdb)):
+        client = app_module.app.test_client()
+        for url in ("/api/kpis", "/api/spread", "/api/volatility", "/api/acf", "/api/impact"):
+            client.get(url + "?symbol=BTCUSDT&account=usdm&minutes=240")
+    assert len([s for s in qdb.calls if "SAMPLE BY 10s" in s]) == 1
 
 
 if __name__ == "__main__":

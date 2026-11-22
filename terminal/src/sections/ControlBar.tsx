@@ -5,7 +5,7 @@ import { imgCalendarDays, imgChevronDown, imgPlay } from "../assets";
 type Props = { assetClass: string | null; instrument: string; running: boolean };
 
 export default function ControlBar({ assetClass, instrument, running }: Props) {
-  const { actions, summary, live } = useMarket();
+  const { actions, summary, live, venueLabel } = useMarket();
   // The window the numbers describe: anchored on the instrument's newest tick,
   // so a closed market shows its last session rather than an empty "now".
   const end = summary?.lastBucket ?? null;
@@ -62,7 +62,7 @@ export default function ControlBar({ assetClass, instrument, running }: Props) {
           className="[word-break:break-word] font-sans font-normal leading-[1.4] not-italic relative shrink-0 text-[#94a3b3] text-[10px] whitespace-nowrap"
           data-node-id="2007:7151"
         >
-          INSTRUMENT
+          INSTRUMENT · {venueLabel.toUpperCase()}
         </p>
         <div
           className="bg-[#11161d] border border-[#29323d] border-solid content-stretch flex h-[36px] items-center justify-between overflow-clip px-[12px] relative rounded-[4px] shrink-0 w-full"

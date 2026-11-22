@@ -10,6 +10,7 @@ from flask import Flask, abort, jsonify, redirect, request, send_from_directory,
 from werkzeug.security import safe_join
 
 import analytics
+import binance_source
 import db
 import depth_source
 import queries
@@ -51,6 +52,9 @@ reader = KustoReader(cfg)
 RAW_SOURCE = os.environ.get("WEBAPP_RAW_SOURCE", "").strip().lower() or "kusto"
 qdb = depth_source.make_source(RAW_SOURCE, os.environ.get("QUESTDB_URL", "").strip() or None) \
     if RAW_SOURCE == "questdb" else None
+# The Binance USD-M venue (broker "binance", account "usdm"): QuestDB bn_* for the last 23 h, Fabric market.bn_*
+# for older ranges; see binance_source.py. On by default; WEBAPP_BINANCE=0 removes the venue (its requests 400).
+bn = binance_source.make_source(os.environ.get("QUESTDB_URL", "").strip() or None)
 # Two Vite builds share this server: the landing page owns `/` (its bundle is
 # served from landing/dist/assets at /assets) and the terminal lives under
 # /terminal/ (built with base "/terminal/", so its bundle asks for
@@ -307,7 +311,12 @@ def symbols():
         conn.close()
 
     return jsonify([_instrument(row, mapping.get(_triple(row)))
-                    for row in collected])
+                    for row in collected] + _binance_instruments())
+
+
+def _binance_instruments():
+    """The Binance venue's instruments (a separate broker/account, so they never collide with a cTrader triple)."""
+    return bn.instruments() if bn is not None else []
 
 
 def _collected_instruments():
@@ -390,6 +399,13 @@ def _mapping_by_triple(conn):
     return mapping
 
 
+def _binance_pair(account, symbol_id):
+    symbol = binance_source.pair_for_ctrader(account, symbol_id) if bn is not None else None
+    if symbol is None:
+        return None
+    return {"broker": binance_source.BROKER, "account": binance_source.ACCOUNT, "symbolId": symbol, "name": symbol}
+
+
 def _instrument(row, mapped):
     """One `/api/symbols` entry: the collected triple plus whatever the map knows."""
     out = {
@@ -405,6 +421,10 @@ def _instrument(row, mapped):
         # When the feed last ticked for this instrument. A closed market (gold
         # at the weekend) is still listed; the UI shows it as not live.
         "lastSeen": _text(row.get("last_seen")),
+        "venue": "ctrader",
+        # The Binance instrument this one is compared against (/api/compare), if any.
+        "pair": _binance_pair(_text(_first(row, "ctidTraderAccountId", "ctid_trader_account", "account")),
+                              _text(_first(row, "symbolId", "symbol_id"))),
     }
     if mapped is not None:
         out["name"] = mapped["symbol_name"]
@@ -433,9 +453,9 @@ def asset_classes():
 
     names = list(db.ASSET_CLASSES)
     counts = {name: 0 for name in names}
-    for row in collected:
-        mapped = mapping.get(_triple(row))
-        key = mapped["asset_class"] if mapped else None
+    keys = [(mapping.get(_triple(row)) or {}).get("asset_class") for row in collected]
+    keys += [row["assetClass"] for row in _binance_instruments()]
+    for key in keys:
         if key not in counts:
             # Unmapped, or a class the map did not recognise (e.g. "Other").
             key = key or db.ASSET_CLASS_UNKNOWN
@@ -461,7 +481,39 @@ def _account_arg():
 
 
 def _instrument_args():
+    """(symbol, account). The Binance venue (account `usdm`) takes its exchange symbol, checked against the
+    venue's whitelist; every other account is a cTrader one (numeric ids)."""
+    if bn is not None and binance_source.is_binance(request.args.get("account", "")):
+        symbol = request.args.get("symbol", "")
+        if not binance_source.valid_symbol(symbol):
+            abort(400, "symbol must be one of the Binance venue's symbols")
+        return symbol, binance_source.ACCOUNT
     return _symbol_arg(), _account_arg()
+
+
+def _is_binance(account):
+    return bn is not None and binance_source.is_binance(account)
+
+
+def _binance(load):
+    """Run one Binance read and answer it: the payload; `{"na": reason}` (200) when the data does not exist
+    here; 503 when no store answers. Headers say which stores served it and why anything is missing."""
+    bn.begin()
+    try:
+        payload = load()
+    except binance_source.NotAvailable as exc:
+        payload = {"na": exc.reason}
+    except binance_source.BinanceError as exc:
+        app.logger.warning("Binance read failed", exc_info=True)
+        response = jsonify(error=f"Binance data unavailable: {exc}")
+        response.status_code = 503
+        return response
+    response = jsonify(payload)
+    used, notes = bn.provenance()
+    response.headers["X-Binance-Source"] = used
+    if notes:
+        response.headers["X-Binance-Note"] = notes[:500]
+    return response
 
 
 def _qdb_window(symbol_id, minutes, account):
@@ -508,12 +560,16 @@ def series():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 60, 1, 1440)
     bin_seconds = _int_arg("bin_seconds", 10, 1, 3600)
+    if _is_binance(account):
+        return _binance(lambda: bn.series(symbol_id, minutes, bin_seconds))
     return jsonify(_series_rows(symbol_id, minutes, account, bin_seconds))
 
 
 @app.get("/api/book")
 def book():
     symbol_id, account = _instrument_args()
+    if _is_binance(account):
+        return _binance(lambda: bn.book(symbol_id))
     rows = reader.run(queries.latest_book(cfg.table, symbol_id, account))
     if not rows:
         return jsonify(None)
@@ -537,6 +593,8 @@ def book():
 def kpis():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
+    if _is_binance(account):
+        return _binance(lambda: analytics.kpis(bn.series(symbol_id, minutes, BIN_SECONDS), BIN_SECONDS))
     return jsonify(analytics.kpis(_series_rows(symbol_id, minutes, account), BIN_SECONDS))
 
 
@@ -544,6 +602,8 @@ def kpis():
 def spread():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
+    if _is_binance(account):
+        return _binance(lambda: analytics.spread(bn.series(symbol_id, minutes, BIN_SECONDS)))
     return jsonify(analytics.spread(_series_rows(symbol_id, minutes, account)))
 
 
@@ -552,6 +612,9 @@ def volatility():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
     window = _int_arg("window", 30, 2, 1000)
+    if _is_binance(account):
+        return _binance(lambda: analytics.rolling_volatility(
+            bn.series(symbol_id, minutes, BIN_SECONDS), BIN_SECONDS, window))
     return jsonify(analytics.rolling_volatility(
         _series_rows(symbol_id, minutes, account), BIN_SECONDS, window))
 
@@ -561,6 +624,8 @@ def acf():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
     max_lag = _int_arg("max_lag", 30, 1, 100)
+    if _is_binance(account):
+        return _binance(lambda: analytics.autocorrelation(bn.series(symbol_id, minutes, BIN_SECONDS), max_lag))
     return jsonify(analytics.autocorrelation(_series_rows(symbol_id, minutes, account), max_lag))
 
 
@@ -568,6 +633,8 @@ def acf():
 def activity():
     symbol_id, account = _instrument_args()
     days = _int_arg("days", 1, 1, 30)
+    if _is_binance(account):
+        return _binance(lambda: bn.activity(symbol_id, days))
     return jsonify(reader.run(queries.activity(cfg.table, symbol_id, days, account)))
 
 
@@ -576,6 +643,8 @@ def activity_days():
     """Event count per UTC day - the activity calendar."""
     symbol_id, account = _instrument_args()
     days = _int_arg("days", 42, 1, 120)
+    if _is_binance(account):
+        return _binance(lambda: bn.activity_days(symbol_id, days))
     rows = reader.run(queries.activity_days(cfg.table, symbol_id, days, account))
     return jsonify([{"day": str(r["day"])[:10], "events": r["events"]} for r in rows])
 
@@ -584,6 +653,8 @@ def activity_days():
 def tick_gaps():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 60, 1, 1440)
+    if _is_binance(account):
+        return _binance(lambda: bn.tick_gaps(symbol_id, minutes))
     rows = None
     window = _qdb_window(symbol_id, minutes, account)
     if window is not None:
@@ -605,6 +676,9 @@ def order_flow():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
     bin_seconds = _int_arg("bin_seconds", 60, 10, 3600)
+    if _is_binance(account):
+        # Binance has trades: real aggressor-signed quantity, not the tick-rule proxy.
+        return _binance(lambda: bn.order_flow(symbol_id, minutes, bin_seconds))
     return jsonify(analytics.order_flow(_series_rows(symbol_id, minutes, account, bin_seconds)))
 
 
@@ -612,6 +686,9 @@ def order_flow():
 def impact():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
+    if _is_binance(account):
+        return _binance(lambda: analytics.burst_impact(
+            bn.series(symbol_id, minutes, BIN_SECONDS), bin_seconds=BIN_SECONDS))
     return jsonify(analytics.burst_impact(
         _series_rows(symbol_id, minutes, account), bin_seconds=BIN_SECONDS))
 
@@ -620,6 +697,9 @@ def impact():
 def ticks():
     symbol_id, account = _instrument_args()
     limit = _int_arg("limit", 14, 1, 200)
+    if _is_binance(account):
+        # Trades (aggressor side from Binance's buyer-maker flag) with the prevailing top of book.
+        return _binance(lambda: bn.trades(symbol_id, limit))
     rows = reader.run(queries.recent_ticks(cfg.table, symbol_id, limit, account))
     return jsonify(analytics.raw_ticks(rows, cfg.price_scale)[:limit])
 
@@ -693,6 +773,10 @@ def volume_at_price():
         abort(400, f"window must be one of {', '.join(map(str, WINDOWS))}")
     refresh = request.args.get("refresh", "") in ("1", "true", "yes")
 
+    if _is_binance(account):
+        # Real traded quantity per trade price, computed on request (never written to the vap_run record).
+        return _binance(lambda: bn.volume_at_price(symbol_id, window, fresh=refresh))
+
     if refresh:
         _compute_vap(symbol_id, account)
         return jsonify(_vap_payload(symbol_id, window, "kusto", account))
@@ -711,6 +795,15 @@ def volume_at_price_windows():
     """Every lookback's stored profile for one symbol, newest stop each."""
     symbol_id, account = _instrument_args()
     out = {}
+    if _is_binance(account):
+        def every_window():
+            for minutes in WINDOWS:
+                try:
+                    out[str(minutes)] = bn.volume_at_price(symbol_id, minutes)
+                except binance_source.NotAvailable:
+                    pass
+            return out
+        return _binance(every_window)
     for window in WINDOWS:
         stored = _vap_payload(symbol_id, window, "local", account)
         if stored is not None:
@@ -724,6 +817,8 @@ def volume_at_price_refresh():
 
     Called by the scheduled refresh (cron) and by the terminal on demand."""
     symbol_id, account = _instrument_args()
+    if _is_binance(account):
+        return _binance(lambda: _binance_vap_refresh(symbol_id, account))
     _, as_of, profiles = _compute_vap(symbol_id, account)
     return jsonify({
         "symbol": symbol_id,
@@ -735,6 +830,75 @@ def volume_at_price_refresh():
             for w, p in profiles.items()
         },
     })
+
+
+def _binance_vap_refresh(symbol_id, account):
+    """The Run button on a Binance instrument: recompute every window from QuestDB/Fabric (nothing is stored)."""
+    profiles = {w: bn.volume_at_price(symbol_id, w, fresh=True) for w in WINDOWS}
+    return {
+        "symbol": symbol_id,
+        "account": account,
+        "as_of": max(p["as_of"] for p in profiles.values()),
+        "windows": {str(w): {"poc": p["poc"], "value_area": p["value_area"],
+                             "total_volume": p["total_volume"], "bins": len(p["bins"])}
+                    for w, p in profiles.items()},
+    }
+
+
+# --- Cross-venue comparison ----------------------------------------------------
+#
+# GET /api/compare?symbol=..&account=..&minutes=..: a Binance perpetual against the cTrader instrument it is
+# paired with (binance_source.PAIRS), either side selectable. Both mids per 10 s bucket on one time axis and the
+# basis in bp, Binance mid / cTrader mid - 1. The window is the cTrader instrument's trailing `minutes` (read through
+# the current cTrader source path, `_series_rows`: Kusto, or QuestDB ct_depth when switched on); the Binance side is
+# read over exactly that range, so a closed cTrader market (gold at the weekend) compares its last session. When the
+# cTrader side has nothing, the Binance window stands alone (basis null). Funding: the bn_mark_price row at the end.
+
+def _compare(symbol_id, account, minutes):
+    if binance_source.is_binance(account):
+        bn_symbol = symbol_id
+    else:
+        bn_symbol = binance_source.pair_for_ctrader(account, symbol_id)
+    pair = binance_source.PAIRS.get(bn_symbol) if bn_symbol else None
+    if pair is None:
+        raise binance_source.NotAvailable("n/a: no Binance / cTrader pair is mapped for this instrument")
+    ct_broker, ct_account, ct_symbol, ct_name = pair
+
+    ct_rows, ct_error = [], None
+    try:
+        ct_rows = _series_rows(ct_symbol, minutes, ct_account)
+    except Exception as exc:  # noqa: BLE001 - the Binance side is still worth showing
+        app.logger.warning("cTrader series for the comparison failed", exc_info=True)
+        ct_error = f"cTrader feed unavailable ({type(exc).__name__})"
+    stamps = [depth_source._utc(r["bucket"]) for r in ct_rows if r.get("bucket")]
+    if stamps:
+        start, end = min(stamps), max(stamps) + timedelta(seconds=BIN_SECONDS)
+        bn_rows = bn.series_range(bn_symbol, start, end, BIN_SECONDS)
+    else:
+        bn_rows = bn.series(bn_symbol, minutes, BIN_SECONDS)
+        end = depth_source._utc(bn_rows[-1]["bucket"]) + timedelta(seconds=BIN_SECONDS) if bn_rows else None
+    points, summary = binance_source.basis(bn_rows, ct_rows)
+    funding = bn.mark(bn_symbol, end) if end is not None else None
+    return {
+        "binance": {"broker": binance_source.BROKER, "account": binance_source.ACCOUNT, "symbolId": bn_symbol,
+                    "name": bn_symbol, "venue": binance_source.VENUE_LABEL},
+        "ctrader": {"broker": ct_broker, "account": ct_account, "symbolId": ct_symbol, "name": ct_name,
+                    "error": ct_error},
+        "bin_seconds": BIN_SECONDS,
+        "definition": "basis_bp = (binance_mid / ctrader_mid - 1) * 10000, per 10 s bucket (last quote)",
+        "series": points,
+        "basis": summary,
+        "funding": funding,
+    }
+
+
+@app.get("/api/compare")
+def compare():
+    symbol_id, account = _instrument_args()
+    minutes = _int_arg("minutes", 240, 1, 1440)
+    if bn is None:
+        return jsonify(na="n/a: the Binance venue is switched off (WEBAPP_BINANCE=0)")
+    return _binance(lambda: _compare(symbol_id, account, minutes))
 
 
 # --- System status -------------------------------------------------------------

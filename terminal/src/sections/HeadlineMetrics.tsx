@@ -10,7 +10,7 @@ function tone(positive: boolean | null): string {
 }
 
 export default function HeadlineMetrics() {
-  const { summary, windowLabel, symbolLabel, live } = useMarket();
+  const { summary, windowLabel, symbolLabel, live, eventNoun } = useMarket();
   const k = formatKpis(summary);
   return (
     <div
@@ -39,7 +39,7 @@ export default function HeadlineMetrics() {
           className="font-mono leading-[1.4] relative shrink-0 text-[#94a3b3] text-[9px] whitespace-nowrap"
           data-node-id="2007:7188"
         >
-          depth events · {windowLabel}
+          {eventNoun} · {windowLabel}
         </p>
       </div>
       <div

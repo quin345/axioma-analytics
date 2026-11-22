@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { AssetClassCount, SeriesPoint } from "../api/types";
+import type { AssetClassCount, InstrumentPair, SeriesPoint } from "../api/types";
 import type { Summary } from "../lib/metrics";
 
 export interface MarketActions {
@@ -19,6 +19,16 @@ export interface Market {
   // account also scopes every query: a symbol id is shared across brokers.
   broker: string | null;
   account: string | null;
+  // "ctrader" or "binance", and the venue's display label ("Binance USD-M").
+  // Binance instruments are history-only when `historical` (no longer collected).
+  venue: string;
+  venueLabel: string;
+  historical: boolean;
+  // The instrument on the other venue the comparison panel reads, or null.
+  pair: InstrumentPair | null;
+  // What one "event" is on this venue: a depth update (cTrader) or a
+  // book-ticker update (Binance). Captions use it.
+  eventNoun: string;
   // When the feed last ticked for the selection, and whether that is recent
   // enough to call the market live (a closed market shows its last session).
   lastSeen: string | null;
@@ -47,6 +57,11 @@ const defaultMarket: Market = {
   symbolId: null,
   broker: null,
   account: null,
+  venue: "ctrader",
+  venueLabel: "cTrader",
+  historical: false,
+  pair: null,
+  eventNoun: "depth events",
   lastSeen: null,
   live: false,
   refreshKey: 0,

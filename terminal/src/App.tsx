@@ -136,6 +136,11 @@ export default function AxiomaMarketAnalyticsTerminal() {
     symbolId: selected?.symbolId ?? null,
     broker: selected?.broker ?? null,
     account: selected?.account ?? null,
+    venue: selected?.venue ?? "ctrader",
+    venueLabel: selected?.venueLabel ?? "cTrader",
+    historical: selected?.historical ?? false,
+    pair: selected?.pair ?? null,
+    eventNoun: selected?.venue === "binance" ? "book-ticker updates" : "depth events",
     lastSeen,
     live,
     refreshKey,
@@ -147,7 +152,17 @@ export default function AxiomaMarketAnalyticsTerminal() {
     summary,
     ticks: summary ? summary.ticks : null,
     windowLabel: WINDOWS[windowSize].label,
-    status: error ? `error: ${error}` : running ? "running" : live ? "live" : "market closed",
+    status: error?.startsWith("NotAvailable: ")
+      ? error.slice("NotAvailable: ".length)
+      : error
+      ? `error: ${error}`
+      : running
+        ? "running"
+        : live
+          ? "live"
+          : selected?.historical
+            ? "historical (no longer collected)"
+            : "market closed",
   };
 
   return (
