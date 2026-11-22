@@ -1,0 +1,9 @@
+# Install: install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.logrotate /etc/logrotate.d/axioma-trades-live
+/var/log/axioma/trades-live.log {
+    weekly
+    rotate 2
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

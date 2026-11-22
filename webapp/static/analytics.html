@@ -434,6 +434,8 @@ function load() {
 }
 window.addEventListener("popstate", function () { if (ST.data) fromLocation(); });
 load();
+// near real time: the cron rewrites today's partial report every 2 minutes; re-read it each minute while visible
+setInterval(function () { if (!document.hidden) load(); }, 60000);
 </script>
 </body>
 </html>
