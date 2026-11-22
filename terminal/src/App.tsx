@@ -7,20 +7,13 @@ import DataAndCoverage from "./sections/DataAndCoverage";
 import { MarketProvider, type Market, type MarketActions } from "./context/MarketContext";
 import { useAssetClasses, useSeries, useSymbols } from "./hooks/useMarketData";
 import { refreshVolumeAtPrice } from "./api/endpoints";
-import type { Instrument } from "./api/types";
+import { keyOf } from "./lib/instrument";
 import { summarise } from "./lib/metrics";
 import { decimalsForMid, setPriceDecimals } from "./lib/format";
 import { WINDOWS } from "./lib/window";
 
 // A feed that has not ticked for this long is shown as closed, not live.
 const LIVE_AFTER_MS = 5 * 60_000;
-
-// An instrument's identity. A symbol id is shared across brokers (114 is
-// BTCUSD on one account and EURCHF on another), so selection is keyed on the
-// account as well, never on the bare id.
-function keyOf(i: Instrument): string {
-  return `${i.account ?? ""}:${i.symbolId}`;
-}
 
 export default function AxiomaMarketAnalyticsTerminal() {
   const [activeTab, setActiveTab] = useState("analytics");
@@ -98,26 +91,19 @@ export default function AxiomaMarketAnalyticsTerminal() {
       });
   };
 
-  // Actions the controls call directly. Each control has its own onClick.
+  // Actions the controls call directly.
   const actions: MarketActions = {
     setTab: setActiveTab,
     setWindow: setWindowSize,
-    cycleAssetClass: () => {
-      const order = assetClasses.data?.filter((c) => c.count > 0).map((c) => c.assetClass) ?? [];
-      if (order.length === 0) return;
-      setAssetClass((current) => {
-        if (current === null) return order[0];
-        const index = order.indexOf(current);
-        // Past the last class, wrap back to "all".
-        return index === -1 || index === order.length - 1 ? null : order[index + 1];
-      });
-    },
-    cycleSymbol: () => {
-      if (visible.length === 0) return;
-      setSelectedKey((current) => {
-        const index = current === null ? -1 : visible.findIndex((i) => keyOf(i) === current);
-        return keyOf(visible[(index + 1) % visible.length]);
-      });
+    selectSymbol: setSelectedKey,
+    selectAssetClass: (cls) => {
+      setAssetClass(cls);
+      // Keep the instrument when it is still in the class, else take the
+      // first one in it (the effect above would do the same a render later).
+      const inClass = cls ? instruments.filter((i) => i.assetClass === cls) : instruments;
+      if (inClass.length > 0 && !inClass.some((i) => keyOf(i) === selectedKey)) {
+        setSelectedKey(keyOf(inClass[0]));
+      }
     },
     run,
   };
@@ -145,6 +131,9 @@ export default function AxiomaMarketAnalyticsTerminal() {
     live,
     refreshKey,
     priceDecimals,
+    instruments: visible,
+    selectedKey,
+    symbolsStatus: symbols.error ? "error" : instruments.length === 0 ? "loading" : "ready",
     assetClass,
     assetClasses: assetClasses.data ?? [],
     windowMinutes: WINDOWS[windowSize].minutes,

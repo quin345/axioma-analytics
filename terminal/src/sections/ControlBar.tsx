@@ -1,11 +1,46 @@
 import { useMarket } from "../context/MarketContext";
 import { fmtDateUtc, fmtTimeUtc } from "../lib/format";
-import { imgCalendarDays, imgChevronDown, imgPlay } from "../assets";
+import { keyOf } from "../lib/instrument";
+import { imgCalendarDays, imgPlay } from "../assets";
+import Dropdown, { type DropdownOption } from "./Dropdown";
+
+const ALL = "__all__";
+// An instrument not ticked for this long is shown dimmed with its age.
+const STALE_MS = 7 * 86_400_000;
+
+function ageLabel(iso: string | null): string | undefined {
+  const ms = iso ? Date.now() - Date.parse(iso) : NaN;
+  if (!(ms >= STALE_MS)) return undefined;
+  return `${Math.floor(ms / 86_400_000)}d ago`;
+}
 
 type Props = { assetClass: string | null; instrument: string; running: boolean };
 
 export default function ControlBar({ assetClass, instrument, running }: Props) {
-  const { actions, summary, live, venueLabel } = useMarket();
+  const { actions, summary, live, venueLabel, instruments, selectedKey, assetClasses } =
+    useMarket();
+  const classOptions: DropdownOption[] = [
+    { value: ALL, label: "All classes", meta: String(assetClasses.reduce((n, c) => n + c.count, 0)) },
+    ...assetClasses
+      .filter((c) => c.count > 0)
+      .map((c) => ({ value: c.assetClass, label: c.assetClass, meta: String(c.count) })),
+  ];
+  // cTrader first, then the other venues; the server order holds within each.
+  const instrumentOptions: DropdownOption[] = instruments
+    .map((i, n) => ({ i, n }))
+    .sort((a, b) => Number(a.i.venue === "binance") - Number(b.i.venue === "binance") || a.n - b.n)
+    .map(({ i }) => {
+      const age = ageLabel(i.lastSeen);
+      return {
+        value: keyOf(i),
+        label: i.standardizedName ?? i.name ?? `Symbol ${i.symbolId}`,
+        secondary: [i.broker, i.account].filter(Boolean).join(" · ") || undefined,
+        tag: i.historical ? "historical" : undefined,
+        meta: age,
+        dim: i.historical || age !== undefined,
+        group: i.venueLabel ?? "cTrader",
+      };
+    });
   // The window the numbers describe: anchored on the instrument's newest tick,
   // so a closed market shows its last session rather than an empty "now".
   const end = summary?.lastBucket ?? null;
@@ -28,30 +63,14 @@ export default function ControlBar({ assetClass, instrument, running }: Props) {
         >
           ASSET CLASS
         </p>
-        <div
-          className="bg-[#11161d] border border-[#29323d] border-solid content-stretch flex h-[36px] items-center justify-between overflow-clip px-[12px] relative rounded-[4px] shrink-0 w-full"
-          onClick={() => actions.cycleAssetClass()}
-          data-node-id="2007:7147"
-          data-name="Selection"
-        >
-          <p
-            className="[word-break:break-word] font-mono leading-[1.4] not-italic relative shrink-0 text-[#e7edf3] text-[12px] whitespace-nowrap"
-            data-node-id="2007:7148"
-          >
-            {assetClass ?? "All classes"}
-          </p>
-          <div
-            className="relative shrink-0 size-[12px]"
-            data-node-id="2007:8384"
-            data-name="chevron-down"
-          >
-            <img
-              alt=""
-              className="absolute block inset-0 max-w-none size-full"
-              src={imgChevronDown}
-            />
-          </div>
-        </div>
+        <Dropdown
+          ariaLabel="Asset class"
+          options={classOptions}
+          value={assetClass ?? ALL}
+          onChange={(v) => actions.selectAssetClass(v === ALL ? null : v)}
+          display={assetClass ?? "All classes"}
+          popoverWidth={190}
+        />
       </div>
       <div
         className="content-stretch flex flex-col gap-[7px] items-start overflow-clip relative shrink-0 w-[185px]"
@@ -64,30 +83,15 @@ export default function ControlBar({ assetClass, instrument, running }: Props) {
         >
           INSTRUMENT · {venueLabel.toUpperCase()}
         </p>
-        <div
-          className="bg-[#11161d] border border-[#29323d] border-solid content-stretch flex h-[36px] items-center justify-between overflow-clip px-[12px] relative rounded-[4px] shrink-0 w-full"
-          onClick={() => actions.cycleSymbol()}
-          data-node-id="2007:7152"
-          data-name="Selection"
-        >
-          <p
-            className="[word-break:break-word] font-mono leading-[1.4] not-italic relative shrink-0 text-[#e7edf3] text-[12px] whitespace-nowrap"
-            data-node-id="2007:7153"
-          >
-            {instrument}
-          </p>
-          <div
-            className="relative shrink-0 size-[12px]"
-            data-node-id="2007:8387"
-            data-name="chevron-down"
-          >
-            <img
-              alt=""
-              className="absolute block inset-0 max-w-none size-full"
-              src={imgChevronDown}
-            />
-          </div>
-        </div>
+        <Dropdown
+          ariaLabel="Instrument"
+          options={instrumentOptions}
+          value={selectedKey}
+          onChange={actions.selectSymbol}
+          display={instrument}
+          disabled={instrumentOptions.length === 0}
+          popoverWidth={300}
+        />
       </div>
       <div
         className="content-stretch flex flex-col gap-[7px] items-start overflow-clip relative shrink-0 w-[224px]"
