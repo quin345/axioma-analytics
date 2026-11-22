@@ -1,0 +1,40 @@
+# Admin app install (run as root; none of this has been run)
+
+Prerequisite: DNS A record admin.axiomanalytics.info points at this server; the cTrader app's
+redirect URIs include https://admin.axiomanalytics.info/data-collector/callback and
+https://admin.axiomanalytics.info/auto-trade/callback. The code must be merged to main first.
+
+```bash
+# 1. user, group, directories
+id axioma >/dev/null 2>&1 || useradd --system --home /nonexistent --shell /usr/sbin/nologin axioma
+install -d -o root   -g axioma -m 0750 /etc/axioma
+install -d -o axioma -g axioma -m 0700 /etc/axioma/tokens
+
+# 2. cTrader app credentials (owner types the values; keep them out of shell history)
+install -o root -g axioma -m 0640 /dev/null /etc/axioma/ctrader-app.env
+${EDITOR:-nano} /etc/axioma/ctrader-app.env     # CTRADER_APP_CLIENT_ID=...  CTRADER_APP_CLIENT_SECRET=...
+
+# 3. session signing key
+install -o root -g axioma -m 0640 /dev/null /etc/axioma/admin_session.key
+head -c 48 /dev/urandom | base64 > /etc/axioma/admin_session.key
+
+# 4. admin account (prompts for the password; file ends up 0640 root:axioma)
+cd /root/axioma-analytics && venv/bin/python -m admin_app.setpass --user NAME
+chgrp axioma /etc/axioma/admin_users.json && chmod 0640 /etc/axioma/admin_users.json
+
+# 5. units (the axioma user must be able to read the repo and venv)
+cp deploy/admin-app/axioma-admin.service deploy/token-refresh-*.service deploy/token-refresh-*.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now axioma-admin.service
+systemctl enable --now token-refresh-collector.timer token-refresh-autotrade.timer
+
+# 6. nginx + TLS
+cp deploy/admin-app/nginx-admin.axiomanalytics.info.conf /etc/nginx/sites-available/admin.axiomanalytics.info
+ln -s /etc/nginx/sites-available/admin.axiomanalytics.info /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+certbot --nginx -d admin.axiomanalytics.info
+```
+
+Then log in at https://admin.axiomanalytics.info/admin/ and press "Connect collector" / "Connect autotrade".
+Note: setpass runs as root, so the users file is owned by root; step 4 sets the group.
+The /root/axioma-analytics tree must be traversable by user axioma (or deploy a copy), otherwise the units fail.

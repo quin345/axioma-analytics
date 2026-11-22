@@ -1,0 +1,336 @@
+"""Admin app tests: fakes only, no network, temp dirs."""
+import json
+import logging
+import os
+import stat
+import tempfile
+import time
+import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+import token_refresh
+from admin_app import auth, ctrader_oauth, token_store
+from admin_app.app import create_app
+
+HOST = "https://admin.axiomanalytics.info"
+ACCESS, REFRESH = "ACCESS-SECRET-aaa111", "REFRESH-SECRET-bbb222"
+PASSWORD = "correct horse battery"
+
+
+class FakeResp:
+    def __init__(self, data):
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+class FakeHttp:
+    def __init__(self, data=None, exc=None):
+        self.data = data if data is not None else {"accessToken": ACCESS, "refreshToken": REFRESH, "expiresIn": 2592000}
+        self.exc, self.calls = exc, []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append((url, dict(params)))
+        if self.exc:
+            raise self.exc
+        return FakeResp(self.data)
+
+
+def sample(obtained=None, expires_in=2592000, consumer="collector"):
+    return {"accessToken": "old-access", "refreshToken": "old-refresh", "expiresIn": expires_in,
+            "obtained_at_epoch": int(obtained if obtained is not None else time.time()),
+            "consumer": consumer, "host": "h"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = os.path.join(self.tmp.name, "tokens")
+        os.mkdir(self.dir)
+        self.creds = os.path.join(self.tmp.name, "app.env")
+        with open(self.creds, "w") as f:
+            f.write("CTRADER_APP_CLIENT_ID=cid123\nCTRADER_APP_CLIENT_SECRET=csecret456\n")
+        self.users = os.path.join(self.tmp.name, "users.json")
+        with open(self.users, "w") as f:
+            json.dump({"admin": auth.make_record(PASSWORD)}, f)
+        self.now = [1_700_000_000.0]
+        self.http = FakeHttp()
+
+
+class StoreTests(Base):
+    def p(self):
+        return token_store.store_path("collector", self.dir)
+
+    def test_write_atomic_prev_and_mode(self):
+        token_store.write_store(self.p(), sample())
+        self.assertEqual(stat.S_IMODE(os.stat(self.p()).st_mode), 0o600)
+        self.assertFalse(os.path.exists(self.p() + ".prev"))
+        second = dict(sample(), accessToken="new-access")
+        token_store.write_store(self.p(), second)
+        self.assertEqual(token_store.read_store(self.p())["accessToken"], "new-access")
+        self.assertEqual(token_store.read_store(self.p() + ".prev")["accessToken"], "old-access")
+        self.assertEqual(stat.S_IMODE(os.stat(self.p() + ".prev").st_mode), 0o600)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(".tmp-")], [])
+
+    def test_refuses_empty_tokens(self):
+        for k in ("accessToken", "refreshToken"):
+            with self.assertRaises(ValueError):
+                token_store.write_store(self.p(), dict(sample(), **{k: ""}))
+        self.assertFalse(os.path.exists(self.p()))
+
+    def test_flock_taken_on_lock_file(self):
+        with mock.patch("fcntl.flock") as fl:
+            token_store.write_store(self.p(), sample())
+        import fcntl
+        self.assertIn(fcntl.LOCK_EX, [c.args[1] for c in fl.call_args_list])
+        self.assertTrue(os.path.exists(self.p() + ".lock"))
+
+    def test_summary_has_no_tokens(self):
+        token_store.write_store(self.p(), sample())
+        s = token_store.store_summary(self.p())
+        self.assertEqual(set(s), {"consumer", "expires_at", "days_left", "obtained_at"})
+        self.assertNotIn("old-access", json.dumps(s))
+        self.assertIsNone(token_store.store_summary(token_store.store_path("autotrade", self.dir)))
+
+    def test_stores_are_separate_files(self):
+        self.assertNotEqual(self.p(), token_store.store_path("autotrade", self.dir))
+
+
+class OAuthTests(Base):
+    def test_validate(self):
+        for bad in ({}, {"accessToken": "a", "refreshToken": "", "expiresIn": 5},
+                    {"accessToken": "", "refreshToken": "r", "expiresIn": 5},
+                    {"accessToken": "a", "refreshToken": "r", "expiresIn": 0}, "x", None):
+            with self.assertRaises(ctrader_oauth.OAuthError):
+                ctrader_oauth.validate(bad)
+        ctrader_oauth.validate({"accessToken": "a", "refreshToken": "r", "expiresIn": 5})
+
+    def test_exchange_uses_fixed_redirect_per_consumer(self):
+        creds = ctrader_oauth.load_app_creds(self.creds)
+        for c, uri in ctrader_oauth.REDIRECT_URIS.items():
+            ctrader_oauth.exchange_code(self.http, creds, c, "CODE")
+            self.assertEqual(self.http.calls[-1][1]["redirect_uri"], uri)
+        self.assertEqual(ctrader_oauth.REDIRECT_URIS["collector"], HOST + "/data-collector/callback")
+        self.assertEqual(ctrader_oauth.REDIRECT_URIS["autotrade"], HOST + "/auto-trade/callback")
+
+    def test_error_text_has_no_secrets(self):
+        creds = ctrader_oauth.load_app_creds(self.creds)
+        http = FakeHttp(exc=RuntimeError("boom csecret456"))
+        with self.assertRaises(ctrader_oauth.OAuthError) as cm:
+            ctrader_oauth.refresh(http, creds, "RT")
+        self.assertNotIn("csecret456", str(cm.exception))
+
+
+class RefreshTests(Base):
+    def run_refresh(self, store, force=False, http=None):
+        path = token_store.store_path("collector", self.dir)
+        if store:
+            token_store.write_store(path, store)
+        return token_refresh.run("collector", force, base_dir=self.dir, creds_path=self.creds,
+                                 http=http or self.http, now=self.now[0]), path
+
+    def test_threshold_boundary(self):
+        now = self.now[0]
+        # remaining = obtained + expiresIn - now
+        under = {"obtained_at_epoch": now, "expiresIn": 86400 - 1}
+        over = {"obtained_at_epoch": now, "expiresIn": 86400 + 1}
+        self.assertTrue(token_refresh.needs_refresh(under, now))
+        self.assertFalse(token_refresh.needs_refresh(over, now))
+
+    def test_refreshes_when_close(self):
+        out, path = self.run_refresh(sample(obtained=self.now[0], expires_in=3600))
+        self.assertEqual(out, "refreshed")
+        s = token_store.read_store(path)
+        self.assertEqual((s["accessToken"], s["consumer"], s["obtained_at_epoch"]), (ACCESS, "collector", int(self.now[0])))
+        self.assertEqual(token_store.read_store(path + ".prev")["accessToken"], "old-access")
+        self.assertEqual(self.http.calls[0][1]["grant_type"], "refresh_token")
+
+    def test_skips_when_far_and_force(self):
+        store = sample(obtained=self.now[0], expires_in=10 * 86400)
+        out, path = self.run_refresh(store)
+        self.assertEqual(out, "skipped")
+        self.assertEqual(self.http.calls, [])
+        out, _ = self.run_refresh(None, force=True)
+        self.assertEqual(out, "refreshed")
+
+    def test_failure_keeps_old_store_and_status_has_no_secrets(self):
+        http = FakeHttp(exc=RuntimeError("leak old-refresh csecret456"))
+        out, path = self.run_refresh(sample(obtained=self.now[0], expires_in=100), http=http)
+        self.assertEqual(out, "failed")
+        self.assertEqual(token_store.read_store(path)["accessToken"], "old-access")
+        raw = open(path + ".status.json").read()
+        st = json.loads(raw)
+        self.assertEqual((st["ok"], st["error_class"]), (False, "OAuthError"))
+        self.assertEqual(set(st), {"last_attempt", "ok", "error_class"})
+        for secret in ("old-refresh", "old-access", "csecret456"):
+            self.assertNotIn(secret, raw)
+
+    def test_invalid_response_keeps_old_store(self):
+        out, path = self.run_refresh(sample(obtained=self.now[0], expires_in=100),
+                                     http=FakeHttp({"accessToken": "", "refreshToken": "x", "expiresIn": 5}))
+        self.assertEqual(out, "failed")
+        self.assertEqual(token_store.read_store(path)["refreshToken"], "old-refresh")
+
+
+class AppTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.app = create_app({"secret_key": "test-key", "token_dir": self.dir, "users_path": self.users,
+                               "creds_path": self.creds, "http": self.http, "clock": lambda: self.now[0]})
+        self.c = self.app.test_client()
+
+    def get(self, url, **kw):
+        return self.c.get(url, base_url=HOST, **kw)
+
+    def login(self, c=None):
+        r = (c or self.c).post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+
+    def start(self, consumer_path):
+        r = self.get(consumer_path + "/start")
+        self.assertEqual(r.status_code, 302)
+        q = parse_qs(urlparse(r.headers["Location"]).query)
+        return q["state"][0], q
+
+    def test_login_required_everywhere(self):
+        for u in ("/admin/", "/data-collector/start", "/auto-trade/start",
+                  "/data-collector/callback?state=x&code=y", "/auto-trade/callback"):
+            r = self.get(u)
+            self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"), u)
+        self.assertEqual(self.get("/admin/login").status_code, 200)
+
+    def test_login_wrong_and_right(self):
+        r = self.c.post("/admin/login", data={"username": "admin", "password": "nope"}, base_url=HOST)
+        self.assertEqual(r.status_code, 401)
+        r = self.c.post("/admin/login", data={"username": "ghost", "password": PASSWORD}, base_url=HOST)
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.get("/admin/").status_code, 302)
+        self.login()
+        self.assertEqual(self.get("/admin/").status_code, 200)
+
+    def test_cookie_flags(self):
+        r = self.c.post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
+        cookie = r.headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith("axioma_admin="))
+        for flag in ("Secure", "HttpOnly", "SameSite=Lax"):
+            self.assertIn(flag, cookie)
+
+    def test_hash_is_not_plaintext_and_params(self):
+        rec = json.load(open(self.users))["admin"]
+        self.assertNotIn(PASSWORD, json.dumps(rec))
+        self.assertNotEqual(rec["hash"], PASSWORD)
+        self.assertGreaterEqual(auth.SCRYPT_N, 2 ** 14)
+        self.assertTrue(auth.verify(json.load(open(self.users)), "admin", PASSWORD))
+
+    def test_rate_limit(self):
+        for _ in range(auth.RATE_MAX_FAILS):
+            r = self.c.post("/admin/login", data={"username": "admin", "password": "bad"}, base_url=HOST)
+            self.assertEqual(r.status_code, 401)
+        r = self.c.post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
+        self.assertEqual(r.status_code, 429)
+        self.now[0] += auth.RATE_WINDOW_S + 1
+        self.login()
+
+    def test_start_redirects_to_authorize_with_fixed_redirect(self):
+        self.login()
+        for path, c in (("/data-collector", "collector"), ("/auto-trade", "autotrade")):
+            state, q = self.start(path)
+            self.assertEqual(q["redirect_uri"], [ctrader_oauth.REDIRECT_URIS[c]])
+            self.assertEqual(q["client_id"], ["cid123"])
+            self.assertNotIn("csecret456", json.dumps(q))
+
+    def callback_ok(self, path, consumer):
+        state, _ = self.start(path)
+        r = self.get(f"{path}/callback?state={state}&code=CODE1")
+        return r, state
+
+    def test_callback_success_writes_only_that_store(self):
+        self.login()
+        r, _ = self.callback_ok("/auto-trade", "autotrade")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(os.path.exists(token_store.store_path("autotrade", self.dir)))
+        self.assertFalse(os.path.exists(token_store.store_path("collector", self.dir)))
+        self.assertEqual(self.http.calls[0][1]["redirect_uri"], ctrader_oauth.REDIRECT_URIS["autotrade"])
+        body = r.get_data(as_text=True)
+        self.assertIn("autotrade.json", body)
+        self.assertNotIn(ACCESS, body)
+        self.assertNotIn(REFRESH, body)
+
+    def test_state_mismatch_rejected(self):
+        self.login()
+        self.start("/data-collector")
+        r = self.get("/data-collector/callback?state=wrong&code=C")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.http.calls, [])
+
+    def test_state_reuse_rejected(self):
+        self.login()
+        r, state = self.callback_ok("/data-collector", "collector")
+        self.assertEqual(r.status_code, 200)
+        r = self.get(f"/data-collector/callback?state={state}&code=C")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(len(self.http.calls), 1)
+
+    def test_state_expired_rejected(self):
+        self.login()
+        state, _ = self.start("/data-collector")
+        self.now[0] += 601
+        r = self.get(f"/data-collector/callback?state={state}&code=C")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.http.calls, [])
+
+    def test_state_just_inside_window_accepted(self):
+        self.login()
+        state, _ = self.start("/data-collector")
+        self.now[0] += 599
+        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 200)
+
+    def test_error_param_rejected_and_state_consumed(self):
+        self.login()
+        state, _ = self.start("/data-collector")
+        r = self.get(f"/data-collector/callback?state={state}&error=access_denied")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.http.calls, [])
+        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 400)
+
+    def test_consumer_state_is_not_interchangeable(self):
+        self.login()
+        state, _ = self.start("/data-collector")
+        r = self.get(f"/auto-trade/callback?state={state}&code=C")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.http.calls, [])
+        self.assertFalse(os.path.exists(token_store.store_path("autotrade", self.dir)))
+
+    def test_exchange_failure_is_generic_and_writes_nothing(self):
+        self.http.exc = RuntimeError(f"{ACCESS} {REFRESH} csecret456")
+        self.login()
+        r, _ = self.callback_ok("/data-collector", "collector")
+        self.assertEqual(r.status_code, 502)
+        body = r.get_data(as_text=True)
+        for s in (ACCESS, REFRESH, "csecret456"):
+            self.assertNotIn(s, body)
+        self.assertFalse(os.path.exists(token_store.store_path("collector", self.dir)))
+
+    def test_no_token_values_in_responses_or_logs(self):
+        self.login()
+        with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger("axioma_admin").info("sentinel")
+            r, _ = self.callback_ok("/data-collector", "collector")
+            self.assertEqual(r.status_code, 200)
+            dash = self.get("/admin/")
+            self.http.data = {"accessToken": "", "refreshToken": "", "expiresIn": 0}
+            bad, _ = self.callback_ok("/auto-trade", "autotrade")
+        self.assertEqual(dash.status_code, 200)
+        dash_body = dash.get_data(as_text=True)
+        self.assertIn("present", dash_body)
+        self.assertIn("missing", dash_body)
+        everything = dash_body + r.get_data(as_text=True) + bad.get_data(as_text=True) + "\n".join(logs.output)
+        for s in (ACCESS, REFRESH, "csecret456", "code=CODE1"):
+            self.assertNotIn(s, everything)
+
+
+if __name__ == "__main__":
+    unittest.main()

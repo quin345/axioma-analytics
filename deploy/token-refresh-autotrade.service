@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the cTrader autotrade token store (only when < 24 h remain)
+
+[Service]
+Type=oneshot
+User=axioma
+WorkingDirectory=/root/axioma-analytics
+# App credentials are read by the program itself from /etc/axioma/ctrader-app.env (0640 root:axioma).
+ExecStart=/root/axioma-analytics/venv/bin/python -m token_refresh --consumer autotrade
