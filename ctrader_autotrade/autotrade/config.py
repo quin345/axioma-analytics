@@ -325,7 +325,7 @@ def validate(s: Settings) -> None:
         need_h = max(s.warmup_hours, _tfm.of(s).history_minutes(_tfm.of(s).history_bars) / 60)
         if need_h > RETENTION_H:
             raise ConfigError(f"data.source = 'questdb': the warm-up needs {need_h:g} h of buckets but QuestDB "
-                              f"ct_depth keeps about {RETENTION_H:g} h (TTL 23 h); use source = 'auto' (KQL for "
+                              f"ct_depth keeps about {RETENTION_H:g} h (TTL 47 h); use source = 'auto' (KQL for "
                               "the older part)")
     for name in ("grace_s", "retry_s", "deadline_s", "timeout_s", "freshness_s", "gap_max_s"):
         v = getattr(s, f"data_{name}")

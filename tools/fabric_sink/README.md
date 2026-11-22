@@ -17,7 +17,7 @@ Options: `--tables market,trading,bars,archive,ct_tick,archive.binance_klines,ku
 changed ones (new hours, late-arriving rows on old days, new archive files). `verify` then checks
 exactly what was loaded (QuestDB tables up to the max `slice_to` per table).
 
-**After P9 (QuestDB keeps 23 h):** a QuestDB slice is never replaced by fewer rows than Fabric already holds
+**After P9 (QuestDB keeps 47 h):** a QuestDB slice is never replaced by fewer rows than Fabric already holds
 (`QuestSource.never_shrink`: the loader counts the target slice first and logs `[kept]` instead of deleting it),
 so a `load` at the retention edge cannot delete history that now exists only in Fabric. Tables that left QuestDB
 (`ct_tick`, `ct_backfill_log`) are skipped with a log line. `verify` of the `market.bn_*` / `trading.*` tables is

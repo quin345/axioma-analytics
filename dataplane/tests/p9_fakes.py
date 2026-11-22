@@ -93,6 +93,10 @@ class FakeQdb:
         if self.fail_on and self.fail_on in sql:
             raise RuntimeError("injected failure")
         s = " ".join(sql.split())
+        m = re.match(r"ALTER TABLE (\w+) SET TTL (\d+) HOURS$", s)
+        if m:
+            self.t[m.group(1)].ttl = int(m.group(2))
+            return
         m = re.match(r"ALTER TABLE (\w+) DROP PARTITION WHERE ts < '([^']+)'", s)
         if m:
             x, cut = self.t[m.group(1)], ts(m.group(2))

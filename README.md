@@ -132,7 +132,7 @@ Data platform checks (docs/DATA_PLATFORM.md section 3.6; constants in the "Data 
 | qdb-writer `gaps` | none confirmed in 24 h | | any (`dp_gap`) |
 | `binance-collector@<SYM>` | unit ok and newest `bn_book_ticker` row < 30 s | 30-120 s | >= 120 s or no row in 30 min |
 | fabric-shipper `ship offset` | `meta.ship_offset` updated < 5 min ago | 5 min-2 h | >= 2 h |
-| QuestDB retention (per table) | oldest partition <= 24 h | > 24 h once `RETENTION_ENFORCED` (after P9) | `n/a` until then |
+| QuestDB retention (per table) | oldest partition <= 48 h | > 48 h once `RETENTION_ENFORCED` (after P9) | `n/a` until then |
 | Fabric `last shipped event` | newest shipped event < 15 min old | 15 min-2 h | >= 2 h |
 
 The Fabric checks read `meta.ship_offset` over one short-lived connection (12 s timeout, cached

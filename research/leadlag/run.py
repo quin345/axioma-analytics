@@ -420,7 +420,7 @@ def main(argv=None):
     ap.add_argument("--source", choices=("archive", "questdb"), default="archive")
     ap.add_argument("--live-source", choices=("questdb", "fabric", "auto"), default=None,
                     help="where live/QuestDB/Kusto windows are read (research/common/fabric.py); "
-                         "default: env AXIOMA_RESEARCH_SOURCE, else auto = Fabric for data older than 20 h")
+                         "default: env AXIOMA_RESEARCH_SOURCE, else auto = Fabric for data older than 44 h")
     ap.add_argument("--broker", default="acgmarkets")
     ap.add_argument("--control-day", default="2026-11-20", help="day with both brokers in Kusto")
     ap.add_argument("--dup-policy", default="last", choices=("last", "first", "spread"))

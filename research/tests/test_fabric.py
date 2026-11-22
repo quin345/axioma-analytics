@@ -21,10 +21,10 @@ NOW = pd.Timestamp("2026-11-21 12:00")
 
 
 class Source(unittest.TestCase):
-    def test_route_auto_uses_20h_boundary(self):
-        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=21), now=NOW), "fabric")
-        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=20, minutes=1), now=NOW), "fabric")
-        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=19), now=NOW), "questdb")
+    def test_route_auto_uses_44h_boundary(self):
+        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=45), now=NOW), "fabric")
+        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=44, minutes=1), now=NOW), "fabric")
+        self.assertEqual(F.route("auto", NOW - pd.Timedelta(hours=43), now=NOW), "questdb")
         self.assertEqual(F.route("fabric", NOW, now=NOW), "fabric")
         self.assertEqual(F.route("questdb", NOW - pd.Timedelta(days=30), now=NOW), "questdb")
 
@@ -112,7 +112,7 @@ class Cache(unittest.TestCase):
 
 class Routing(unittest.TestCase):
     def setUp(self):
-        self.a = pd.Timestamp("2026-11-20 10:00")          # far older than 20 h against the real clock
+        self.a = pd.Timestamp("2026-11-01 10:00")          # far older than 44 h against the real clock
         self.b = self.a + pd.Timedelta(hours=1)
         self.df = pd.DataFrame({"t_us": [1]})
 

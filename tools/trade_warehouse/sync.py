@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from dataplane import p9                      # QDB_RETENTION_HOURS / TTL_H: the one source of the hot-store horizon
+
 from . import journal_src as js
 from .questdb import QuestDB, QuestDBError, ilp_line
 
@@ -40,8 +42,8 @@ log = logging.getLogger("trade_warehouse.sync")
 
 RESERVED = ("ts", "instance", "timeframe", "run_mode")
 # P9 (docs/DATA_PLATFORM.md section 3.3, D8): QuestDB at_* hold the last day only (execution monitoring); the
-# permanent copy is Fabric trading.* (fabric_sync.py). CLI default --qdb-horizon-h 24 (see Syncer.horizon_ms).
-AT_PARTITION = "PARTITION BY HOUR TTL 23 HOURS WAL"
+# permanent copy is Fabric trading.* (fabric_sync.py). CLI default --qdb-horizon-h 48 = p9.QDB_RETENTION_HOURS (see Syncer.horizon_ms).
+AT_PARTITION = f"PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL"
 
 
 @dataclass(frozen=True)
@@ -96,8 +98,8 @@ class Syncer:
         self.prefix = prefix              # tests use a throwaway prefix
         self.window_ms = window_ms        # re-read this much before the newest synced ts (mutable tables)
         self.batch = batch
-        # P9: QuestDB keeps 23 h (TTL), so rows older than horizon_ms are never sent (they would be evicted in the
-        # same commit). Without it an instance with no row in the last 23 h has no high-water mark left in QuestDB
+        # P9: QuestDB keeps 47 h (TTL), so rows older than horizon_ms are never sent (they would be evicted in the
+        # same commit). Without it an instance with no row in the last 47 h has no high-water mark left in QuestDB
         # and its whole journal would be re-sent every 5 minutes. None = no limit (tests, a full rebuild).
         self.horizon_ms = horizon_ms
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))

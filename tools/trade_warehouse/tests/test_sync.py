@@ -170,7 +170,7 @@ def test_live_questdb_idempotent_and_schema_tolerant(state):
 
 
 def test_qdb_horizon_sends_only_recent_rows(state):
-    """P9: QuestDB at_* keep 23 h, so the QuestDB leg sends only rows of the last horizon (by the table's ts)."""
+    """P9: QuestDB at_* keep 47 h, so the QuestDB leg sends only rows of the last horizon (by the table's ts)."""
     root, _, b = state
     t0 = 1_795_000_060_000
     now = t0 + 2 * 600_000 + 70_000
@@ -207,5 +207,5 @@ def test_at_tables_are_created_hour_ttl():
             seen.append(sql)
             return super().exec(sql)
     Syncer(Rec()).ensure_table(SPECS[3], dict(id="INTEGER", ts_ms="INTEGER"))
-    assert AT_PARTITION == "PARTITION BY HOUR TTL 23 HOURS WAL"
-    assert any("TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP" in q for q in seen), seen
+    assert AT_PARTITION == "PARTITION BY HOUR TTL 47 HOURS WAL"
+    assert any("TIMESTAMP(ts) PARTITION BY HOUR TTL 47 HOURS WAL DEDUP" in q for q in seen), seen

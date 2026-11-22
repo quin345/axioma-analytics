@@ -1,4 +1,4 @@
-"""Raw cTrader depth rows from QuestDB `ct_depth` (live, <= 23 h) or Fabric `market.ct_depth` (history).
+"""Raw cTrader depth rows from QuestDB `ct_depth` (live, <= 47 h) or Fabric `market.ct_depth` (history).
 
 DATA_PLATFORM.md sections 3.4 / 4 / 10 (P7d). `export_flat.py` and the webapp read 10-second buckets and
 per-millisecond counts from Kusto `agg_dom`; these sources return the *same row shapes* from the raw rows, so the
@@ -22,8 +22,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_QUESTDB_URL = "http://127.0.0.1:9000"
-# QuestDB keeps ct_depth for 23 h (TTL): a window reaching further back is incomplete.
-QUESTDB_HORIZON_HOURS = 23
+# QuestDB keeps ct_depth for 47 h (TTL 47 HOURS; the hot store holds < 48 h): a window reaching further back is
+# incomplete. A copy of dataplane.p9.KEEP_H (the webapp does not import dataplane); check_p9 (readers) fails if it
+# exceeds it.
+QUESTDB_HORIZON_HOURS = 47
 SOURCES = ("kusto", "questdb", "fabric")
 _DIGITS = re.compile(r"^[0-9]+$")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)

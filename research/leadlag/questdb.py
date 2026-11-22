@@ -18,7 +18,7 @@ transaction time T, `event_ts` = E, `recv_ts` = local receive time):
 Source switch: every loader takes `source="questdb" | "fabric" | "auto"` (default: env
 AXIOMA_RESEARCH_SOURCE, else "auto"). Fabric holds the same tables as `market.<name>` (same
 columns, datetime2(6) UTC for the TIMESTAMP columns); auto reads Fabric for any chunk starting
-more than 20 h ago (QuestDB keeps 24 h only, from P9), QuestDB for newer chunks, and tries the
+more than 44 h ago (QuestDB keeps 48 h only, from P9), QuestDB for newer chunks, and tries the
 other source when the first returns nothing. See research/common/fabric.py.
 
 Every frame comes back with int64 microsecond columns t_us (= ts), e_us (= event_ts) and

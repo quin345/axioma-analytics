@@ -45,7 +45,7 @@ BROKER_ALIASES = {
 
 cfg = load_config()
 reader = KustoReader(cfg)
-# Raw market data for ranges within QuestDB's 23 h horizon (DATA_PLATFORM.md P7d). WEBAPP_RAW_SOURCE=questdb
+# Raw market data for ranges within QuestDB's 47 h horizon (depth_source.QUESTDB_HORIZON_HOURS) (DATA_PLATFORM.md P7d). WEBAPP_RAW_SOURCE=questdb
 # serves /api/series (and every analytic built on it) and /api/tick-gaps from `ct_depth`; anything older, any
 # instrument QuestDB has no recent row for, and any QuestDB error falls back to Kusto. Default: kusto.
 RAW_SOURCE = os.environ.get("WEBAPP_RAW_SOURCE", "").strip().lower() or "kusto"
@@ -468,7 +468,7 @@ def _qdb_window(symbol_id, minutes, account):
     """The (start, end) of the instrument's trailing `minutes` in QuestDB, or None to use Kusto.
 
     Mirrors queries._window: anchored on the instrument's newest tick, half-open on the left
-    (`timestamp > end - minutes and <= end`). Only when the whole window lies inside the 23 h horizon.
+    (`timestamp > end - minutes and <= end`). Only when the whole window lies inside the QuestDB horizon.
     """
     if qdb is None or not account:
         return None

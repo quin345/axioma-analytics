@@ -3,8 +3,11 @@
 MAX_LEVELS = 5        # bn_book_l5 and bn_depth_snapshot keep the top 5 levels per side
 
 
-# HOUR partitions + 23 h TTL for every table (docs/DATA_PLATFORM.md section 3.3, P9 / D8): QuestDB keeps at most 24 h
-PARTITION = "HOUR TTL 23 HOURS"
+# HOUR partitions + 47 h TTL for every table (docs/DATA_PLATFORM.md section 3.3, P9 / D8): QuestDB keeps at most 48 h.
+# This package cannot import dataplane: TTL_HOURS mirrors dataplane.p9.TTL_H (the source of truth,
+# QDB_RETENTION_HOURS - 1); dataplane/tests/test_p9.py fails if they differ.
+TTL_HOURS = 47
+PARTITION = f"HOUR TTL {TTL_HOURS} HOURS"
 
 
 def _tbl(name, cols, keys, partition=PARTITION):
@@ -38,9 +41,9 @@ TABLES = {
         ("ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"), ("symbol", "SYMBOL"),
         ("snapshot_id", "LONG"), ("side", "SYMBOL"), ("level", "INT"), ("price", "DOUBLE"),
         ("qty", "DOUBLE")], ["ts", "symbol", "snapshot_id", "side", "level"]),
-    # HOUR partitions + 23 h TTL (docs/DATA_PLATFORM.md section 3.3): QuestDB keeps at most 24 h
+    # HOUR partitions + 47 h TTL (docs/DATA_PLATFORM.md section 3.3): QuestDB keeps at most 48 h
     "bn_book_l5": _tbl("bn_book_l5", _l5_cols(), ["ts", "symbol", "final_update_id"],
-                       partition="HOUR TTL 23 HOURS"),
+                       partition=PARTITION),
     "bn_mark_price": _tbl("bn_mark_price", [
         ("ts", "TIMESTAMP"), ("recv_ts", "TIMESTAMP"), ("symbol", "SYMBOL"),
         ("mark_px", "DOUBLE"), ("index_px", "DOUBLE"), ("est_settle_px", "DOUBLE"),

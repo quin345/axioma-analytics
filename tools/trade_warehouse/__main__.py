@@ -3,7 +3,7 @@
   sync        mirror every instance journal into QuestDB and Fabric trading.* (incremental, idempotent; a Fabric
               failure is logged and retried by the next run, it never fails the QuestDB sync; --no-fabric / TW_FABRIC=0)
   scorecard   one-screen table per instance with the CONTINUE / DROP / NEED MORE DATA verdict
-              (--source fabric|questdb|journals, default fabric since P9: QuestDB at_* keep 23 h; --week 2026-W46)
+              (--source fabric|questdb|journals, default fabric since P9: QuestDB at_* keep 47 h; --week 2026-W46)
   scorecard-compare   the P7a gate: the scorecard of one ISO week from QuestDB and from Fabric must be identical
   report      the full execution analysis (markdown + PNG + CSV) into research/output/execution/
   instances   list the discovered instance journals
@@ -17,6 +17,8 @@ import os
 import sys
 import time
 from pathlib import Path
+
+from dataplane import p9
 
 from . import journal_src as js
 
@@ -196,8 +198,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("sync")
     s.add_argument("--window-h", type=float, default=6.0, help="re-read window for mutable tables (signals, orders, bars)")
     s.add_argument("--batch", type=int, default=2000)
-    s.add_argument("--qdb-horizon-h", type=float, default=float(os.environ.get("TW_QDB_HORIZON_H", 24)),
-                   help="QuestDB leg: send only journal rows of the last N hours (P9: at_* keep 23 h); 0 = all")
+    s.add_argument("--qdb-horizon-h", type=float, default=float(os.environ.get("TW_QDB_HORIZON_H", p9.QDB_RETENTION_HOURS)),
+                   help="QuestDB leg: send only journal rows of the last N hours (P9: at_* keep 47 h; default p9.QDB_RETENTION_HOURS = 48); 0 = all")
     s.add_argument("--fabric", action=argparse.BooleanOptionalAction, default=os.environ.get("TW_FABRIC", "1") != "0",
                    help="also write Fabric trading.* (default on; TW_FABRIC=0 turns it off)")
     for name in ("scorecard", "scorecard-compare", "report"):
@@ -206,7 +208,7 @@ def main(argv=None) -> int:
             c.add_argument("--source", choices=("journals", "questdb", "fabric"),
                            default=(os.environ.get("TW_SCORECARD_SOURCE", "fabric") if name == "scorecard"
                                     else "journals"),
-                           help="scorecard default fabric (P9: QuestDB at_* keep only 23 h); env TW_SCORECARD_SOURCE")
+                           help="scorecard default fabric (P9: QuestDB at_* keep only 47 h); env TW_SCORECARD_SOURCE")
         c.add_argument("--quotes", choices=("kusto", "none"), default="none" if name == "scorecard-compare" else "kusto",
                        help="reference quotes for the slot-end / delay legs (agg_dom); none = journal only")
         c.add_argument("--cache", default=str(root / "research" / "output" / "execution" / "quote_cache"))

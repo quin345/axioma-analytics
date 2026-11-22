@@ -31,16 +31,17 @@ trial**).
    SQL-database destination as far as I know (§3.2; not checkable read-only, the owner checks the
    editor), so the shipper writes directly. Measured throughput is 50–60 k rows/s against roughly
    1 k rows/s average needed.
-4. **QuestDB keeps at most 24 h.** Tables are recreated `PARTITION BY HOUR TTL 23 HOURS`, so the age of
-   the oldest data is always below 24 h, plus a wall-clock drop-partition backstop (TTL semantics
+4. **QuestDB keeps at most 48 h** (owner decision 2026-11-21; it was 24 h). Tables are recreated
+   `PARTITION BY HOUR TTL 47 HOURS`, so the age of
+   the oldest data is always below 48 h, plus a wall-clock drop-partition backstop (TTL semantics
    verified on QuestDB 10.1 in P0, U5). `ct_tick` leaves
    QuestDB and becomes Fabric-only. This is **the last phase**. It runs only after the Fabric copy of
    history is verified, the fan-out has been live for at least 7 days without gaps, and every reader
-   of data older than 24 h has been repointed.
+   of data older than 48 h has been repointed.
 5. **Bots move to QuestDB for slot closes.** They read raw `ct_depth` rows and bucket them with the
    bot's own `reference_rows()`, which has the same semantics as the KQL query by construction. KQL
-   stays the fallback, and stays the warm-up source for windows longer than 24 h (ax1h needs 34 h,
-   ax30m 22 h). The gain is that `data.grace_s` drops from 2–3 s to about 0.5–1 s. Entry delay is a
+   stays the fallback, and stays the warm-up source for windows longer than 46 h (none today: ax1h needs 34 h,
+   ax30m 22 h, both fit QuestDB). The gain is that `data.grace_s` drops from 2–3 s to about 0.5–1 s. Entry delay is a
    measured cost (−0.42 bp/trade on ax1m).
 6. **Event envelope v1** (§5) carries a dedup `key`, the producer run and sequence (for gap
    detection), and **three clocks on every event**: `ts_exch`, `ts_event` and `ts_recv`. The cTrader
@@ -94,7 +95,7 @@ flowchart LR
     TWS[trade-warehouse sync<br/>cron 5 min]
     BUS[[NATS JetStream<br/>MD_CTRADER · MD_BINANCE · OPS · TR<br/>file store, 72 h / 60 GB, dedup 2 min]]
     QW[qdb-writer<br/>durable consumer, ack after 2xx]
-    QDB[(QuestDB 10.1<br/>HOUR partitions, TTL 23 h<br/>ct_depth ct_spot bn_* at_* ops)]
+    QDB[(QuestDB 10.1<br/>HOUR partitions, TTL 47 h<br/>ct_depth ct_spot bn_* at_* ops)]
     FS[fabric-shipper<br/>Arrow bulk copy, 1–5 min batches]
     EF[es-forwarder<br/>cTrader JSON as today]
     BOT[autotrade ax1m…ax1h]
@@ -115,8 +116,8 @@ flowchart LR
   BUS --> QW --> QDB
   BUS --> FS --> SQL --> OL
   BUS --> EF --> ES --> EH
-  QDB -->|slot close, ≤ 24 h| BOT
-  EH -.->|warm-up > 24 h, fallback| BOT
+  QDB -->|slot close, ≤ 48 h| BOT
+  EH -.->|warm-up > 46 h, fallback| BOT
   QDB --> EXP
   QDB --> WEB
   EH -.-> WEB
@@ -256,7 +257,11 @@ cut-over. The forwarder adds one local hop, expected < 50 ms. They are then repo
 (§3.5). The one-off history copy of `agg_dom` into `market.ct_depth` (2026-11-05 →) is part of
 phase P5, because the dump contract does not include it.
 
-### 3.3 QuestDB: 24 h maximum
+### 3.3 QuestDB: 48 h maximum
+
+_The horizon was 24 h (`TTL 23 HOURS`) until the owner decision of 2026-11-21 (D8) made it 48 h (`TTL 47 HOURS`). The
+verification below was done with a 23 h TTL; the semantics are the same for any TTL. The single source of truth in
+code is `dataplane/p9.py` `QDB_RETENTION_HOURS = 48` (`TTL_H = 47`, `KEEP_H = 47`)._
 
 **Semantics (QuestDB TTL, verified on 10.1.0 in a scratch container in P0, U5):**
 
@@ -270,60 +275,60 @@ phase P5, because the dump contract does not include it.
   became evictable at 05:00 were still there at 05:02 and again at 07:54 (almost 3 h without
   writes) and went away with the next single-row insert. A table that receives no writes (for
   example `at_*` over a weekend) keeps its old partitions.
-- The TTL must be a whole multiple of the partition unit: `PARTITION BY DAY TTL 23 HOURS` and
+- The TTL must be a whole multiple of the partition unit: `PARTITION BY DAY TTL 47 HOURS` and
   `SET TTL 47 HOURS` on a DAY table fail with "TTL value must be an integer multiple of the partition
   size". Units are HOUR(S)/DAY(S)/WEEK(S)/MONTH(S)/YEAR(S) (`H`, `D`, … shorthand accepted, minutes
-  rejected). With `PARTITION BY DAY` a "24 h" TTL keeps up to about 48 h.
-- `ALTER TABLE t SET TTL 23 HOURS` works on existing WAL tables; `SET TTL 0 HOURS` disables it
+  rejected). With `PARTITION BY DAY` a "48 h" TTL keeps up to about 72 h.
+- `ALTER TABLE t SET TTL 47 HOURS` works on existing WAL tables; `SET TTL 0 HOURS` disables it
   (`SET TTL 0` without a unit is a syntax error). `tables()` exposes `ttlValue`, `ttlUnit`.
 - **DEDUP + TTL:** a replay of the same keys updates rows in place (UPSERT; counts unchanged) and
   replayed rows older than the TTL window are accepted by the commit and evicted in the same apply.
   A late row older than `reference − TTL` is therefore **silently dropped**, not rejected.
 - `ALTER TABLE t DROP PARTITION WHERE ts < X` on a WAL table compares X with the **partition start**:
   it drops every partition that starts before X, including the partition that contains X (rows newer
-  than X in it are dropped too). With X = `now − 24 h` the backstop therefore removes rows aged
-  23–24 h in that boundary hour.
+  than X in it are dropped too). With X = `now − 48 h` the backstop therefore removes rows aged
+  47–48 h in that boundary hour.
 
 **Recommendation:**
 
-- `PARTITION BY HOUR TTL 23 HOURS WAL` on every table. The oldest retained partition starts after
-  `max_ts − 24 h`, so no row is ever older than 24 h relative to the newest row. `TTL 24 HOURS` would
-  allow 24–25 h; that is decision D8.
+- `PARTITION BY HOUR TTL 47 HOURS WAL` on every table. The oldest retained partition starts after
+  `max_ts − 48 h`, so no row is ever older than 48 h relative to the newest row. `TTL 48 HOURS` would
+  allow 48–49 h; that is decision D8.
 - **Wall-clock backstop:** a 10-minute job (`qdb-retention`) runs
-  `ALTER TABLE t DROP PARTITION WHERE ts < dateadd('h', -24, now())` on every table. This enforces 24 h
+  `ALTER TABLE t DROP PARTITION WHERE ts < dateadd('h', -48, now())` on every table. This enforces 48 h
   on idle tables, which the TTL does not touch (verified). It drops the whole boundary hour (see
-  above), so on an idle table the oldest row is 23–24 h old after the job runs. Future-stamped rows
+  above), so on an idle table the oldest row is 47–48 h old after the job runs. Future-stamped rows
   need no backstop (the TTL reference is capped at the wall clock) but are still rejected by
   envelope validation (§3.6).
 
-Syntax (verified on 10.1.0): `CREATE TABLE … TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(…)`.
-On existing tables: `ALTER TABLE t SET TTL 23 HOURS`. The partition unit cannot be changed with ALTER,
+Syntax (verified on 10.1.0): `CREATE TABLE … TIMESTAMP(ts) PARTITION BY HOUR TTL 47 HOURS WAL DEDUP UPSERT KEYS(…)`.
+On existing tables: `ALTER TABLE t SET TTL 47 HOURS` (`python -m dataplane.qdb_retention --set-ttl [--dry-run]` does it for every hot table). The partition unit cannot be changed with ALTER,
 so every table is recreated.
 
 **Table migration (per table, zero loss because the bus replays):**
 
 1. Pause the `qdb_writer` consumer. The bus buffers; collectors are unaffected.
 2. `RENAME TABLE t TO t_old`.
-3. `CREATE TABLE t (…) … PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(…)`.
-4. `INSERT INTO t SELECT * FROM t_old WHERE ts >= dateadd('h', -24, now())` (rows older than the TTL
+3. `CREATE TABLE t (…) … PARTITION BY HOUR TTL 47 HOURS WAL DEDUP UPSERT KEYS(…)`.
+4. `INSERT INTO t SELECT * FROM t_old WHERE ts >= dateadd('h', -48, now())` (rows older than the TTL
    window relative to `min(max(ts), now)` are evicted in the same commit, as intended).
 5. Resume the consumer. It redelivers from its cursor, and DEDUP absorbs the overlap.
-6. Verify the counts per hour (`t` vs `t_old`, last 24 h), then `DROP TABLE t_old`. Fabric holds the history.
+6. Verify the counts per hour (`t` vs `t_old`, last 48 h), then `DROP TABLE t_old`. Fabric holds the history.
 
 For bot-critical tables (`ct_depth`), do this only while the bots are on the KQL source or the market is closed.
 
 | Table | Hot (QuestDB) | Note |
 |---|---|---|
-| `bn_*` (7 tables) | HOUR + TTL 23 h | `bn_collector_event` → `ops_collector_event` (dedup key `ts, symbol, kind`) |
-| `ct_depth`, `ct_spot` (new) | HOUR + TTL 23 h | from the bus |
-| `at_*` (9 tables) | HOUR + TTL 23 h | execution monitoring of the last day only; scorecard → Fabric |
+| `bn_*` (7 tables) | HOUR + TTL 47 h | `bn_collector_event` → `ops_collector_event` (dedup key `ts, symbol, kind`) |
+| `ct_depth`, `ct_spot` (new) | HOUR + TTL 47 h | from the bus |
+| `at_*` (9 tables) | HOUR + TTL 47 h | execution monitoring of the last two days only; scorecard → Fabric |
 | `ct_tick`, `ct_backfill_log` | **dropped** from QuestDB | Fabric-only (`market.ct_tick`, `meta.ct_backfill_log`) |
 
 **Ordering constraint (gate for P9):**
 
 - (1) the dump's per-day row-count and checksum verification in `meta.load_log` passes for every table and day;
 - (2) the fan-out to Fabric has been live ≥ 7 days with zero missing hours (§8 check);
-- (3) every reader of data older than 24 h has been repointed: scorecard, research loaders incl.
+- (3) every reader of data older than 48 h has been repointed: scorecard, research loaders incl.
   `binance_wide/live.py` and `ctick.py`, backfill, export_flat backfill, bot warm-up.
 
 The live `bn_*` data since 2026-11-21 is **input to the sealed Binance confirmation (2027-01-08)**. It
@@ -343,7 +348,7 @@ Design:
   semantics incl. tie-breaks. Avoid QuestDB `SAMPLE BY … last()`, whose tie order is not guaranteed.
 - Watermark = `max(ts)` per stream. Over a weekend it is NULL instead of Friday's close. `stream_state`
   treats both as `stale`, so the behaviour is unchanged.
-- **Warm-up > 24 h stays on KQL** (ax1h `history_minutes` = 30 bars × 60 + 240 = 34 h; ax30m 22 h;
+- **Warm-up > 46 h stays on KQL** (none today; ax1h `history_minutes` = 30 bars × 60 + 240 = 34 h; ax30m 22 h;
   `timeframe.py:102`). The source becomes "KQL for history, QuestDB for slots". If Eventhouse is ever
   retired (D4), warm-up moves to Fabric SQL `market.ct_depth` with the same raw-row query.
 - **Fallback:** `fallback = "kql"`. If QuestDB is unreachable or the watermark is stale at `deadline_s`,
@@ -358,7 +363,7 @@ Design:
     prefix `qdb_`;
   - the HTTP `/exec` reader;
   - hour-chunked warm-up;
-  - the `data_start_ms` cut so bars never use a VAP window truncated by the 24 h TTL;
+  - the `data_start_ms` cut so bars never use a VAP window truncated by the TTL;
   - `autotrade data-check` (`--verify`; `--compare-kql` compares features against KQL on the same slots).
 
   It also deviates from this section in one place, for a measured reason. The bins are computed in QuestDB
@@ -378,14 +383,14 @@ Design:
 
 | Consumer | Today | Target | First-class store |
 |---|---|---|---|
-| `webapp/export_flat.py` (bars to SQLite) | Kusto `agg_dom` | live: QuestDB `ct_depth` (2 slots + 240 min VAP < 24 h); backfill: Fabric `market.ct_depth`; writes SQLite (webapp) **and** Fabric `bars.metrics_<tf>` | QuestDB (live) / Fabric (history) |
-| `webapp/queries.py`, terminal, `/status` KQL section | Kusto | ≤ 24 h ranges from QuestDB; longer from Eventhouse (or Fabric after D4) | QuestDB |
-| `tools/trade_warehouse sync` (journals → `at_*`) | QuestDB, 5-min cron | keep the journal as source of truth (bots unchanged); sync publishes rows to `tr.*` → `qdb-writer` (`at_*`, 24 h) + shipper (`trading.*`) | Fabric |
+| `webapp/export_flat.py` (bars to SQLite) | Kusto `agg_dom` | live: QuestDB `ct_depth` (2 slots + 240 min VAP < 47 h); backfill: Fabric `market.ct_depth`; writes SQLite (webapp) **and** Fabric `bars.metrics_<tf>` | QuestDB (live) / Fabric (history) |
+| `webapp/queries.py`, terminal, `/status` KQL section | Kusto | ≤ 47 h ranges from QuestDB; longer from Eventhouse (or Fabric after D4) | QuestDB |
+| `tools/trade_warehouse sync` (journals → `at_*`) | QuestDB, 5-min cron | keep the journal as source of truth (bots unchanged); sync publishes rows to `tr.*` → `qdb-writer` (`at_*`, 48 h) + shipper (`trading.*`) | Fabric |
 | `trade_warehouse scorecard` (Monday, 1 week) | QuestDB `at_*` | Fabric `trading.*` (must move before TTL) | Fabric |
-| `trade_warehouse/quotes.py` | Kusto `agg_dom` | QuestDB when ≤ 24 h, else Fabric | Fabric |
+| `trade_warehouse/quotes.py` | Kusto `agg_dom` | QuestDB when ≤ 47 h, else Fabric | Fabric |
 | `tools/ctrader_backfill` | QuestDB `ct_tick` | Fabric `market.ct_tick` by Arrow bulk copy into a PK `IGNORE_DUP_KEY` table; with `ct_spot` live (D6) the daily top-up becomes a reconciliation check | Fabric |
 | `research/leadlag/kusto.py`, `questdb.py`, `binance_wide/ctick.py`, `binance_wide/live.py`, `binance1m/cfd.py` | Kusto / QuestDB | one `research/common/fabric.py` loader (parquet cache unchanged); **the sealed confirmation needs a loader-equivalence test and a deviation note** | Fabric |
-| Grafana (Infinity → QuestDB) | QuestDB | unchanged, 24 h dashboards only | QuestDB |
+| Grafana (Infinity → QuestDB) | QuestDB | unchanged, 48 h dashboards only | QuestDB |
 
 ### 3.6 Failure modes
 
@@ -397,7 +402,7 @@ Design:
 | JetStream down | collectors cannot publish | collector buffers in memory (bounded, like the Binance sink's 2 M rows), exits 1 after N s, systemd restarts; JetStream as `restart: always` container | bus unreachable = crit |
 | QuestDB restart or WAL suspended | hot store stale; bots fall back to KQL per slot | `qdb_writer` stops acking and resumes from its cursor; DEDUP absorbs replays; `wal_tables().suspended` monitored | table freshness > 5 s crit (open market) |
 | Backlog limit reached | **oldest unshipped events discarded** (Fabric gap; QuestDB unaffected) | alert at 50 % of `max_bytes`; gap repair from Binance REST is impossible, from cTrader only via the tick API (`ct_tick`) | bytes > 50 % warn, > 80 % crit |
-| Host disk | everything | JetStream ≤ 60 GB + QuestDB ≈ 10 GB (24 h + WAL) vs 522 GB free | disk < 20 % free warn |
+| Host disk | everything | JetStream ≤ 60 GB + QuestDB ≈ 20 GB (48 h + WAL) vs 522 GB free | disk < 20 % free warn |
 | Host lost | unshipped tail lost (normally ≤ the 1–5 min batch) | accepted; single host by design | — |
 | Duplicate or replayed events | none visible | `Nats-Msg-Id` (2 min) + QuestDB DEDUP + Fabric PK `IGNORE_DUP_KEY` / anti-join; Eventhouse: duplicates possible, dedup at query by `eventId` | — |
 | Bad timestamps (1 379 null or 1970 rows seen in `agg_dom`) | broken partitions | envelope validation: `ts_recv` mandatory; out-of-range `ts_exch` → `ops.reject` subject, not dropped silently | reject count > 0 warn |
@@ -406,7 +411,7 @@ Design:
 
 - **bus** (per stream bytes and msgs, per-consumer `num_pending`, oldest unacked age);
 - **questdb** (up, per-table `now − max(ts)`, `wal_tables()` suspended / `errorMessage`, oldest
-  partition age ≤ 24 h);
+  partition age ≤ 48 h);
 - **fabric** (`meta.ship_offset` age per table, last error, Fabric `max(ts)` per table);
 - **eventstream** (forwarder lag; existing KQL section unchanged);
 - **disk** (/ and the JetStream dir).
@@ -428,7 +433,7 @@ Design:
 
 ## 4. Stream and table map
 
-| Stream (subject) | Producer | Hot store (QuestDB, ≤ 24 h) | Permanent store (Fabric) | Consumers |
+| Stream (subject) | Producer | Hot store (QuestDB, ≤ 48 h) | Permanent store (Fabric) | Consumers |
 |---|---|---|---|---|
 | `md.ctrader.depth.*` | ctrader-collector@ | `ct_depth` (agg fields + `bids`/`asks` as JSON varchar, `ts_recv`) | `market.ct_depth`; Eventhouse `agg_dom` via es-forwarder | bots (slots), export_flat, webapp, quotes, research |
 | `md.ctrader.spot.*` (new, D6) | ctrader-collector@ | `ct_spot` (bid, ask, `ts`, `ts_recv`) | `market.ct_spot` | research, reconciliation with `ct_tick` |
@@ -495,7 +500,7 @@ Evolution rules:
 | Item | Average | Peak | Daily |
 |---|---|---|---|
 | Bus messages | ≈ 425/s (415 Binance + 10 cTrader) | ≈ 5 k/s for 1 s | ≈ 37 M msgs, ≈ 17 GB JSON (s2: est. 4–6 GB) |
-| QuestDB rows | ≈ 750/s | ≈ 12 k/s | ≈ 65 M rows, ≈ 6–7 GB; **24 h cap ⇒ ≈ 7 GB steady** (today 17 GB and +6 GB/day) |
+| QuestDB rows | ≈ 750/s | ≈ 12 k/s | ≈ 65 M rows, ≈ 6–7 GB; **48 h cap ⇒ ≈ 14 GB steady** (today 17 GB and +6 GB/day) |
 | Fabric rows | ≈ 750/s | batched | ≈ 65 M rows; ≈ 3.3 GB (PK rowstore PAGE; columnstore ruled out by U3) + the OneLake Delta mirror |
 
 Rates were measured on Friday afternoon to Saturday; weekday peaks may be higher. Headroom is
@@ -551,9 +556,9 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 | **P7a** Trading data | trade_warehouse sync → `tr.*` (→ `at_*` + `trading.*`); scorecard → Fabric | implementer | Monday scorecard identical from Fabric vs QuestDB on the same week | revert the branch | none |
 | **P7b** Backfill | ctrader_backfill → `market.ct_tick` | implementer | a re-run of 7 days produces zero new rows | revert | none |
 | **P7c** Research loaders | `research/common/fabric.py`; repoint `leadlag`, `binance_wide` (incl. `live.py`, `ctick.py`), `binance1m` | implementer | loader output byte-identical on fixed windows; deviation note for the sealed confirmation | revert | **D10** |
-| **P7d** Bars and webapp | export_flat live from QuestDB, backfill from Fabric, dual sink SQLite + `bars.*`; webapp ≤ 24 h ranges from QuestDB | implementer | a re-export of 1 day matches the current SQLite rows exactly | revert; cron unchanged | none |
+| **P7d** Bars and webapp | export_flat live from QuestDB, backfill from Fabric, dual sink SQLite + `bars.*`; webapp ≤ 47 h ranges from QuestDB | implementer | a re-export of 1 day matches the current SQLite rows exactly | revert; cron unchanged | none |
 | **P8** Status and alerts | §3.6 sections in `webapp/status.py` (can start after P2, grows each phase) | implementer | status shows every check green or red with a correct reason | revert | none |
-| **P9** QuestDB 24 h | `qdb-retention` job; recreate every table `HOUR TTL 23 HOURS` (§3.3); drop `ct_tick` and `ct_backfill_log` | architect (ordering) + implementer | P1 verified; P4 + P5 live ≥ 7 days with zero gaps; all of P7 merged; then: oldest partition < 24 h, bots fine for 1 week | history is in Fabric; recreate the old shape and re-import ≤ 24 h from the bus | **D8** |
+| **P9** QuestDB 48 h (24 h until 2026-11-21) | `qdb-retention` job; recreate every table `HOUR TTL 47 HOURS` (§3.3); drop `ct_tick` and `ct_backfill_log` | architect (ordering) + implementer | P1 verified; P4 + P5 live ≥ 7 days with zero gaps; all of P7 merged; then: oldest partition < 24 h, bots fine for 1 week | history is in Fabric; recreate the old shape and re-import ≤ 24 h from the bus | **D8** |
 | **P10** Eventhouse future | keep as the real-time KQL layer, or retire (warm-up and webapp to Fabric/QuestDB, stop the forwarder) | architect | 30 days of `market.ct_depth` ≡ `agg_dom` | keep the forwarder | **D4** |
 
 Dependencies: P0 and P1 in parallel; P2 → P3 → P4; P5 after P2 (parallel to P3 and P4, but the
@@ -573,7 +578,7 @@ All of D1–D10 were approved by the owner on 2026-11-21 (D1: local NATS JetStre
 | D5 | `ts_recv` in the cTrader collector (adds a column to `agg_dom`) | yes / no | **yes** (additive; needed for latency analysis) |
 | D6 | Live cTrader spot stream `ct_spot` | yes / no | **yes**: live ticks without waiting for the daily backfill; the backfill becomes a check |
 | D7 | Eventstream throughput level and retention | as is / raise | **as is** (the bus is the buffer). U1 confirmed the live values: Low, 1 day |
-| D8 | Exact 24 h rule | `TTL 23 HOURS` (age < 24 h) / `TTL 24 HOURS` (age 24–25 h) | **23 HOURS + wall-clock backstop** |
+| D8 | Exact retention rule | `TTL 47 HOURS` (age < 48 h) / `TTL 48 HOURS` (age 48–49 h) | **47 HOURS (age < 48 h) + wall-clock backstop.** Owner decision 2026-11-21: the horizon is 48 h (it was 24 h, `TTL 23 HOURS`); one constant, `dataplane/p9.py` `QDB_RETENTION_HOURS = 48` |
 | D9 | Source of permanent trading data | journal sync (bots unchanged) / bots publish events | **journal sync** (no change to trading code) |
 | D10 | Repointing the sealed Binance confirmation's live loader to Fabric | allowed with an equivalence test + deviation note / freeze a parquet extract before TTL | **freeze an extract of the confirmation window and repoint with the test**, both |
 

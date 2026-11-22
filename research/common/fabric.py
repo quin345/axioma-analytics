@@ -2,8 +2,8 @@
 
 Research loaders (leadlag.questdb, leadlag.kusto, binance_wide.ctick, binance_wide.live,
 binance1m) read the local QuestDB for the last hours and Fabric for everything older. QuestDB
-becomes a 24 h buffer in P9, so `source="auto"` sends any window that starts more than
-AUTO_FABRIC_AGE (20 h) ago to Fabric.
+becomes a 48 h buffer in P9 (TTL 47 h), so `source="auto"` sends any window that starts more than
+AUTO_FABRIC_AGE (44 h) ago to Fabric.
 
     source = "questdb" | "fabric" | "auto"      (default: env AXIOMA_RESEARCH_SOURCE, else "auto")
 
@@ -28,7 +28,10 @@ RESEARCH_DIR = pathlib.Path(__file__).resolve().parents[1]
 REPO_DIR = RESEARCH_DIR.parent
 CACHE_DIR = pathlib.Path(os.environ.get("FABRIC_CACHE", "").strip() or RESEARCH_DIR / "output" / "fabric_cache")
 
-AUTO_FABRIC_AGE = pd.Timedelta(hours=20)     # older than this: Fabric first (QuestDB keeps 24 h after P9)
+# older than this: Fabric first. QuestDB keeps 48 h (dataplane.p9.QDB_RETENTION_HOURS, TTL 47 h); research does not
+# import dataplane, so this is a copy with 3 h of slack (a partition may be dropped while a chunk is read);
+# dataplane/tests/test_p9.py and check_p9 (readers) keep it <= p9.KEEP_H.
+AUTO_FABRIC_AGE = pd.Timedelta(hours=44)
 CACHE_MIN_AGE = pd.Timedelta(hours=48)       # only chunks that ended this long ago are cached
 SOURCES = ("questdb", "fabric", "auto")
 EPOCH_SQL = "'1970-01-01'"

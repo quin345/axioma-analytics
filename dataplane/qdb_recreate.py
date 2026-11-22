@@ -1,16 +1,16 @@
-"""Recreate one QuestDB table as PARTITION BY HOUR TTL 23 HOURS WAL, keeping only the last 23 h (phase P9, D8).
+"""Recreate one QuestDB table as PARTITION BY HOUR TTL 47 HOURS WAL, keeping only the last 47 h (phase P9, D8).
 
     python -m dataplane.qdb_recreate --table bn_book_ticker [--step all|copy|swap] [--dry-run]
 
 QuestDB cannot change the partition unit with ALTER (docs/DATA_PLATFORM.md section 3.3), so the table is rebuilt
 under the same name with the same columns, column types, symbol settings and DEDUP UPSERT KEYS (taken from SHOW
-CREATE TABLE; only the PARTITION BY clause changes). The rows older than 23 h stay in <t>_old (and in Fabric) until
+CREATE TABLE; only the PARTITION BY clause changes). The rows older than 47 h stay in <t>_old (and in Fabric) until
 they are dropped by hand with "qdb_retention --drop-table <t>_old", which checks Fabric coverage first.
 
 Steps (each step re-checks its preconditions; nothing is ever dropped by this tool):
 
-  copy   writer may keep running. CREATE TABLE <t>_p9new (... PARTITION BY HOUR TTL 23 HOURS WAL DEDUP ...);
-         INSERT INTO <t>_p9new SELECT ... FROM <t> one hour at a time from C = floor_hour(now - 23 h) (exactly
+  copy   writer may keep running. CREATE TABLE <t>_p9new (... PARTITION BY HOUR TTL 47 HOURS WAL DEDUP ...);
+         INSERT INTO <t>_p9new SELECT ... FROM <t> one hour at a time from C = floor_hour(now - 47 h) (exactly
          the hours the TTL keeps). Only for tables with DEDUP keys (the swap re-copies hours that changed).
   swap   the writer must be stopped (qdb-writer tables: systemctl is-active must say inactive; at_* tables: this
          tool holds the trade-warehouse cron's flock, the cron simply skips a 5-minute run). Waits until the old

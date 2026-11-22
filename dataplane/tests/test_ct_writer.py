@@ -37,7 +37,7 @@ def test_ddl_statements_create_ct_tables_hour_ttl_dedup():
     for t in CT_TABLES:
         ddl = stmts[t]
         assert ddl == DDL[t]
-        assert "PARTITION BY HOUR TTL 23 HOURS WAL" in ddl
+        assert "PARTITION BY HOUR TTL 47 HOURS WAL" in ddl
         assert "DEDUP UPSERT KEYS(" + ", ".join(KEYS[t]) + ")" in ddl
     assert dict(w.ddl_statements(w.Config(prefix="zz_")))["zz_ct_depth"].startswith(
         "CREATE TABLE IF NOT EXISTS zz_ct_depth (")

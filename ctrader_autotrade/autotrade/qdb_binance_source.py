@@ -45,7 +45,9 @@ SOURCE = "bn"                      # Bucket.source of these buckets (exact: bars
 TABLE = "bn_book_ticker"
 PRICE_SCALE = 100_000
 CHUNK_MS = 3_600_000               # one query per hour of history (<= 360 rows back, a few s of QuestDB time)
-WATERMARK_LOOKBACK_MS = 86_400_000  # QuestDB keeps <= 24 h; older than this is "no row"
+# QuestDB keeps <= 48 h (copy of dataplane.p9.QDB_RETENTION_HOURS; the bot venv cannot import dataplane);
+# older than this is "no row"
+WATERMARK_LOOKBACK_MS = 48 * 3_600_000
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}$")
 
 
