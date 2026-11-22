@@ -1,0 +1,24 @@
+# Known collected cTrader streams: (account, symbol_id) -> symbol name. QuestDB ct_depth is keyed by account and
+# symbol_id only, so the admin deploy page uses this table to label the streams it finds there (last 24 h) and to
+# resolve "same as execution account" (the execution account's stream whose name is the traded symbol).
+# No secrets. Add an entry when a collector for a new (account, symbol) starts.
+
+[[stream]]
+account = "48664595"
+symbol_id = 41
+name = "XAUUSD"
+
+[[stream]]
+account = "48664595"
+symbol_id = 10026
+name = "BTCUSD"
+
+[[stream]]
+account = "48449283"
+symbol_id = 41
+name = "XAUUSD"
+
+[[stream]]
+account = "48449283"
+symbol_id = 114
+name = "BTCUSD"

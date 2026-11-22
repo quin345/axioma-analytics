@@ -2,7 +2,7 @@
 """autotrade_ctl: the admin app's narrow root helper for the autotrade instances (run ONLY via sudo).
 
     autotrade_ctl <action> <instance-name> [--close-positions | --cancel-pending | --leave-orders]
-    action: pause | resume | stop | flatten | delete-check | delete
+    action: pause | resume | stop | flatten | delete-check | delete | deploy
 
 The instance name must equal the [instance] name of one ctrader_autotrade/config*.toml (exact match); the
 config path, state dir, log dir and unit are resolved from that match. No path is ever taken from the caller.
@@ -29,6 +29,16 @@ Semantics (checked against autotrade/runner.py, control.py and __main__.py):
   when it disagrees with the broker (a position closed by its server-side stop while the bot was down) the
   broker decides. delete then disables the unit and moves the unit file, config, state dir and log dir into
   /root/axioma-archive/<name>-<UTC timestamp>/ (0700 root) and reloads systemd. Nothing is destroyed.
+- deploy <name>: installs a NEW instance staged by the admin deploy page. Reads ONLY
+  ctrader_autotrade/staging/<name>.toml (the name is the only input; no symlink, regular file, at most 64 KiB),
+  checks its structure (check_staged: [instance] name = <name>, state/<name> and logs/<name>, demo host, an
+  [execution] account, no other path or URL), refuses when config.<name>.toml, the unit
+  ctrader-autotrade-<name>.service, an instance of that name or its state/log dir already exists, validates the
+  exact bytes with the bot's loader ("autotrade --config <copy> check", connects to nothing), writes
+  config.<name>.toml and the unit from deploy/ctrader-autotrade-template.service, daemon-reload, then
+  "autotrade --config config.<name>.toml probe --require-symbols" (read-only broker check: every symbol resolves
+  on the execution account). A failed probe rolls back (config and unit removed, daemon-reload). Then
+  enable --now. The staged file is removed after a successful deploy.
 """
 from __future__ import annotations
 
@@ -39,6 +49,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -54,7 +65,15 @@ ARCHIVE_ROOT = Path("/root/axioma-archive")
 LOG_PATH = Path("/var/log/axioma/autotrade-ctl.log")
 SYSTEMCTL = "/usr/bin/systemctl"
 
-ACTIONS = ("pause", "resume", "stop", "flatten", "delete-check", "delete")
+ACTIONS = ("pause", "resume", "stop", "flatten", "delete-check", "delete", "deploy")
+DEPLOY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")   # with DEPLOY_NAME_LEN: = ops/deploy_catalog.py DEPLOY_NAME_RE
+DEPLOY_NAME_LEN = (3, 16)                               # 16 = the bot's [instance] name limit
+STAGING_SUBDIR = "staging"
+STAGING_MAX_BYTES = 65536
+TEMPLATE_UNIT = "ctrader-autotrade-template.service"    # in <repo>/deploy/
+DEMO_HOST, DEMO_PORT, QDB_URL = "demo.ctraderapi.com", 5035, "http://127.0.0.1:9000"
+CHECK_TIMEOUT_S = 20
+PROBE_TIMEOUT_S = 65         # the bot's probe gives up after 60 s; the admin app waits 85 s for a deploy
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,16}$")          # = autotrade/config.py _NAME_RE
 UNIT_RE = re.compile(r"^ctrader-autotrade(-[A-Za-z0-9_.-]+)?\.service$")
 DEFAULT_INSTANCE = "ax5m"
@@ -137,7 +156,7 @@ def _flat(data: dict) -> dict:
     """The bot's one-level flattening (config._flatten) for the keys read here."""
     out: dict = dict()
     for k, v in data.items():
-        if isinstance(v, dict) and k not in ("kill", "data", "instance", "aliases", "signal"):
+        if isinstance(v, dict) and k not in ("kill", "data", "instance", "aliases", "signal", "execution"):
             out.update(v)
         elif not isinstance(v, dict):
             out[k] = v
@@ -153,9 +172,12 @@ def _meta(data: dict, flat: dict) -> dict:
     elif isinstance(data.get("signal"), dict):
         source = "signal: " + ", ".join(sorted(data["signal"]))
     syms = flat.get("symbols")
+    ex = data.get("execution") if isinstance(data.get("execution"), dict) else dict()
+    acct = ex.get("account")
     return dict(timeframe=str(inst.get("timeframe", "5m")),
                 symbols=[str(s) for s in syms] if isinstance(syms, list) else [],
-                source=str(source), host=str(flat.get("host", "demo.ctraderapi.com")))
+                source=str(source), host=str(flat.get("host", "demo.ctraderapi.com")),
+                account=str(acct) if isinstance(acct, (str, int)) and str(acct).isdigit() else None)
 
 
 def unit_configs(unit_dir: Path, ct_dir: Path) -> dict:
@@ -333,6 +355,75 @@ def control_files(state_dir: Path) -> dict:
     return dict(paused=(sd / "PAUSE").exists(), killed=(sd / "KILL").exists())
 
 
+# ---- deploy: the staged config ----
+
+def deploy_name_ok(name: str) -> bool:
+    lo, hi = DEPLOY_NAME_LEN
+    return isinstance(name, str) and bool(DEPLOY_NAME_RE.match(name)) and lo <= len(name) <= hi
+
+
+def read_staged(staging: Path, name: str) -> str:
+    """<staging>/<name>.toml: a real directory, no symlink, a regular file of at most STAGING_MAX_BYTES."""
+    try:
+        st = os.lstat(staging)
+    except OSError:
+        raise Refused("refused: no staging directory (ctrader_autotrade/staging)")
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused("refused: ctrader_autotrade/staging is not a directory")
+    try:
+        fd = os.open(staging / f"{name}.toml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refused(f"refused: nothing staged for {name} (staging/{name}.toml missing or a symlink)")
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > STAGING_MAX_BYTES:
+            raise Refused(f"refused: staging/{name}.toml is not a regular file of at most {STAGING_MAX_BYTES} bytes")
+        raw = os.read(fd, STAGING_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > STAGING_MAX_BYTES:
+        raise Refused(f"refused: staging/{name}.toml is too large")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"refused: staging/{name}.toml is not UTF-8")
+
+
+def check_staged(text: str, name: str) -> dict:
+    """Structure of a deploy-page config (ops/deploy_catalog.py render): nothing else may be installed as root."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise Refused(f"refused: staged config is not valid TOML ({exc})")
+    allowed = ("symbols", "host", "port", "state_dir", "log_dir", "instance", "execution", "strategy", "risk",
+               "kill", "data", "signal")
+    extra = sorted(set(data) - set(allowed))
+    if extra:
+        raise Refused(f"refused: staged config has keys a deploy never writes: {extra}")
+    inst = data.get("instance")
+    if not isinstance(inst, dict) or inst.get("name") != name or set(inst) - set(("name", "timeframe")):
+        raise Refused(f"refused: staged [instance] must be exactly name = {name!r} and timeframe")
+    if data.get("state_dir") != f"state/{name}" or data.get("log_dir") != f"logs/{name}":
+        raise Refused(f"refused: staged state_dir/log_dir must be state/{name} and logs/{name}")
+    if data.get("host", DEMO_HOST) != DEMO_HOST or data.get("port", DEMO_PORT) != DEMO_PORT:
+        raise Refused(f"refused: staged host must be {DEMO_HOST}:{DEMO_PORT}")
+    ex = data.get("execution")
+    if not isinstance(ex, dict) or set(ex) != set(("account",)) or not isinstance(ex["account"], str) \
+            or not re.match(r"^[1-9][0-9]+$", ex["account"]) or len(ex["account"]) > 18:
+        raise Refused("refused: staged [execution] must be exactly account = \"<digits>\"")
+    dat = data.get("data")
+    if not isinstance(dat, dict) or "env_file" in dat or "shadow" in dat \
+            or dat.get("qdb_url", QDB_URL) != QDB_URL:
+        raise Refused(f"refused: staged [data] may not set env_file or shadow, and qdb_url must be {QDB_URL}")
+    for sec in ("strategy", "risk", "kill", "signal"):
+        if not isinstance(data.get(sec), dict):
+            raise Refused(f"refused: staged config has no [{sec}] table")
+    syms = data.get("symbols")
+    if not isinstance(syms, list) or not syms or not all(isinstance(x, str) for x in syms):
+        raise Refused("refused: staged symbols must be a non-empty list of names")
+    return data
+
+
 # ---- actions ----
 
 def _counts_text(c: dict) -> str:
@@ -351,10 +442,11 @@ class Ctl:
     """The actions. Paths, subprocess runner and clock are injectable for tests (temp dirs, fakes)."""
 
     def __init__(self, ct_dir: Path = CT_DIR, unit_dir: Path = UNIT_DIR, archive_root: Path = ARCHIVE_ROOT,
-                 run: Callable = subprocess.run, now: Callable = time.time):
+                 run: Callable = subprocess.run, now: Callable = time.time, template: Optional[Path] = None):
         self.ct_dir, self.unit_dir, self.archive_root = Path(ct_dir), Path(unit_dir), Path(archive_root)
         self.run, self.now = run, now
         self.autotrade = self.ct_dir / ".venv" / "bin" / "autotrade"
+        self.template = Path(template) if template else self.ct_dir.parent / "deploy" / TEMPLATE_UNIT
 
     # -- plumbing --
     def _env(self) -> dict:
@@ -547,9 +639,114 @@ class Ctl:
                           f"{dest}")
         return f"deleted: archived {', '.join(done)} to {dest}{note}"
 
+    # -- deploy --
+    def _autotrade_cfg(self, config: Path, *args, timeout: float):
+        """The bot's CLI on a config path the helper chose (output captured, never relayed: it names the account)."""
+        return self.run([str(self.autotrade), "--config", str(config)] + list(args), cwd=str(self.ct_dir),
+                        env=self._env(), capture_output=True, text=True, timeout=timeout)
+
+    def _rollback(self, cfg: Path, unit_path: Path) -> str:
+        undone = []
+        for f, what in ((unit_path, "unit"), (cfg, "config")):
+            try:
+                f.unlink()
+                undone.append(what)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                undone.append(f"{what} NOT")
+        try:
+            self._systemctl("daemon-reload")
+        except (OSError, subprocess.SubprocessError):
+            undone.append("(daemon-reload failed)")
+        return "rolled back: " + (", ".join(undone) or "nothing") + " removed"
+
+    def _deploy_preflight(self, name: str):
+        if not deploy_name_ok(name):
+            raise Refused("refused: deploy names are 3-16 characters of a-z 0-9 - (starting with a letter or digit)")
+        staging = self.ct_dir / STAGING_SUBDIR
+        text = read_staged(staging, name)
+        check_staged(text, name)
+        cfg = self.ct_dir / f"config.{name}.toml"
+        unit = f"ctrader-autotrade-{name}.service"
+        unit_path = self.unit_dir / unit
+        if cfg.exists() or cfg.is_symlink():
+            raise Refused(f"refused: {cfg.name} already exists")
+        if unit_path.exists() or unit_path.is_symlink():
+            raise Refused(f"refused: {unit} already exists")
+        if name in discover(self.ct_dir, self.unit_dir):
+            raise Refused(f"refused: an instance named {name} already exists")
+        for d in (self.ct_dir / "state" / name, self.ct_dir / "logs" / name):
+            if d.exists() or d.is_symlink():
+                raise Refused(f"refused: {d.relative_to(self.ct_dir)} already exists (a previous instance's data)")
+        try:
+            tmpl = self.template.read_text()
+        except OSError:
+            raise Refused("failed: the unit template deploy/ctrader-autotrade-template.service is missing")
+        if "@NAME@" not in tmpl:
+            raise Refused("failed: the unit template has no @NAME@")
+        unit_text = tmpl.replace("@CT_DIR@", str(self.ct_dir)).replace("@NAME@", name)
+        return staging, text, cfg, unit, unit_path, unit_text
+
+    def _validate_copy(self, name: str, text: str, cfg: Path) -> None:
+        """Validate the exact bytes with the bot's loader from a root-owned copy, then move it to cfg."""
+        tmp = self.ct_dir / f".deploy-{name}.toml"
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        try:
+            try:
+                r = self._autotrade_cfg(tmp, "check", timeout=CHECK_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise Refused(f"failed: autotrade check did not finish within {CHECK_TIMEOUT_S} s")
+            if r.returncode != 0:
+                lines = (r.stderr or "").strip().splitlines() or ["?"]
+                why = " ".join(lines[-1].split())[:300]
+                raise Refused(f"refused: the staged config does not validate: {why}")
+            os.replace(tmp, cfg)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    PROBE_FAIL = dict([(None, f"timed out after {PROBE_TIMEOUT_S} s"),
+                       (1, "error, timeout or a symbol not resolved on the execution account"),
+                       (2, "refused (not a demo account, or the account is not in the token's list)"),
+                       (3, "SAFE mode (token problem)")])
+
+    def deploy(self, name: str) -> str:
+        staging, text, cfg, unit, unit_path, unit_text = self._deploy_preflight(name)
+        self._validate_copy(name, text, cfg)
+        try:
+            _write_atomic(unit_path, unit_text)
+            os.chmod(unit_path, 0o644)
+            self._systemctl("daemon-reload")
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused(f"failed: unit not installed ({type(exc).__name__}); {self._rollback(cfg, unit_path)}")
+        try:
+            code = self._autotrade_cfg(cfg, "probe", "--require-symbols", timeout=PROBE_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        if code != 0:
+            why = self.PROBE_FAIL.get(code, f"exit {code}")
+            raise Refused(f"failed: probe {why}; {self._rollback(cfg, unit_path)}")
+        try:
+            code = self._systemctl("enable", "--now", unit, timeout=START_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            code = -1
+        if code != 0:
+            raise Refused(f"failed: {cfg.name} and {unit} installed and the probe passed, but enable --now exited "
+                          f"{code}; see journalctl -u {unit}")
+        try:
+            (staging / f"{name}.toml").unlink()
+        except OSError:
+            pass
+        return f"deployed {name}: {cfg.name} and {unit} installed, probe ok, enabled and started"
+
     def do(self, args) -> tuple:
         """(exit code, outcome line)."""
         try:
+            if args.action == "deploy":
+                return 0, self.deploy(args.name)
             inst = resolve(args.name, self.ct_dir, self.unit_dir)
             fn = dict(pause=self.pause, resume=self.resume, stop=self.stop, flatten=self.flatten)
             fn["delete-check"], fn["delete"] = self.delete_check, self.delete

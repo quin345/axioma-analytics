@@ -70,7 +70,8 @@ def list_instances(ct_dir: Optional[Path] = None, unit_dir: Optional[Path] = Non
         rows.append(dict(
             name=name, config=inst.config.name, timeframe=inst.meta.get("timeframe"),
             symbols=", ".join(inst.meta.get("symbols") or []), source=inst.meta.get("source"), host=host,
-            live=("live" in host.lower()) or bool(j.get("is_live")), account_id=j.get("account_id"),
+            live=("live" in host.lower()) or bool(j.get("is_live")),
+            account_id=j.get("account_id") or inst.meta.get("account"),
             unit=inst.unit or "not installed", active=st["ActiveState"], sub=st["SubState"],
             unit_file=st["UnitFileState"], running=running, paused=cf["paused"], killed=cf["killed"],
             journal_ok=bool(j.get("ok")), open_positions=j.get("open_positions"),

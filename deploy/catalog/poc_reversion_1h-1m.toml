@@ -1,0 +1,57 @@
+# Strategy template for the admin deploy page (deploy/catalog/README.md). Derived from config.1m.toml / config.1m-bn.toml (ax1m, ax1m-bn).
+# No account, no symbols, no secrets: the deploy page adds symbols, signal sources and the execution account.
+
+[catalog]
+id = "poc_reversion_1h-1m"
+title = "poc_reversion_1h on 1m bars"
+description = "poc_reversion_1h: mean reversion to the volume point of control. 1-minute bars, POC window 60 min, z over 60 bars, hold one bar (the 1-minute screen). Taker entries and exits, stop 4 x per-bar sigma. Expected P&L is negative (forward test of the research signal)."
+timeframe = "1m"
+strategy = "poc_reversion_1h"
+max_trades_day_per_symbol = 500   # risk.max_trades_day = this x number of symbols (as the existing configs)
+# risk.max_positions = number of symbols (one position per symbol)
+
+[strategy]
+entry_z = 1.0
+vol_shrink_z = 2.0
+confirm_range = "off"
+exec = "taker"
+limit_ttl_s = 45
+rollover_same_side = true
+exit_mode = "taker"
+stop_k = 4.0
+grace_s = 2
+warmup_hours = 3
+
+[risk]
+base_size_x_min = 2
+max_orders_min = 10
+daily_loss_pct = 0
+daily_loss_bps = 0
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10
+flat_before_close_min = 2
+spread_guard_x_median = 2.0
+stale_s = 30
+reject_breaker = [3, 10]
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"
+daily_reset_tz = "UTC"
+
+[kill]
+enabled = true
+max_loss = 500
+profit_target = 1000
+profit_action = "kill"
+daily_max_loss = 0
+check_interval_s = 5
+
+[data]                     # timing only; source and signal feeds come from the deploy form
+grace_s = 2
+retry_s = 1
+retries = 4
+deadline_s = 6
+timeout_s = 5
+freshness_s = 5
+gap_max_s = 30
