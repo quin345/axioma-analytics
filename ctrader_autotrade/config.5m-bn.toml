@@ -3,10 +3,10 @@
 # Same .env (account, token) as the other bots; secrets never go here.
 #
 # Strategy: identical to ax5m (poc_reversion_4h, z over 48 five-minute bars, |z| > 1, hold one bar, taker,
-# stop_k 4) on BTCUSD only, but the bars/features are computed from Binance USD-M BTCUSDT (top-of-book
+# stop_k 4) on BTCUSD and ETHUSD, but the bars/features are computed from Binance USD-M BTCUSDT (top-of-book
 # updates in local QuestDB, binance-collector@BTCUSDT) instead of the cTrader depth feed. Orders, quotes,
 # stops, spread guard and P&L are cTrader BTCUSD as for every other instance. Label/clientOrderId "ax5m-bn".
-symbols = ["BTCUSD"]       # exactly one: the cTrader symbol that data.binance_symbol stands for
+symbols = ["BTCUSD", "ETHUSD"]   # cTrader symbols this instance trades (on the .env account); each signal from its Binance symbol below
 host = "demo.ctraderapi.com"
 port = 5035
 state_dir = "state/ax5m-bn"   # own journal, KILL/PAUSE/PARITY_OK, kill baseline, risk counters
@@ -19,6 +19,7 @@ timeframe = "5m"           # 5-minute bars, 240 min POC window, z over 48 bars (
 
 [aliases]
 BTCUSD = ["BTCUSD.pro", "BITCOIN"]
+ETHUSD = ["ETHUSD.pro", "ETHEREUM"]
 
 [strategy]                 # = ax5m
 entry_z = 1.0
@@ -35,8 +36,8 @@ warmup_hours = 9           # the warm-up reads max(this, 150 bars x 5 min + 240 
 
 [risk]
 base_size_x_min = 2
-max_positions = 1          # one symbol
-max_trades_day = 100       # ax5m: 200 for two symbols
+max_positions = 2          # one per symbol (BTCUSD, ETHUSD)
+max_trades_day = 200       # two symbols (as ax5m)
 max_orders_min = 10
 daily_loss_pct = 0            # 0 = off (information discovery, owner decision 2026-11-20)
 daily_loss_bps = 0            # 0 = off (information discovery, owner decision 2026-11-20)
@@ -55,7 +56,7 @@ daily_reset_tz = "UTC"
 
 [data]                     # signal data: Binance BTCUSDT from local QuestDB (qdb_binance_source.py)
 source = "questdb_binance"
-binance_symbol = "BTCUSDT"   # bn_book_ticker rows of this symbol -> 10 s buckets for cTrader BTCUSD
+binance_symbols = { BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT" }   # signal per traded symbol: bn_book_ticker of each Binance symbol
 qdb_url = "http://127.0.0.1:9000"
 grace_s = 3                # = ax5m (QuestDB lag measured 0.1-0.5 s: could go lower after a week of data)
 retry_s = 2
