@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 00:30 UTC
+Last updated: 2026-11-22 01:10 UTC
 
 ---
 
@@ -47,7 +47,7 @@ flowchart LR
 | `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
 | `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
 | `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
-| `axioma` | Flask webapp (terminal with two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
+| `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
 All services run from the **main checkout** `/root/axioma-analytics` (never from a worktree).
