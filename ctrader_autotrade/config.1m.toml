@@ -54,8 +54,7 @@ daily_reset = "00:00"
 daily_reset_tz = "UTC"
 
 [data]                     # 1-minute decision budget (DESIGN.md section 4): decide by slot_end + 6 s at worst
-shadow = "questdb"        # P6 shadow: journal QuestDB ct_depth parity per slot (data_parity); decisions stay on KQL
-source = "kql"
+source = "auto"             # switched from "kql" 2026-11-22 (docs/DATA_SOURCE_TRANSITIONS.md)
 env_file = "../.env"
 grace_s = 2                # first query 2 s after the slot end (ingestion < 1 s; the 5m bot uses 3)
 retry_s = 1

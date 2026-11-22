@@ -27,6 +27,7 @@ class OneMinuteHarness:
     def __init__(self, tmp_path, make_env, mode=RunMode.DRY_RUN, history_h=4, overrides=None, before_start=None):
         self.settings = config.load(make_env(), ONE_M_TOML, overrides={
             "state_dir": str(tmp_path / "state1m"), "log_dir": str(tmp_path / "logs1m"),
+            "data": {"source": "kql"},       # these tests drive the KQL source and its gate names (kql_stale, kql_gap)
             "kill_enabled": False, **(overrides or {})})     # the price jump is a big loss on paper
         self.state = self.settings.state_path()
         self.state.mkdir(parents=True, exist_ok=True)

@@ -47,8 +47,7 @@ daily_reset = "00:00"      # HH:MM local time in daily_reset_tz: where every "da
 daily_reset_tz = "UTC"     # IANA name, e.g. "America/New_York" with "17:00" for the forex day
 
 [data]                     # where the 5-minute bars come from (DESIGN.md section 4)
-shadow = "questdb"        # P6 shadow: journal QuestDB ct_depth parity per slot (data_parity); decisions stay on KQL
-source = "kql"             # "kql": 10 s buckets from Fabric KQL dom_ctrader.agg_dom (exact, ready at start-up);
+source = "auto"            # QuestDB ct_depth (≤ 47 h) with per-slot KQL fallback; warm-up from QuestDB, KQL only before its oldest row. Switched from "kql" 2026-11-22 (see docs/DATA_SOURCE_TRANSITIONS.md)
                            # "ctrader": own depth subscription + bucket store + tick gap fill (approximate warm-up)
 env_file = "../.env"       # KUSTO_CLUSTER_URI / KUSTO_DATABASE / KUSTO_TABLE / AZURE_* (only these keys are read;
                            # the process environment wins)
