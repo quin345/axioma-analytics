@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Binance order-flow imbalance uses real data everywhere
+- Owner: Binance's more complete data should not use the proxy. Review: the order-flow card already used aggTrade aggressor-signed quantity for Binance; the headline `flow` tile still used the client tick rule and the book imbalance was top-of-book only. Now the tile shows the trades-basis imbalance on Binance (cTrader keeps the tick rule, labelled as proxy), and `book_imbalance` is the 5-level depth imbalance from `bn_book_l5` (one bounded QuestDB query, 90 buckets, fallback to top-of-book with `book_levels` 1; QuestDB part of the window only). Open: the large-trade-impact card still defines bursts from book-ticker event counts; aggTrade quantity could replace that. Branch `feat/binance-ofi-real`.
+
 ### Near-real-time trades analytics
 - Owner asked for real-time or near-real-time analytics that is simple and cheap. `autotrade trades-report --today` already writes the current UTC day as a partial report from the journal (read-only, about 1 s of CPU, no credentials), so the change is a cron every 2 minutes per instance (`deploy/axioma-trades-live.cron`, flock-guarded, one log with weekly rotation) and the analytics page re-reading `/api/analytics` every minute while visible. The nightly job still writes the final day. The install into `/etc/cron.d` was declined by the session guard, so it is an owner step (open item in SYSTEM_MAP section 8). Merged branch `feat/trades-live`.
 
