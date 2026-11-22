@@ -1,6 +1,6 @@
-"""`autotrade` command line: probe | run | flatten | parity | report | trades-report | kill-reset | kql-check | data-check | qdb-check (README.md has the rollout).
+"""`autotrade` command line: probe | run | flatten | open-count | parity | report | trades-report | kill-reset | kql-check | data-check | qdb-check (README.md has the rollout).
 
-Only `probe`, `run` and `flatten` connect to cTrader (demo host only). `report` and `parity` read
+Only `probe`, `run`, `flatten` and `open-count` (read-only) connect to cTrader (demo host only). `report` and `parity` read
 the journal db read-only; `kql-check` only reads KQL (and the journal, read-only); `data-check` only reads
 QuestDB (and KQL with --compare-kql); `qdb-check` reads QuestDB ct_depth and KQL. Nothing here prints
 a credential.
@@ -252,6 +252,10 @@ def cmd_run(args) -> int:
     from . import instance
     settings = _load(args)
     instance.claim(settings)               # state dir belongs to this instance; one process per instance
+    import os
+    from . import control
+    control.clear_stop_mode(settings.state_path())          # a stale stop mode never applies to this run
+    control.write_caps(settings.state_path(), os.getpid())  # tells ops/autotrade_ctl.py this process has stop modes
     mode = RunMode.DEMO if args.mode == "demo" else RunMode.DRY_RUN
     exec_mode = ExecMode(args.exec or settings.exec)
     clock = Clock(reactor)
@@ -263,7 +267,7 @@ def cmd_run(args) -> int:
         settings.instance_name, settings.instance_timeframe, settings.order_label, sorted(settings.own_labels),
         settings.state_path(), mode.value, exec_mode.value, settings.symbols, args.hours)
     bot.done.addCallback(lambda code: reactor.running and reactor.stop())
-    reactor.addSystemEventTrigger("before", "shutdown", lambda: bot.shutdown("signal"))
+    reactor.addSystemEventTrigger("before", "shutdown", bot.shutdown_on_signal)   # STOP_MODE (control.py)
     bot.start()
     reactor.run()
     return bot.exit_code
@@ -327,6 +331,59 @@ def cmd_flatten(args) -> int:
     session.on_refused = lambda reason: (print(f"REFUSED: {reason}"), finish(2))
     session.on_safe = lambda reason: (print(f"SAFE mode: {reason}"), finish(3))
     reactor.callLater(PROBE_TIMEOUT_S + FLATTEN_WAIT_S, lambda: (print("flatten timed out"), finish(1)))
+    session.start()
+    reactor.run()
+    return result["code"]
+
+
+# ---- open-count ----
+
+OPEN_COUNT_TIMEOUT_S = 30
+
+
+def cmd_open_count(args) -> int:
+    """Read-only (ProtoOAReconcileReq): this instance's own open positions and pending orders on the account,
+    one JSON line {"positions": N, "orders": M} (protective stops of positions are not counted as orders).
+    Nothing is sent but the reconcile request; nothing is journalled. Used by ops/autotrade_ctl.py delete."""
+    import json
+    from twisted.internet import reactor
+    from .clock import Clock
+    from .control import own_open_counts
+    from .execution import DemoBroker
+    from .session import Session
+    from .transport import OpenApiTransport
+
+    from . import instance
+    settings = _load(args)
+    instance.check(settings)
+    clock = Clock(reactor)
+    session = Session(settings, OpenApiTransport(settings.host, settings.port, clock), clock)
+    result = dict(code=1)
+
+    def finish(code):
+        if result.get("done"):
+            return
+        result["done"], result["code"] = True, code
+        session.stop()
+        reactor.callLater(0.2, lambda: reactor.running and reactor.stop())
+
+    def on_ready(specs, info):
+        d = DemoBroker(session).reconcile()
+
+        def done(res):
+            positions, orders = res
+            print(json.dumps(own_open_counts(positions, orders, settings.owns_label), sort_keys=True))
+            finish(0)
+
+        def failed(f):
+            print(f"open-count failed: {f.type.__name__}")
+            finish(1)
+        d.addCallbacks(done, failed)
+
+    session.on_ready = on_ready
+    session.on_refused = lambda reason: (print(f"REFUSED: {reason}"), finish(2))
+    session.on_safe = lambda reason: (print(f"SAFE mode: {reason}"), finish(3))
+    reactor.callLater(OPEN_COUNT_TIMEOUT_S, lambda: (print("open-count timed out"), finish(1)))
     session.start()
     reactor.run()
     return result["code"]
@@ -569,6 +626,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--exec", choices=("taker", "maker"), help="entry style (default: config.toml)")
     r.add_argument("--hours", type=float, help="stop after N hours (bounded test runs)")
     sub.add_parser("flatten", help="close own positions and cancel own orders on the demo account")
+    sub.add_parser("open-count", help="read-only: own open positions and pending orders on the account (one JSON line)")
     sub.add_parser("kill-reset", help="re-arm the P&L kill switch: new baseline at now (KILL/PAUSE not removed)")
     sub.add_parser("parity", help="P4 drift: research features over the bars table vs journalled features")
     rp = sub.add_parser("report", help="forward-test report from the journal")
@@ -607,7 +665,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     from . import config
     try:
-        code = {"probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "report": cmd_report,
+        code = {"probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "open-count": cmd_open_count, "report": cmd_report,
                 "parity": cmd_parity, "trades-report": cmd_trades_report, "kill-reset": cmd_kill_reset, "kql-check": cmd_kql_check,
                 "data-check": cmd_data_check, "qdb-check": cmd_qdb_check}[args.cmd](args)
     except config.ConfigError as exc:

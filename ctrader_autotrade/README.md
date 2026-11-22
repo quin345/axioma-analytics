@@ -43,6 +43,7 @@ Run from this directory (`state/` and `logs/` are relative to it, see `config.to
 | `autotrade run --mode demo [--exec taker\|maker]` | Same, with real orders on the demo account (taker by default, as in DESIGN.md). Refuses to start trading unless the session is a verified demo account. |
 | `autotrade run ... --hours N` | Stop after N hours (flattens, flushes, exits 0). For bounded test runs. |
 | `autotrade flatten` | Connects (demo), cancels the instance's own resting orders and closes its own positions (label = instance name; for `ax5m` also its pre-instance label `axq-poc4h-v1`). Other instances' and foreign orders and positions are never touched. |
+| `autotrade open-count` | Read-only: connects (demo), one `ProtoOAReconcileReq`, prints `{"orders": M, "positions": N}` for the instance's own labels (a position's server-side stop is not counted as an order). Nothing is sent otherwise and nothing is journalled. Used by the admin helper before a delete. |
 | `autotrade parity` | P4 drift check: runs the research feature code over the bot's own `bars` table and compares with the features journalled in `signals`. |
 | `autotrade report [--since-hours N]` | Forward-test report from the journal (see below), including the kill-switch numbers. |
 | `autotrade trades-report (--date YYYY-MM-DD \| --last-day \| --backfill \| --today) [--out-dir DIR] [--stdout]` | Daily executed-trades report of this instance, one JSON file per UTC day (see "Daily trades report"). Reads the journal read-only. `--stdout` prints a text rendering and writes nothing. |
@@ -176,6 +177,14 @@ On its own demo account: `--env /path/to/.env.ax1m` (its `ctidTraderAccountId` /
   the file before restarting or the bot stops again at once.
 - `state/PAUSE`: no new entries (existing positions still exit on schedule). Delete to resume. Written by the
   kill switch when `profit_action = "pause"`.
+- `state/STOP_MODE` (written by the admin helper `ops/autotrade_ctl.py` just before `systemctl stop`):
+  how the next SIGTERM shuts down. `leave` = send nothing to the broker (resting orders and positions stay;
+  positions keep their server-side stops), `cancel` = cancel own resting orders only, `close` = cancel and
+  close (as KILL, without the KILL file). Without the file a SIGTERM cancels own resting orders and closes own
+  positions when `close_on_shutdown = true` (unchanged). Read once and removed; removed at start too.
+- `state/CONTROL.json`: written at start (`pid`, `stop_modes`). The helper honours a stop mode only when
+  this pid is the unit's MainPID (the running process has the stop-mode code); otherwise it refuses
+  `leave` / `cancel` rather than let a plain stop flatten.
 - `state/kill_baseline.json`, `state/kill_status.json`: the kill switch's baseline and its latest numbers (mode 0600).
 - `state/PARITY_OK`: demo with `source = "ctrader"` only. It lifts the approximate-bar block (see
   rollout step 4). KQL bars are never approximate.

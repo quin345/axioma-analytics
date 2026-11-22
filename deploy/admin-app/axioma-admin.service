@@ -8,12 +8,16 @@ User=axioma
 WorkingDirectory=/root/axioma-analytics
 # No EnvironmentFile: the app reads /etc/axioma/ctrader-app.env, admin_users.json and
 # admin_session.key itself. It never reads the trading .env.
-ExecStart=/root/axioma-analytics/venv/bin/gunicorn --bind 127.0.0.1:8100 --workers 1 --threads 4 --timeout 30 admin_app.wsgi:app
+ExecStart=/root/axioma-analytics/venv/bin/gunicorn --bind 127.0.0.1:8100 --workers 1 --threads 4 --timeout 90 admin_app.wsgi:app
 Restart=always
 RestartSec=5
-NoNewPrivileges=true
+# NoNewPrivileges is off: the instances page runs ONE root helper via sudo (/usr/local/sbin/autotrade-ctl,
+# /etc/sudoers.d/axioma-autotrade-ctl), and sudo cannot gain root under NoNewPrivileges. The helper runs in
+# this unit's mount namespace, so the paths it writes are listed below (user axioma itself still cannot write
+# them: they are root-owned). The archive dir must exist before the unit starts (INSTALL.md).
 ProtectHome=read-only
 ReadWritePaths=/etc/axioma/tokens
+ReadWritePaths=-/root/axioma-analytics/ctrader_autotrade -/root/axioma-archive
 
 [Install]
 WantedBy=multi-user.target
