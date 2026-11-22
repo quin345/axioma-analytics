@@ -6,7 +6,7 @@ import Axes, { ACCENT, ACCENT_SELL, GRID, LABEL, MONO, Plot } from "../charts/Ax
 import { useMarket } from "../context/MarketContext";
 import { useImpact } from "../hooks/useMarketData";
 import { valueTicks, yScale, type PlotBox } from "../lib/chart";
-import { fmtBpsSigned, fmtInt, fmtSigned, fmtTimeUtc } from "../lib/format";
+import { fmtBpsSigned, fmtInt, fmtQty, fmtSigned, fmtTimeUtc } from "../lib/format";
 
 // Left: the mean impact curve. Right: the most recent bursts as a table.
 const BOX: PlotBox = { width: 430, height: 144, left: 40, right: 424, top: 8, bottom: 124 };
@@ -15,11 +15,12 @@ function horizonLabel(s: number): string {
   return s < 60 ? `${s}s` : `${s / 60}m`;
 }
 
-// Large-trade impact, proxied. The feed has no trade sizes, so a "large trade"
-// is an activity burst: a 10s bucket in the window's top 5% by depth events,
-// signed by the mid move into it. The curve is the mean signed mid response
-// (bps of the pre-burst mid) at each horizon - above zero the move persisted,
-// below zero it reverted.
+// Large-trade impact. Binance (basis "trades") has real trade sizes: a "large
+// trade" is a 10s bucket in the window's top 5% by traded quantity, signed by
+// the net aggressor side. cTrader has none, so there it is proxied: a bucket in
+// the top 5% by depth events, signed by the mid move into it. The curve is the
+// mean signed mid response (bps of the pre-burst mid) at each horizon - above
+// zero the move persisted, below zero it reverted.
 export default function LargeTradeImpactCard() {
   // The curve takes the card width left over by the burst table.
   const card = useCardState();
@@ -30,6 +31,7 @@ export default function LargeTradeImpactCard() {
   const curve = (data?.curve ?? []).filter((c) => c.mean_bps !== null);
   const hasData = (data?.bursts ?? 0) > 0 && curve.length > 0;
   const headlineH = data?.headline_horizon_s ?? 60;
+  const trades = data?.basis === "trades";
   const headline = curve.find((c) => c.horizon_s === headlineH)?.mean_bps ?? null;
 
   const scale = yScale(curve.map((c) => c.mean_bps as number), box, { includeZero: true });
@@ -41,7 +43,11 @@ export default function LargeTradeImpactCard() {
     <ChartCard
       card={card}
       title="Large-trade impact"
-      caption={`Mid response after activity bursts · bps · ${windowMinutes}m`}
+      caption={
+        trades
+          ? `Mid response after large trades · bps · ${windowMinutes}m`
+          : `Mid response after activity bursts · bps · ${windowMinutes}m`
+      }
       headline={`${horizonLabel(headlineH)} ${fmtBpsSigned(headline)} bps`}
       size="h-[226px] flex-[770_1_0px]"
       plotSize="h-[144px]"
@@ -49,14 +55,16 @@ export default function LargeTradeImpactCard() {
       hasData={hasData}
       emptyReason={emptyReason(symbolId, error, data !== null, "No directional bursts in this window.")}
       footnote={
-        data
+        data && trades
+          ? `TRADES · ${fmtInt(data.bursts)} bursts ≥ ${fmtQty(data.threshold)} qty / 10s, signed by aggressor side`
+          : data
           ? `PROXY · ${fmtInt(data.bursts)} bursts ≥ ${fmtInt(data.threshold)} events / 10s, signed by the tick rule`
           : null
       }
     >
       <div className="flex gap-[12px] h-full w-full">
         <div ref={plotRef} className="h-full flex-1 min-w-0">
-          <Plot box={box} label="Mean signed mid response after activity bursts">
+          <Plot box={box} label={trades ? "Mean signed mid response after large trades" : "Mean signed mid response after activity bursts"}>
             <Axes box={box} yTicks={valueTicks(scale, 4, (v) => fmtSigned(v, 1))} />
             <line x1={box.left} x2={box.right} y1={zero} y2={zero} stroke={LABEL} strokeDasharray="2 3" />
             {curve.map((c, i) => {
@@ -84,7 +92,7 @@ export default function LargeTradeImpactCard() {
           <div className="flex justify-between text-[#647587] border-b pb-[2px]" style={{ borderColor: GRID }}>
             <span className="w-[44px]">TIME</span>
             <span className="w-[30px]">SIDE</span>
-            <span className="w-[54px] text-right">EVENTS</span>
+            <span className="w-[54px] text-right">{trades ? "QTY" : "EVENTS"}</span>
             <span className="w-[56px] text-right">MOVE</span>
             <span className="w-[66px] text-right">+{horizonLabel(headlineH)}</span>
           </div>
@@ -94,7 +102,7 @@ export default function LargeTradeImpactCard() {
               <span className="w-[30px]" style={{ color: e.direction > 0 ? ACCENT : ACCENT_SELL }}>
                 {e.direction > 0 ? "BUY" : "SELL"}
               </span>
-              <span className="w-[54px] text-right">{fmtInt(e.events)}</span>
+              <span className="w-[54px] text-right">{trades && e.qty !== undefined ? fmtQty(e.qty) : fmtInt(e.events)}</span>
               <span className="w-[56px] text-right">{e.move_bps.toFixed(2)}</span>
               <span className="w-[66px] text-right">{fmtBpsSigned(e.impact_bps)}</span>
             </div>

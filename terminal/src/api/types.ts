@@ -132,9 +132,11 @@ export interface OrderFlow {
   book_levels?: number;
 }
 
-// /api/impact - the large-trade-impact proxy: mid response after bursts.
+// /api/impact - mid response after bursts: a depth-event proxy (cTrader) or, with
+// basis "trades", real traded-quantity bursts (Binance; qty and trades per event).
 export interface BurstImpact {
   proxy: string;
+  basis?: "trades";
   threshold: number | null;
   bursts: number;
   headline_horizon_s?: number;
@@ -142,6 +144,8 @@ export interface BurstImpact {
   events: {
     bucket: string;
     events: number;
+    qty?: number;
+    trades?: number;
     direction: 1 | -1;
     move_bps: number;
     impact_bps: number | null;

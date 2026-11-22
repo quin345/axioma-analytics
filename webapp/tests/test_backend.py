@@ -3530,7 +3530,7 @@ def test_binance_cache_is_per_key_and_expires():
         client = app_module.app.test_client()
         for url in ("/api/kpis", "/api/spread", "/api/volatility", "/api/acf", "/api/impact"):
             client.get(url + "?symbol=BTCUSDT&account=usdm&minutes=240")
-    assert len([s for s in qdb.calls if "SAMPLE BY 10s" in s]) == 1
+    assert len([s for s in qdb.calls if "SAMPLE BY 10s" in s and "bn_book_ticker" in s]) == 1
 
 # --- symbols of an instance in /api/analytics ---------------------------------------
 
@@ -3586,6 +3586,94 @@ def test_analytics_api_includes_symbols():
         client = app_module.app.test_client()
         r = client.get("/api/analytics")
         assert r.status_code == 200 and "symbols" in r.json["instances"][0] and "symbols_source" in r.json["instances"][0]
+
+
+def _tb(i):
+    return datetime(2026, 11, 6, 10, 0, tzinfo=timezone.utc) + _td(seconds=10 * i)
+
+
+def _quote_at(i, bid, ask):
+    """A series row on bucket i with the ISO bucket string BinanceData emits (+00:00)."""
+    return {**series_row(0, bid, ask, 5), "bucket": _tb(i).isoformat()}
+
+
+def _flow_at(i, buy, sell, trades):
+    """A flow row on series bucket i, with the datetime bucket flow_range returns."""
+    return (_tb(i), buy, sell, trades // 2, trades)
+
+
+def test_trade_burst_impact_selects_by_quantity_and_signs_by_aggressor():
+    # Mids fall 100 -> 99 at the biggest bucket (i=5) while the aggressors are net buyers: the sign follows the
+    # aggressor quantity, not the mid move. i=3 trades a lot too but nets exactly zero and is skipped.
+    mids = [100, 100, 100, 100, 100, 99, 99.5, 100, 100, 100]
+    rows = [_quote_at(i, m - 0.25, m + 0.25) for i, m in enumerate(mids)]
+    flow = [_flow_at(i, 1.0, 1.5, 4) for i in (0, 1, 2, 4, 6, 7, 8, 9)]
+    flow += [_flow_at(3, 20.0, 20.0, 40), _flow_at(5, 30.0, 10.0, 12)]
+    out = analytics.trade_burst_impact(rows, flow, horizons=(1, 2), quantile=0.9)
+    assert out["basis"] == "trades" and "aggressor" in out["proxy"]
+    assert out["threshold"] == 40.0 and out["bursts"] == 1        # i=3 (qty 40) ranks 1st but nets zero
+    event = out["events"][0]
+    assert event["bucket"] == _tb(5).isoformat() and event["direction"] == 1
+    assert event["qty"] == 40.0 and event["trades"] == 12 and event["events"] == 12
+    assert close(event["move_bps"], 100.0)
+    curve = {c["horizon_s"]: c["mean_bps"] for c in out["curve"]}
+    # Pre-burst mid 100: +1 sign * (99.5 - 100) = -50 bps after one bucket, 0 after two.
+    assert close(curve[10], -50.0) and close(curve[20], 0.0)
+    assert close(event["impact_bps"], 0.0)                        # headline = the last horizon here
+
+
+def test_trade_burst_impact_takes_the_sell_side_and_ignores_buckets_without_a_mid():
+    mids = [100, 100, 100, 100, 100]
+    rows = [_quote_at(i, m - 0.25, m + 0.25) for i, m in enumerate(mids)]
+    rows[2] = _quote_at(2, None, None)
+    flow = [_flow_at(1, 1.0, 1.0, 2), _flow_at(2, 90.0, 0.0, 9), _flow_at(3, 2.0, 8.0, 5)]
+    out = analytics.trade_burst_impact(rows, flow, horizons=(1,), quantile=0.9)
+    assert out["bursts"] == 1 and out["events"][0]["direction"] == -1 and out["events"][0]["qty"] == 10.0
+
+
+def test_trade_burst_impact_empty_without_trades():
+    rows = [_quote_at(i, 99.75, 100.25) for i in range(6)]
+    out = analytics.trade_burst_impact(rows, [])
+    assert out["bursts"] == 0 and out["basis"] == "trades" and out["curve"] == []
+    assert analytics.trade_burst_impact(rows, [_flow_at(1, 0.0, 0.0, 0)])["bursts"] == 0
+
+
+class FakeBnTradesQdb(FakeBnQdb):
+    """FakeBnQdb whose bn_agg_trade buckets sit on the series' 10 s buckets (11:59:20 .. 11:59:50)."""
+
+    def __init__(self, trades=True, **kw):
+        super().__init__(**kw)
+        self.trades = trades
+
+    def __call__(self, sql):
+        if "FROM bn_agg_trade" in sql and "SAMPLE BY" in sql:
+            self.calls.append(sql)
+            if not self.trades:
+                return []
+            return [{"ts": _q(BN_NOW - _td(seconds=40 - 10 * i)), "buy_qty": b, "sell_qty": s, "buy_n": 1, "n": n}
+                    for i, (b, s, n) in enumerate([(1.0, 1.0, 2), (5.0, 1.0, 6), (1.0, 1.0, 2), (1.0, 2.0, 3)])]
+        return super().__call__(sql)
+
+
+def test_binance_impact_is_trade_based():
+    """/api/impact for Binance is the trade-quantity burst, same keys plus basis/qty/trades; no trades is n/a."""
+    qdb = FakeBnTradesQdb()
+    with mock.patch.object(app_module, "bn", _bn(qdb, FakeBnFabric())):
+        client = app_module.app.test_client()
+        r = client.get("/api/impact?symbol=BTCUSDT&account=usdm&minutes=240")
+        assert r.status_code == 200
+        out = r.json
+        assert out["basis"] == "trades" and out["threshold"] == 6.0 and out["bursts"] == 1
+        assert set(out) >= {"proxy", "threshold", "bursts", "headline_horizon_s", "curve", "events"}
+        e = out["events"][0]
+        assert e["bucket"] == "2026-11-21T11:59:30+00:00" and e["direction"] == 1
+        assert e["qty"] == 6.0 and e["trades"] == 6 and e["events"] == 6
+        # Pre-burst mid 100, the next bucket's mid 102: +200 bps (the longer horizons run off the 4 buckets).
+        curve = {c["horizon_s"]: c["mean_bps"] for c in out["curve"]}
+        assert close(curve[10], 200.0)
+    with mock.patch.object(app_module, "bn", _bn(FakeBnTradesQdb(trades=False), FakeBnFabric())):
+        r = app_module.app.test_client().get("/api/impact?symbol=BTCUSDT&account=usdm")
+        assert r.status_code == 200 and "na" in r.json
 
 
 if __name__ == "__main__":

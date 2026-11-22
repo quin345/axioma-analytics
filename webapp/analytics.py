@@ -1,5 +1,6 @@
 """Calculations on series rows. Pure Python: no Flask, no Kusto, so they are easy to test."""
 import math
+from datetime import datetime, timezone
 from statistics import median
 
 SECONDS_PER_YEAR = 365 * 24 * 3600
@@ -205,6 +206,35 @@ def _quantile(values, q):
     return ordered[idx]
 
 
+def _impact_core(prices, buckets, scores, signs, horizons, bin_seconds, recent, extras):
+    """The shared burst-impact arithmetic. `scores[i]` ranks bucket i (already thresholded by the caller via
+    `signs[i]`: None when bucket i is not a directional burst), `signs[i]` is +1/-1. For each horizon h the
+    impact is sign * (mid[i+h] - mid[i-1]) / mid[i-1] in bps. `extras(i)` adds per-event fields."""
+    samples = {h: [] for h in horizons}
+    headline = horizons[min(2, len(horizons) - 1)]
+    events = []
+    for i in range(1, len(prices)):
+        sign = signs[i]
+        base = prices[i - 1]
+        if sign is None or not base:
+            continue
+        impact = None
+        for h in horizons:
+            j = i + h
+            if j < len(prices):
+                bps = sign * (prices[j] - base) / base * 10_000
+                samples[h].append(bps)
+                if h == headline:
+                    impact = bps
+        events.append({"bucket": buckets[i], **extras(i), "direction": sign,
+                       "move_bps": abs(prices[i] - base) / base * 10_000, "impact_bps": impact})
+    curve = [{"horizon_s": h * bin_seconds,
+              "mean_bps": sum(v) / len(v) if v else None,
+              "n": len(v)} for h, v in samples.items()]
+    return {"bursts": len(events), "curve": curve, "headline_horizon_s": headline * bin_seconds,
+            "events": events[-recent:][::-1]}
+
+
 def burst_impact(rows, horizons=IMPACT_HORIZONS, quantile=BURST_QUANTILE,
                  bin_seconds=10, recent=8):
     """Large-trade-impact proxy: the mid's response after activity bursts.
@@ -229,34 +259,60 @@ def burst_impact(rows, horizons=IMPACT_HORIZONS, quantile=BURST_QUANTILE,
         return empty
 
     prices = [m for _, m, _ in mids]
-    samples = {h: [] for h in horizons}
-    headline = horizons[min(2, len(horizons) - 1)]
-    events = []
-    for i in range(1, len(mids)):
-        if counts[i] < threshold:
-            continue
+    signs = [None] * len(prices)
+    for i in range(1, len(prices)):
         move = prices[i] - prices[i - 1]
-        base = prices[i - 1]
-        if move == 0 or not base:
-            continue                      # no direction to attribute
-        sign = 1 if move > 0 else -1
-        impact = None
-        for h in horizons:
-            j = i + h
-            if j < len(prices):
-                bps = sign * (prices[j] - base) / base * 10_000
-                samples[h].append(bps)
-                if h == headline:
-                    impact = bps
-        events.append({"bucket": mids[i][0], "events": counts[i], "direction": sign,
-                       "move_bps": abs(move) / base * 10_000, "impact_bps": impact})
+        if counts[i] >= threshold and move != 0:      # no move: no direction to attribute
+            signs[i] = 1 if move > 0 else -1
+    core = _impact_core(prices, [b for b, _, _ in mids], counts, signs, horizons, bin_seconds, recent,
+                        lambda i: {"events": counts[i]})
+    return {**empty, "threshold": threshold, **core}
 
-    curve = [{"horizon_s": h * bin_seconds,
-              "mean_bps": sum(v) / len(v) if v else None,
-              "n": len(v)} for h, v in samples.items()]
-    return {**empty, "threshold": threshold, "bursts": len(events), "curve": curve,
-            "headline_horizon_s": headline * bin_seconds,
-            "events": events[-recent:][::-1]}
+
+def _bucket_key(bucket):
+    """A bucket's join key: the UTC instant, whether it is a datetime (flow) or an ISO string (series)."""
+    if isinstance(bucket, str):
+        bucket = datetime.fromisoformat(bucket)
+    return bucket.astimezone(timezone.utc)
+
+
+def trade_burst_impact(series_rows, flow_rows, horizons=IMPACT_HORIZONS, quantile=BURST_QUANTILE,
+                       bin_seconds=10, recent=8):
+    """Large-trade impact from real trades (Binance aggTrades).
+
+    A burst is a bucket whose total traded quantity (buy + sell) is in the window's top `quantile`;
+    its direction is the sign of the net aggressor quantity (buy - sell), zero net skipped. The impact is
+    measured exactly as in burst_impact, from the mids in `series_rows`. `flow_rows` are
+    (bucket, buy_qty, sell_qty, buy_trades, trades); buckets without a mid are ignored.
+    """
+    mids = _valid_mids(series_rows)
+    empty = {"proxy": "top traded-quantity buckets, aggressor signed", "basis": "trades",
+             "threshold": None, "bursts": 0, "curve": [], "events": []}
+    keys = [_bucket_key(b) for b, _, _ in mids]
+    have_mid = set(keys)
+    flow = {k: r for k, r in ((_bucket_key(r[0]), r) for r in flow_rows) if k in have_mid}
+    if len(mids) < 3 or not flow:
+        return empty
+
+    qty = [float(flow[k][1] or 0) + float(flow[k][2] or 0) if k in flow else 0.0 for k in keys]
+    # The quantile ranks the buckets that traded: an idle bucket has no size to be large.
+    threshold = _quantile([q for q in qty if q > 0], quantile) if any(q > 0 for q in qty) else 0
+    if threshold <= 0:
+        return empty
+
+    prices = [m for _, m, _ in mids]
+    buckets = [b for b, _, _ in mids]
+    signs = [None] * len(prices)
+    for i in range(1, len(prices)):
+        if keys[i] not in flow or qty[i] < threshold:
+            continue
+        net = float(flow[keys[i]][1] or 0) - float(flow[keys[i]][2] or 0)
+        if net != 0:
+            signs[i] = 1 if net > 0 else -1
+    core = _impact_core(prices, buckets, qty, signs, horizons, bin_seconds, recent,
+                        lambda i: {"events": int(flow[keys[i]][4] or 0), "qty": qty[i],
+                                   "trades": int(flow[keys[i]][4] or 0)})
+    return {**empty, "threshold": threshold, **core}
 
 
 def raw_ticks(rows, price_scale):
