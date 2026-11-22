@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 18:45 UTC
+Last updated: 2026-11-22 19:00 UTC
 
 ---
 
@@ -117,7 +117,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
 | Binance 5-minute screen | 21 pre-registered hypotheses on 5 min bars of our collector data (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT) | merged (`research/binance5m/`, `run_screen_binance5m.py`) | refuses until 10 full UTC days exist; first valid run 2026-12-02; findings stub `docs/findings-bn5m-screen.md` |
 | Wide Binance hypotheses | 59 pre-registered hypotheses, 10 families, 11 months of CFD ticks | merged (`research/binance_wide/`) | done: Binance predicts next-minute CFD **activity and volatility**, not direction; reopen gaps track the perp but nothing tradeable | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
-| 1m strategy factory | Per symbol (XAUUSDT, BTCUSDT, ETHUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> strategy `SYMBOL-strat-name` with backtest on Binance taker and cTrader CFD costs -> catalog | `research/strategy-factory-1m` (not merged) | phase 1 done: pre-registration sf1m-v1.1 locked (`research/strategy_factory/prereg.lock`), framework + 22 tests, data inventory `docs/STRATEGY_FACTORY_DATA.md`, dry runs only (no outcome computed) | phase 2: one real run per symbol; collector L2 and BTCUSD-CFD hypotheses refused until 70 valid days (about 2027-01-30) |
+| 1m strategy factory | Per symbol (XAUUSDT, BTCUSDT, ETHUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> strategy `SYMBOL-strat-name` with backtest on Binance taker and cTrader CFD costs -> catalog | `research/strategy-factory-1m` (not merged) | phases 1-2 done: pre-registration sf1m-v1.1 locked, framework + 22 tests, data inventory `docs/STRATEGY_FACTORY_DATA.md`; one real run per symbol, all three NOT DEPLOYABLE (test net after costs: XAUUSDT-rng60-rev1 -1.16 bp CFD, BTCUSDT-rev1-rng60 -0.33 bp CFD, ETHUSDT-rev1-rng60 -8.11 bp Binance); cards in `research/strategy_catalog/` | collector L2 and BTCUSD-CFD hypotheses refused until 70 valid days (about 2027-01-30); forward window (2026-11-20 on) sealed |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done; topped up daily at 03:23 UTC | — |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |

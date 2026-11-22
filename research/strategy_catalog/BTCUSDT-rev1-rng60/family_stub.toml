@@ -1,0 +1,41 @@
+# Generated from research/strategy_catalog/BTCUSDT-rev1-rng60/card.json. Not a deploy file.
+[family]
+code = ""   # the owner names the family (docs/STRATEGY_FAMILIES.md)
+title = "BTCUSDT-rev1-rng60"
+placeholder = true
+
+[research]
+run_id = "BTCUSDT-20261122T184007Z"
+card = "research/strategy_catalog/BTCUSDT-rev1-rng60/card.json"
+prereg_sha256 = "83e3f7e2e91bacd6f3b8e0267f1e04a7099182c7fb8c55724861099c37582532"
+timeframe = "1m"
+discovery = "2025-12-11 .. 2026-07-31"
+validation = "2026-08-02 .. 2026-09-30"
+test = "2026-10-02 .. 2026-11-19"
+verdict = "NOT DEPLOYABLE"
+
+[[pick]]
+key = "reversal_1m"
+rank = 1
+role = "direction"
+horizon_bars = 15
+ic_discovery = 0.0963
+ic_validation = 0.0986
+
+[[pick]]
+key = "range_reversal_60m"
+rank = 2
+role = "confirm"
+horizon_bars = 5
+ic_discovery = 0.2264
+ic_validation = 0.2244
+
+[[pick]]
+key = "poc_reversion_60m"
+rank = 3
+role = "journal"
+horizon_bars = 5
+ic_discovery = 0.1556
+ic_validation = 0.1556
+
+# [deploy] omitted: the bot does not implement: direction C01 reversal_1m: bot role is hard-wired to another signal; feature computable from bars today; confirm C04 range_reversal_60m: bot role is hard-wired to another signal; feature computable from bars today; hold 15 bars: the bot exits after one bar (min-hold setting needed, EXECUTION_PLAYBOOK lever 2)

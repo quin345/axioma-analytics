@@ -1,1 +1,50 @@
-[]
+[
+ {
+  "name": "BTCUSDT-rev1-rng60",
+  "symbol": "BTCUSDT",
+  "run_id": "BTCUSDT-20261122T184007Z",
+  "created_utc": "2026-11-22T18:40:07Z",
+  "grade": "NOT DEPLOYABLE",
+  "primary_path": "cfd",
+  "test_trades": 1304,
+  "test_net_bp": -0.3253911472737891,
+  "top3": [
+   "C01:direction",
+   "C04:confirm",
+   "C05:journal"
+  ],
+  "bot_gaps": 3
+ },
+ {
+  "name": "ETHUSDT-rev1-rng60",
+  "symbol": "ETHUSDT",
+  "run_id": "ETHUSDT-20261122T184943Z",
+  "created_utc": "2026-11-22T18:49:43Z",
+  "grade": "NOT DEPLOYABLE",
+  "primary_path": "binance",
+  "test_trades": 1295,
+  "test_net_bp": -8.1115454284375,
+  "top3": [
+   "C01:direction",
+   "C04:confirm",
+   "C05:journal"
+  ],
+  "bot_gaps": 3
+ },
+ {
+  "name": "XAUUSDT-rng60-rev1",
+  "symbol": "XAUUSDT",
+  "run_id": "XAUUSDT-20261122T184007Z",
+  "created_utc": "2026-11-22T18:40:07Z",
+  "grade": "NOT DEPLOYABLE",
+  "primary_path": "cfd",
+  "test_trades": 3161,
+  "test_net_bp": -1.1645202731246564,
+  "top3": [
+   "C04:direction",
+   "C01:confirm",
+   "C11:journal"
+  ],
+  "bot_gaps": 3
+ }
+]
