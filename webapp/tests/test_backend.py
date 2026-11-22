@@ -3694,6 +3694,23 @@ def test_binance_impact_is_trade_based():
         assert r.status_code == 200 and "na" in r.json
 
 
+def test_status_trade_and_signal_reads_the_config():
+    """The autotrader cards list the traded symbols and each symbol's signal source (no secrets)."""
+    import status as status_module
+    bn = {"symbols": ["BTCUSD", "ETHUSD"], "data": {"source": "questdb_binance",
+          "binance_symbols": {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}}}
+    out = status_module._trade_and_signal(bn)
+    assert out["symbols"] == "BTCUSD, ETHUSD"
+    assert out["signal"] == "BTCUSD <- Binance BTCUSDT; ETHUSD <- Binance ETHUSDT"
+    mixed = {"symbols": ["XAUUSD", "BTCUSD"], "signal": {
+        "XAUUSD": {"venue": "ctrader", "account": "48449283", "symbol_id": 41},
+        "BTCUSD": {"venue": "binance", "symbol": "BTCUSDT"}}}
+    assert "cTrader account 48449283 id 41" in status_module._trade_and_signal(mixed)["signal"]
+    own = status_module._trade_and_signal({"symbols": ["XAUUSD"]})
+    assert own["signal"] == "XAUUSD <- cTrader (own account)"
+
+
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
