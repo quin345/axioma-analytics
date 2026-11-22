@@ -1,0 +1,17 @@
+# Near-real-time trades analytics: every 2 minutes, rewrite TODAY's (partial) UTC-day report of each autotrader
+# instance (`autotrade trades-report --today`), so /analytics/ is at most ~2 min behind the journal. Reads the
+# instance's SQLite journal read-only (about 1 s of CPU per run, no broker credentials, no network); the only
+# writes are the report files (atomic). The nightly job in axioma-trades-report.cron still writes the final day.
+# flock -n skips a run if the previous one is still going. The page polls /api/analytics itself.
+# Install (root:root, mode 644, no dot in the name):
+#   install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live
+# Logs: /var/log/axioma/trades-live.log (rotate with the other axioma logs).
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP=/root/axioma-analytics
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax5m.lock .venv/bin/autotrade --config config.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax1m.lock .venv/bin/autotrade --config config.1m.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax15m.lock .venv/bin/autotrade --config config.15m.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax30m.lock .venv/bin/autotrade --config config.30m.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax1h.lock .venv/bin/autotrade --config config.1h.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
+*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax5m-bn.lock .venv/bin/autotrade --config config.5m-bn.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
