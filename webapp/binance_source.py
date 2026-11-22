@@ -678,6 +678,15 @@ class BinanceData:
         book, levels = self.book_imbalance(symbol, start, end)
         return flow_payload(rows, book, levels)
 
+    def trade_impact(self, symbol, minutes, bin_seconds):
+        """/api/impact from real trades: analytics.trade_burst_impact over the window's quote buckets and flow."""
+        start, end = self.window(symbol, minutes)
+        flow = self.flow_range(symbol, start, end, bin_seconds)
+        if not flow:
+            raise self._na(f"no {symbol} trades in this window")
+        quotes = self.series_range(symbol, start, end, bin_seconds)
+        return analytics.trade_burst_impact(quotes, flow, bin_seconds=bin_seconds)
+
     def book_imbalance(self, symbol, start, end):
         """(imbalance, levels): the 5-level depth imbalance (sum bid qty - sum ask qty) / (sum both), averaged
         over at most BOOK_SAMPLES snapshot buckets of [start, end), from one bounded QuestDB query on

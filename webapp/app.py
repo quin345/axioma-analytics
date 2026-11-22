@@ -687,8 +687,7 @@ def impact():
     symbol_id, account = _instrument_args()
     minutes = _int_arg("minutes", 240, 1, 1440)
     if _is_binance(account):
-        return _binance(lambda: analytics.burst_impact(
-            bn.series(symbol_id, minutes, BIN_SECONDS), bin_seconds=BIN_SECONDS))
+        return _binance(lambda: bn.trade_impact(symbol_id, minutes, BIN_SECONDS))
     return jsonify(analytics.burst_impact(
         _series_rows(symbol_id, minutes, account), bin_seconds=BIN_SECONDS))
 
