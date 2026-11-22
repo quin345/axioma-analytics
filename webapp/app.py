@@ -302,7 +302,7 @@ def symbols():
     dropped: that is the honest answer for an instrument the catalogue does not
     (yet) describe.
     """
-    collected = _collected_instruments()
+    collected = _ctrader_instruments()
 
     conn = db.connect(cfg.db_path)
     try:
@@ -317,6 +317,17 @@ def symbols():
 def _binance_instruments():
     """The Binance venue's instruments (a separate broker/account, so they never collide with a cTrader triple)."""
     return bn.instruments() if bn is not None else []
+
+
+# The only cTrader broker the web app lists (owner decision, 2026-11-22). Other brokers stay in the
+# collector and the catalogue; they are simply not offered in the terminal.
+CTRADER_BROKER = "icmarketssc"
+
+
+def _ctrader_instruments():
+    """The collected rows of CTRADER_BROKER only (names compared after canonical_broker)."""
+    return [row for row in _collected_instruments()
+            if canonical_broker(_first(row, "broker")) == CTRADER_BROKER]
 
 
 def _collected_instruments():
@@ -443,7 +454,7 @@ def asset_classes():
     polls; a class with no instruments still appears, with a zero, and anything
     unmapped is reported under its own key rather than being hidden.
     """
-    collected = _collected_instruments()
+    collected = _ctrader_instruments()
 
     conn = db.connect(cfg.db_path)
     try:

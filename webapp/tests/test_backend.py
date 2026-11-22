@@ -2208,15 +2208,17 @@ def _mapping_db(rows):
 
 def test_symbols_enriches_collected_triples_with_the_mapping():
     """The join is on broker+account+symbol, and an unmapped triple still comes
-    through with its feed provenance rather than being dropped."""
+    through with its feed provenance rather than being dropped. Only icmarketssc
+    is listed: other cTrader brokers are filtered out."""
     feed = [
-        feed_row("acgmarkets", "49208255", 136),
+        feed_row("icmarketssc", "48664595", 41),
         feed_row("icmarkets", "48449283", 114),
+        feed_row("acgmarkets", "49208255", 136),
     ]
     rows = [
-        ("acgmarkets", "49208255", 136, "XAUUSD.pro", "Metals (Pro)"),
+        ("icmarketssc", "48664595", 41, "XAUUSD.pro", "Metals (Pro)"),
         # Same symbol id, a different broker: must not match the row above.
-        ("acgmarkets", "49208255", 114, "EURCHF.pro", "Forex (Spot)"),
+        ("acgmarkets", "49208255", 41, "EURCHF.pro", "Forex (Spot)"),
     ]
     cfg = dataclasses.replace(app_module.cfg, db_path=_mapping_db(rows))
     with mock.patch.object(app_module, "cfg", cfg), \
@@ -2224,14 +2226,15 @@ def test_symbols_enriches_collected_triples_with_the_mapping():
         client = app_module.app.test_client()
         out = client.get("/api/symbols").json
 
-    gold, chf = out
-    assert gold["symbolId"] == "136"
+    gold, chf = [x for x in out if x["venue"] == "ctrader"]
+    assert len(out) == 2 and all(x["broker"] == "icmarketssc" for x in out)
+    assert gold["symbolId"] == "41"
     assert gold["standardizedName"] == "XAUUSD" and gold["assetClass"] == "Commodities"
-    assert gold["broker"] == "acgmarkets" and gold["account"] == "49208255"
+    assert gold["broker"] == "icmarketssc" and gold["account"] == "48664595"
 
-    # The feed's icmarkets/48449283 symbol 114 has NO catalogue row; the mapping's
-    # 114 belongs to acgmarkets. Joining on the id alone would mislabel it, so
-    # the strict triple join must leave it unmapped - but keep its provenance,
+    # The feed's icmarkets/48449283 symbol 114 has NO catalogue row (the mapping's
+    # 41 belongs to a different broker). Joining on the id alone would mislabel it,
+    # so the strict triple join must leave it unmapped - but keep its provenance,
     # with the broker reported under the catalogue's spelling.
     assert chf["symbolId"] == "114"
     assert chf["broker"] == "icmarketssc"  # feed said "icmarkets"
@@ -2282,17 +2285,32 @@ def test_symbols_never_matches_on_symbol_id_alone():
     assert out[0]["standardizedName"] is None
 
 
+def test_symbols_lists_only_icmarketssc():
+    """Other cTrader brokers in the feed are not offered in the terminal."""
+    feed = [feed_row("icmarketssc", "48664595", 41), feed_row("acgmarkets", "49208255", 136)]
+    rows = [("icmarketssc", "48664595", 41, "XAUUSD.pro", "Metals (Pro)"),
+            ("acgmarkets", "49208255", 136, "XAUUSD.pro", "Metals (Pro)")]
+    cfg = dataclasses.replace(app_module.cfg, db_path=_mapping_db(rows))
+    with mock.patch.object(app_module, "cfg", cfg), \
+         mock.patch.object(app_module, "reader", FakeSymbolReader(feed)):
+        client = app_module.app.test_client()
+        out = client.get("/api/symbols").json
+        classes = client.get("/api/asset-classes").json
+    assert [x["broker"] for x in out if x["venue"] == "ctrader"] == ["icmarketssc"]
+    assert sum(c["count"] for c in classes) == 1
+
+
 def test_asset_classes_counts_the_collected_triples():
     """Counts are over the collected triples, in canonical order, zeroes kept."""
     feed = [
-        feed_row("acgmarkets", "49208255", 136),
-        feed_row("acgmarkets", "49208255", 137),
-        feed_row("acgmarkets", "49208255", 1),
+        feed_row("icmarketssc", "48664595", 136),
+        feed_row("icmarketssc", "48664595", 137),
+        feed_row("icmarketssc", "48664595", 1),
     ]
     rows = [
-        ("acgmarkets", "49208255", 136, "XAUUSD.pro", "Metals (Pro)"),
-        ("acgmarkets", "49208255", 137, "XAGUSD.pro", "Metals (Pro)"),
-        ("acgmarkets", "49208255", 1, "EURUSD", "Forex (Spot)"),
+        ("icmarketssc", "48664595", 136, "XAUUSD.pro", "Metals (Pro)"),
+        ("icmarketssc", "48664595", 137, "XAGUSD.pro", "Metals (Pro)"),
+        ("icmarketssc", "48664595", 1, "EURUSD", "Forex (Spot)"),
     ]
     cfg = dataclasses.replace(app_module.cfg, db_path=_mapping_db(rows))
     with mock.patch.object(app_module, "cfg", cfg), \
@@ -2788,17 +2806,17 @@ def test_manual_symbol_overlays_the_snapshot_for_its_triple():
     conn = db_module.connect(path)
     try:
         db_module.replace_symbol_mapping(conn, [
-            ("acgmarkets", "49208255", 136, "XAUUSD.pro", "Metals (Pro)"),
-            ("acgmarkets", "49208255", 114, "EURCHF.pro", "Forex (Spot)"),
+            ("icmarketssc", "48664595", 136, "XAUUSD.pro", "Metals (Pro)"),
+            ("icmarketssc", "48664595", 114, "EURCHF.pro", "Forex (Spot)"),
         ])
         db_module.upsert_symbol_manual(conn, [
-            ("acgmarkets", "49208255", 136, "Gold", "commodities"),
+            ("icmarketssc", "48664595", 136, "Gold", "commodities"),
         ])
     finally:
         conn.close()
 
     cfg = dataclasses.replace(app_module.cfg, db_path=path)
-    feed = [feed_row("acgmarkets", "49208255", 136), feed_row("acgmarkets", "49208255", 114)]
+    feed = [feed_row("icmarketssc", "48664595", 136), feed_row("icmarketssc", "48664595", 114)]
     with mock.patch.object(app_module, "cfg", cfg), \
          mock.patch.object(app_module, "reader", FakeSymbolReader(feed)):
         gold, chf = app_module.app.test_client().get("/api/symbols").json
@@ -2819,7 +2837,7 @@ def test_symbols_fall_back_to_the_catalogue_when_the_feed_is_down():
     path = _tmp_db("feed-down")
     conn = db_module.connect(path)
     try:
-        db_module.upsert_symbol_manual(conn, [("acgmarkets", "49208255", 136, "XAUUSD", "Commodities")])
+        db_module.upsert_symbol_manual(conn, [("icmarketssc", "48664595", 136, "XAUUSD", "Commodities")])
     finally:
         conn.close()
 
