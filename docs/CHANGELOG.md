@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Binance 5-minute hypothesis screen built (not yet runnable)
+- Owner asked for a 5-minute research screen on the collected Binance data. Built `research/binance5m/` (bars from QuestDB and Fabric, real-trade features, 21 pre-registered hypotheses committed first in cbd391f) and `research/run_screen_binance5m.py`, reusing `pipeline/screen.py`. Power rule: 10 full UTC days per symbol; today BTCUSDT and ETHUSDT have 0, so a real run refuses and writes only `UNDERPOWERED.md`; earliest valid run 2026-12-02 00:00 UTC. `--smoke` proves the pipeline on current data (not evidence). Costs: Binance taker 4.5 bp each way; ax5m-bn CFD 0.91 bp round trip (indicative, basis about +14 bp). Tests: 17 new, existing research suites unchanged. Known limits: thin holdout at 10 days, BTC/ETH and XAU/XAUT are two streams not four, no L5 before 2026-11-21 13:15. Stub `docs/findings-bn5m-screen.md`.
+
 ### Bots restarted onto QuestDB
 - ax1m, ax5m, ax15m and ax30m restarted at 02:12:53 to 02:12:56 UTC on `source = "auto"` (each was flat first); ax1h was not flat within the helper's 90 min and is restarted separately when flat. Timestamps in `docs/DATA_SOURCE_TRANSITIONS.md`. XAUUSD warm-up retries until the market reopens (about 22:00 UTC).
 

@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 04:10 UTC
+Last updated: 2026-11-22 04:40 UTC
 
 ---
 
@@ -111,6 +111,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Research timeframes | 15m/30m/1h screens (4 h feature windows) | merged | done; no tradeable edge, 1h too thin | — |
 | Lead-lag study | Does Binance lead the CFD? | merged | done: **no tradeable lead** | rerun on live icmarketssc ~2026-12-04 |
 | 1m Binance factors | Binance factors for the 1m bot | merged | done: **no factor helps entry**; B8 (activity→vol) confirmed | live rerun ~2026-12-12 |
+| Binance 5-minute screen | 21 pre-registered hypotheses on 5 min bars of our collector data (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT) | merged (`research/binance5m/`, `run_screen_binance5m.py`) | refuses until 10 full UTC days exist; first valid run 2026-12-02; findings stub `docs/findings-bn5m-screen.md` |
 | Wide Binance hypotheses | 59 pre-registered hypotheses, 10 families, 11 months of CFD ticks | merged (`research/binance_wide/`) | done: Binance predicts next-minute CFD **activity and volatility**, not direction; reopen gaps track the perp but nothing tradeable | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done; topped up daily at 03:23 UTC | — |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
