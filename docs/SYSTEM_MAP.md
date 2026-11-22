@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 19:30 UTC
+Last updated: 2026-11-22 23:00 UTC
 
 ---
 
@@ -118,6 +118,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Binance 5-minute screen | 21 pre-registered hypotheses on 5 min bars of our collector data (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT) | merged (`research/binance5m/`, `run_screen_binance5m.py`) | refuses until 10 full UTC days exist; first valid run 2026-12-02; findings stub `docs/findings-bn5m-screen.md` |
 | Wide Binance hypotheses | 59 pre-registered hypotheses, 10 families, 11 months of CFD ticks | merged (`research/binance_wide/`) | done: Binance predicts next-minute CFD **activity and volatility**, not direction; reopen gaps track the perp but nothing tradeable | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
 | 1m strategy factory | Per symbol (XAUUSDT, BTCUSDT, ETHUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> strategy `SYMBOL-strat-name` with backtest on Binance taker and cTrader CFD costs -> catalog | `research/strategy-factory-1m` (not merged) | phases 1-2 done: pre-registration sf1m-v1.1 locked, framework + 22 tests, data inventory `docs/STRATEGY_FACTORY_DATA.md`; one real run per symbol, all three NOT DEPLOYABLE (test net after costs: XAUUSDT-rng60-rev1 -1.16 bp CFD, BTCUSDT-rev1-rng60 -0.33 bp CFD, ETHUSDT-rev1-rng60 -8.11 bp Binance); cards in `research/strategy_catalog/` | collector L2 and BTCUSD-CFD hypotheses refused until 70 valid days (about 2027-01-30); forward window (2026-11-20 on) sealed |
+| Strategy artifacts | Research outputs as deployable monoliths with baked-in parameters, deployed at the owner's discretion (own or different parameters); running bots unchanged | `feat/strategy-artifacts` (based on `research/strategy-factory-1m`; not merged) | phase A done: optional `[strategy]` role keys in the bot (`autotrade/roles.py`; contract `docs/STRATEGY_ARTIFACTS.md` "Bot keys"): direction / confirm / confirm_mode / zwindow_bars / hold_bars / journal / size / filter / stop_sigma, 1m factory signals computed live, hold_bars with journalled exit for restarts; the three catalog strategies as test configs | phase B: artifact file format from the factory, legacy artifacts for the five templates, parameter overrides on the deploy page |
 | cTrader tick backfill | XAUUSD ticks back to 2025-12-11 → `ct_tick` | merged (`tools/ctrader_backfill/`) | done; topped up daily at 03:23 UTC | — |
 | Bot timeframes | ax15m / ax30m / ax1h demo instances | merged | deployed 2026-11-20 22:54 | collect trades; weekly scorecard |
 | Execution journal | Broker timestamps, quotes at send/fill, latency, reject codes | merged | deployed (all five bots on schema v2) | — |
@@ -143,7 +144,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `research/strategy-factory-1m` (research only, no service impact). Next: P5 gate + cutover (d), P6 gate + `source = "auto"`, drop P9 `*_old` on 2026-11-22 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
+`main` = what is deployed. Pending: `research/strategy-factory-1m` (research only, no service impact), then `feat/strategy-artifacts` (on top of it; bot code, takes effect only after a merge and a bot restart; no running config sets its keys). Next: P5 gate + cutover (d), P6 gate + `source = "auto"`, drop P9 `*_old` on 2026-11-22 (QuestDB 24 h, last), P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
 fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
@@ -161,6 +162,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 | First execution experiment | `stop_k` 4 → 3 on ax1m: phase 1 free replay on the next ~175 trades; phase 2 twin instance `ax1m-s3` only if phase 1 passes (playbook §A) | playbook rule | ready to start (replay phase needs no deploy) |
 | Wire any Binance factor into a bot | no entry signal; candidates for sizing / stops / spread guard: Binance activity → next-minute CFD vol and quote rate (H46/H48, B8), OI change → vol (H30); filter B9a/H54 weak | sealed confirmation | 2027-01-08 |
 | Correct ax1m trade 58 | needs broker deal history for position 699530769 | owner | open |
+| Fix the one-bar rollover backstop | `execution.py` HOLD branch re-arms the exit backstop with a ms value where seconds are expected (backstop ~1000x late after a rollover on all running bots); a one-line fix changes running-bot behaviour only in the failure path | owner | with the next bot restart |
 | QuestDB retention | **decided:** 24 h maximum (hourly partitions + TTL), after Fabric copy + fan-out are live | owner (2026-11-21) | per the phase plan |
 | Local receive time in cTrader collector | add `recv_ts` (changes `agg_dom` contract) | owner | open |
 
@@ -173,6 +175,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 - Execution (first live day): controllable costs ≈ −1.4 bp/trade (ax1m: entry delay −0.42, spread −0.50, slippage −0.23, commission −0.44) against a per-trade sd of 25–50 bp; outcome is driven by the edge and stop-outs. Levers are worth ≤ ~1 bp each and need paired tests. Maker entry/exit lose to adverse selection in replay.
 - Only icmarketssc is collected live (the acgmarkets collector was retired 2026-11-21; its `agg_dom` and `ct_tick` history remain for research).
 - The `agg_dom` icmarketssc feed is the same DEMO account the bots trade (collectors use the demo host); it agrees with the bots' own quotes (mean −0.07 bp).
+- The bot's Binance 1m bars (10 s mids) reproduce the factory's archive-kline reversal_1m almost exactly (z corr ≥ 0.9998) but not range_reversal_60m (z corr 0.84 XAUUSDT, 0.98–0.99 BTC/ETH: bucket mids span ~70 % of the trade high-low); XAUUSDT-rng60-rev1 entries agree on 2 of 3 bars (`docs/STRATEGY_ARTIFACTS.md`).
 
 ## 10. Where to look
 
@@ -185,6 +188,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 | Status page | `docs/system-status.md` |
 | Research pipeline | `research/README.md` |
 | 1-minute strategy factory and catalog | `research/strategy_factory/README.md`, `research/strategy_factory/PREREGISTRATION.md`, `docs/STRATEGY_FACTORY_DATA.md`, `research/strategy_catalog/INDEX.md` |
+| Strategy artifacts, the bot's strategy-role keys | `docs/STRATEGY_ARTIFACTS.md`, `ctrader_autotrade/autotrade/roles.py` |
 | Binance collector | `binance_collector/README.md`, `binance_collector/SCHEMA.md` |
 | Lead-lag / Binance factors | `research/leadlag/INTERPRETATION.md`, `research/binance1m/FINDINGS.md`, `research/binance_wide/FINDINGS.md`, `research/binance_wide/PREREGISTRATION.md` |
 | Historical cTrader ticks | `tools/ctrader_backfill/README.md` |

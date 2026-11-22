@@ -69,6 +69,11 @@ def _open_ro(settings) -> Optional[sqlite3.Connection]:
 
 # ---- check (validate only) ----
 
+def _tf_of(settings):
+    from . import timeframe
+    return timeframe.of(settings)
+
+
 def cmd_check(args) -> int:
     """Load and validate the config (the loader the bot uses, including the [execution] account file). Connects
     to nothing, writes nothing. Prints no credential."""
@@ -81,6 +86,16 @@ def cmd_check(args) -> int:
     else:
         print(f"execution:      .env account on {settings.host}")
     print(f"data source:    {settings.data_source}")
+    from . import roles as _roles
+    r = _roles.of(settings)
+    if not r.legacy:
+        tf = _tf_of(settings)
+        print(f"strategy:       {r.describe()}")
+        print(f"history:        {r.history_bars(tf)} bars")
+        for k in r.computed_keys():
+            d = _roles.signal_def(k, tf)
+            if d.kind == "unavailable":
+                print(f"journal-only:   {k} = null ({d.reason})")
     for c in settings.symbols:
         e = (settings.signal or {}).get(c)
         if e is None:

@@ -172,6 +172,32 @@ instance (or timeframe) on it is refused, and `run` holds `state/.../instance.lo
 On its own demo account: `--env /path/to/.env.ax1m` (its `ctidTraderAccountId` / `access_token`) and
 `[instance] netted_sole = true` if that account is netting.
 
+## Strategy roles (optional `[strategy]` keys)
+
+Which signal drives each role is configurable; with none of these keys set an instance is exactly the pre-roles
+bot (all eight running configs set none). Full contract, error texts, signal list and the measured input
+differences: `docs/STRATEGY_ARTIFACTS.md` "Bot keys"; code `autotrade/roles.py`.
+
+    [strategy]
+    direction = "reversal_1m"         # signal key whose z drives entries (default: poc_reversion_<POC window>)
+    confirm = "range_reversal_60m"    # default: range_reversal_<12 bars>
+    confirm_mode = "sign"             # "off" | "sign" (default: from confirm_range)
+    zwindow_bars = 60                 # rolling z of every role, min_periods = zwindow_bars // 4 (default: timeframe's)
+    hold_bars = 15                    # time exit after 15 bars; same-side signal = rollover, opposite = flip (default 1)
+    journal = ["poc_reversion_60m"]   # extra keys journalled per bar (signals.roles_json); unavailable ones as null
+    size = "off"                      # "events_z" (default) | "off" | signal key (half size when its z > vol_shrink_z)
+    filter = "vol_regime_shift"       # optional: no entry when its z > filter_z (default 2.0)
+    stop_sigma = "parkinson"          # "realised" (default) | "parkinson" (1m: research sigma_bar of the bar high/low)
+    entry_z = 2.5
+
+Signal keys: the timeframe's own `poc_reversion_*` / `range_reversal_*`; on 1-minute instances the strategy-factory
+keys `reversal_1m`, `momentum_15m`, `momentum_60m`, `range_reversal_60m`, `vol_regime_shift`, computed with
+`research/strategy_factory/features.build` on the bot's own bars; the factory keys the bot cannot compute
+(`poc_reversion_60m`, `depth_imbalance_1pct`, flow, premium, open interest, L1/L2, cross-venue) only in `journal`.
+`autotrade check` prints the resolved roles. With hold_bars > 1 the scheduled exit is journalled (`position_exits`) and
+a restart adopts the position with it. The three catalog strategies are rendered as test fixtures in
+`tests/fixtures/strategy_*.toml`.
+
 ## Control files (in `state/`, `state/ax1m/` for the 1-minute instance)
 
 - `state/KILL`: cancels own orders, flattens, exits the process (code 0). Checked every 5 s and at start-up

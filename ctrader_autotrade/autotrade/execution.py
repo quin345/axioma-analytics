@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from twisted.internet import defer
 
+from . import roles as _roles
 from . import timeframe as _tf
 from .clock import Clock
 from .config import Settings
@@ -466,6 +467,13 @@ class OrderManager:
         self.broker, self.journal, self.clock, self.settings = broker, journal, clock, settings
         self.mode, self.exec_mode = mode, exec_mode
         self.tf = _tf.of(settings)
+        roles = _roles.of(settings)
+        # hold_bars (strategy roles): the time exit is hold_bars slots after the entry slot (1 = the next slot, the
+        # pre-roles rule); with hold_bars > 1 the scheduled exit is journalled (position_exits) for a restart
+        self.hold_bars = roles.hold_bars
+        self.signal_key = roles.direction           # names the strategy in the entry comment
+        if self.hold_bars > 1:
+            journal.enable_roles()
         self._syms: dict[int, _Sym] = {}
         self._quotes: dict[int, Quote] = {}
         self._pending_flat: Optional[str] = None
@@ -489,7 +497,7 @@ class OrderManager:
     def entry_comment(self, intent: Intent) -> str:
         """`ax1m poc_reversion_1h z=+1.23 sig=41-1795167000` (ProtoOANewOrderReq.comment, <= 512)."""
         z = "" if intent.z is None else f" z={intent.z:+.2f}"
-        return f"{self._label} {self.tf.poc_key}{z} sig={intent.signal_id}"[:512]
+        return f"{self._label} {self.signal_key}{z} sig={intent.signal_id}"[:512]
 
     # ----- public ---------------------------------------------------------------------------------
     def on_quote(self, quote: Quote) -> None:
@@ -566,8 +574,17 @@ class OrderManager:
             return
         if k is IntentKind.HOLD:
             if st.state is State.OPEN:
-                st.exit_at_ms += self.tf.slot_ms
-                self._arm_exit_timer(st, st.exit_at_ms + EXIT_BACKSTOP_S * 1000 - now_ms)
+                if self.hold_bars == 1:
+                    st.exit_at_ms += self.tf.slot_ms
+                    # unchanged pre-roles line: the delay is passed in ms where _arm_exit_timer takes seconds, so
+                    # after a one-bar rollover the backstop fires ~1000x late (docs/CHANGELOG.md 2026-11-22 finding)
+                    self._arm_exit_timer(st, st.exit_at_ms + EXIT_BACKSTOP_S * 1000 - now_ms)
+                else:       # rollover: exit hold_bars slots after this decision's slot (factory exit_at = i + hold)
+                    slot_len = self.tf.slot_s
+                    st.exit_at_ms = (now_ms // 1000 // slot_len * slot_len + self.hold_bars * slot_len
+                                     + self.settings.grace_s) * 1000
+                    self._save_exit(st, now_ms)
+                    self._arm_exit_timer(st, (st.exit_at_ms + EXIT_BACKSTOP_S * 1000 - now_ms) / 1000)
                 self.journal.record_transition(st.symbol_id, "OPEN", "OPEN", st.coid,
                                                f"hold: exit_at={st.exit_at_ms}", now_ms)
             return
@@ -733,7 +750,7 @@ class OrderManager:
         st.coid, st.order_id, st.position_id = coid, None, None
         st.signal_id, st.signal_mid, st.fill_mid = intent.signal_id, _mid(q), None
         st.exec_mode, st.expiry_ms = mode, expiry
-        st.exit_at_ms = (slot_s + slot_len + s.grace_s) * 1000
+        st.exit_at_ms = (slot_s + self.hold_bars * slot_len + s.grace_s) * 1000
         st.want_exit = st.exit_reason = st.exit_coid = st.exit_order_id = None
         st.closed, st.exit_value, st.exit_gross, st.exit_comm, st.exit_swap = 0, 0.0, None, 0, 0
         st.exit_attempts, st.cancel_rejected, st.entry_ms, st.late_added = 0, False, now_ms, False
@@ -893,9 +910,17 @@ class OrderManager:
             adverse = st.side.value * (st.fill_mid - st.signal_mid) / st.signal_mid * 1e4
         st.adverse_bps = adverse
         self._set(st, State.OPEN, f"filled {st.filled} @ {st.entry_value / st.filled:.5f}", now)
+        self._save_exit(st, now)
         self._arm_exit_timer(st, (st.exit_at_ms + EXIT_BACKSTOP_S * 1000 - now) / 1000)
         if st.want_exit:
             self._request_exit(st, st.want_exit, now)
+
+    def _save_exit(self, st: _Sym, now_ms: int) -> None:
+        """hold_bars > 1: journal the scheduled exit of the open position (restart recovery, _startup_apply)."""
+        if self.hold_bars > 1 and st.position_id is not None:
+            self.journal.record_position_exit(st.position_id, symbol_id=st.symbol_id, client_order_id=st.coid,
+                                              signal_id=st.signal_id, exit_at_ms=st.exit_at_ms,
+                                              hold_bars=self.hold_bars, updated_ms=now_ms)
 
     def _expiry_timer(self, st: _Sym) -> None:
         if st.state in (State.WORKING, State.PARTIAL):
@@ -1598,9 +1623,22 @@ class OrderManager:
             st.coid = f"adopted-{p.position_id}"
             st.signal_id, st.signal_mid, st.fill_mid = "adopted", None, None
             slot_len = self.tf.slot_s
-            st.exit_at_ms = (opened // 1000 // slot_len * slot_len + slot_len + self.settings.grace_s) * 1000
+            detail = ""
+            if self.hold_bars == 1:
+                st.exit_at_ms = (opened // 1000 // slot_len * slot_len + slot_len + self.settings.grace_s) * 1000
+            else:
+                # the journalled scheduled exit (entry + rollovers); unknown: hold_bars slots after the open slot
+                rec = self.journal.position_exit(p.position_id)
+                if rec is not None:
+                    st.exit_at_ms, st.signal_id = rec["exit_at_ms"], rec["signal_id"] or "adopted"
+                    detail = f", exit_at {st.exit_at_ms} from the journal"
+                else:
+                    st.exit_at_ms = (opened // 1000 // slot_len * slot_len + self.hold_bars * slot_len
+                                     + self.settings.grace_s) * 1000
+                    detail = f", exit_at {st.exit_at_ms} (open + {self.hold_bars} bars: not in the journal)"
+                    self._save_exit(st, now)
             st.exit_attempts = 0
-            self._set(st, State.OPEN, f"adopted position {p.position_id}", now)
+            self._set(st, State.OPEN, f"adopted position {p.position_id}{detail}", now)
             if now >= st.exit_at_ms:
                 if st.spec is None and self.broker.account_type == "NETTED":
                     self.journal.record_risk_event("startup_no_spec", "cannot close netted without spec",
