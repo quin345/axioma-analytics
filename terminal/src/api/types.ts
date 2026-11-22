@@ -128,6 +128,8 @@ export interface OrderFlow {
   sell_events: number;
   imbalance: number | null;
   book_imbalance: number | null;
+  // Book levels book_imbalance is over (Binance: 5, or 1 when only top-of-book was on record).
+  book_levels?: number;
 }
 
 // /api/impact - the large-trade-impact proxy: mid response after bursts.

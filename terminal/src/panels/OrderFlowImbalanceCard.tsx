@@ -10,15 +10,17 @@ import { fmtCompact, fmtInt, fmtQty, fmtSigned, fmtTimeUtc } from "../lib/format
 
 const BOX: PlotBox = { width: 481, height: 166, left: 40, right: 476, top: 8, bottom: 146 };
 
-// Order-flow imbalance, proxied. The feed has no trades and its ladder sizes
-// are fixed (the book's own imbalance_ratio is ~0), so flow is approximated by
-// the tick rule: each minute's depth events are signed by the mid's direction.
+// Order-flow imbalance. cTrader's feed has no trades and its ladder sizes are
+// fixed (the book's own imbalance_ratio is ~0), so flow is approximated by the
+// tick rule: each minute's depth events are signed by the mid's direction.
+// Binance has trade prints, so there the flow is the real aggressor-signed
+// traded quantity and the book figure is the 5-level depth imbalance.
 // Bars are the per-minute signed flow; the line is its running sum.
 export default function OrderFlowImbalanceCard() {
   const card = useCardState();
   const [plotRef, plotDims] = useElementSize();
   const box = plotBox(BOX, plotDims, card.expanded);
-  const { symbolId, windowMinutes } = useMarket();
+  const { symbolId, windowMinutes, venue } = useMarket();
   const { data, error } = useOrderFlow();
   const points = data?.series ?? [];
   const hasData = points.length > 1 && (data?.buy_events ?? 0) + (data?.sell_events ?? 0) > 0;
@@ -48,10 +50,10 @@ export default function OrderFlowImbalanceCard() {
       plotRef={plotRef}
       dataNodeId="2007:7313"
       hasData={hasData}
-      emptyReason={emptyReason(symbolId, error, data !== null, "No mid moves in this window to sign.")}
+      emptyReason={emptyReason(symbolId, error, data !== null, venue === "binance" ? "No trades in this window." : "No mid moves in this window to sign.")}
       footnote={
         data && trades
-          ? `TRADES · buy ${fmtQty(data.buy_volume ?? null)} / sell ${fmtQty(data.sell_volume ?? null)} qty · ${fmtInt(data.buy_events)} / ${fmtInt(data.sell_events)} trades · top-of-book imbalance ${fmtSigned(data.book_imbalance, 3)}`
+          ? `TRADES · buy ${fmtQty(data.buy_volume ?? null)} / sell ${fmtQty(data.sell_volume ?? null)} qty · ${fmtInt(data.buy_events)} / ${fmtInt(data.sell_events)} trades · ${(data.book_levels ?? 1) > 1 ? `${data.book_levels}-level` : "top-of-book"} book imbalance ${fmtSigned(data.book_imbalance, 3)}`
           : data
             ? `PROXY · buy ${fmtInt(data.buy_events)} / sell ${fmtInt(data.sell_events)} · book imbalance ${fmtSigned(data.book_imbalance, 3)}`
             : null

@@ -1,5 +1,6 @@
 import { useMarket } from "../context/MarketContext";
-import { formatKpis } from "../lib/format";
+import { useOrderFlow } from "../hooks/useMarketData";
+import { fmtSigned, formatKpis } from "../lib/format";
 
 const UP = "#8ed6be";
 const DOWN = "#f2a7a7";
@@ -10,8 +11,17 @@ function tone(positive: boolean | null): string {
 }
 
 export default function HeadlineMetrics() {
-  const { summary, windowLabel, symbolLabel, live, eventNoun } = useMarket();
+  const { summary, windowLabel, symbolLabel, live, eventNoun, venue } = useMarket();
   const k = formatKpis(summary);
+  // Binance has trade prints: the flow tile is the real aggressor-signed
+  // imbalance, the same payload (and server cache entry) the order-flow card
+  // reads, not the tick rule over depth-event counts.
+  const { data: orderFlow } = useOrderFlow();
+  const imbalance = orderFlow?.basis === "trades" ? orderFlow.imbalance : null;
+  const tradeFlow = imbalance !== null;
+  // On Binance never fall back to the tick rule (blank until the trades arrive).
+  const flow = tradeFlow ? fmtSigned(imbalance, 2) : venue === "binance" ? "—" : k.flow;
+  const flowPositive = tradeFlow ? imbalance >= 0 : venue === "binance" ? null : k.flowPositive;
   return (
     <div
       className="[word-break:break-word] content-stretch flex gap-[8px] items-stretch not-italic overflow-clip relative shrink-0 w-full"
@@ -202,16 +212,16 @@ export default function HeadlineMetrics() {
         </p>
         <p
           className="font-mono leading-[normal] min-w-full relative shrink-0 text-[25px] w-[min-content]"
-          style={{ color: tone(k.flowPositive) }}
+          style={{ color: tone(flowPositive) }}
           data-node-id="2007:7215"
         >
-          {k.flow}
+          {flow}
         </p>
         <p
           className="font-mono leading-[1.4] relative shrink-0 text-[#94a3b3] text-[9px] whitespace-nowrap"
           data-node-id="2007:7216"
         >
-          tick-rule proxy · −1 sell / +1 buy
+          {tradeFlow ? "trades (aggressor qty)" : "tick-rule proxy"} · −1 sell / +1 buy
         </p>
       </div>
     </div>
