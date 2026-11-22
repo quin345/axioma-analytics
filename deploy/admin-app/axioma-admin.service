@@ -1,0 +1,19 @@
+[Unit]
+Description=Axioma admin app (cTrader OAuth for collector and autotrade), gunicorn on 127.0.0.1:8100
+After=network.target
+
+[Service]
+Type=exec
+User=axioma
+WorkingDirectory=/root/axioma-analytics
+# No EnvironmentFile: the app reads /etc/axioma/ctrader-app.env, admin_users.json and
+# admin_session.key itself. It never reads the trading .env.
+ExecStart=/root/axioma-analytics/venv/bin/gunicorn --bind 127.0.0.1:8100 --workers 1 --threads 4 --timeout 30 admin_app.wsgi:app
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectHome=read-only
+ReadWritePaths=/etc/axioma/tokens
+
+[Install]
+WantedBy=multi-user.target
