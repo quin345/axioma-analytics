@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import stat
 import tempfile
 import time
@@ -363,6 +364,115 @@ class AppTests(Base):
         everything = dash_body + r.get_data(as_text=True) + bad.get_data(as_text=True) + "\n".join(logs.output)
         for s in (ACCESS, REFRESH, "csecret456", "code=CODE1"):
             self.assertNotIn(s, everything)
+
+
+class FakeStatusHttp:
+    def __init__(self, data=None, exc=None):
+        self.data = data if data is not None else {"overall": "ok", "sections": {}, "checked_at": "t"}
+        self.exc, self.calls = exc, []
+
+    def get(self, url, headers=None, timeout=None):
+        self.calls.append((url, dict(headers or {}), timeout))
+        if self.exc:
+            raise self.exc
+        return FakeResp(self.data)
+
+
+FakeResp.raise_for_status = lambda self: None
+
+
+class StatusTests(Base):
+    def make(self, http, secret="proxy-secret-xyz", key_file=None):
+        cfg = {"secret_key": "test-key", "token_dir": self.dir, "users_path": self.users,
+               "creds_path": self.creds, "status_http": http}
+        if key_file is not None:
+            cfg["status_key_file"] = key_file
+        else:
+            cfg["status_secret"] = secret
+        c = create_app(cfg).test_client()
+        return c
+
+    def login(self, c):
+        r = c.post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+
+    def test_proxy_forwards_header_and_returns_payload(self):
+        http = FakeStatusHttp()
+        c = self.make(http)
+        self.login(c)
+        r = c.get("/admin/api/status", base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["overall"], "ok")
+        url, headers, timeout = http.calls[0]
+        self.assertEqual(url, "http://127.0.0.1:8000/api/status")
+        self.assertEqual(headers, {"X-Status-Proxy": "proxy-secret-xyz"})
+        self.assertEqual(timeout, 10)
+        self.assertNotIn("proxy-secret-xyz", r.get_data(as_text=True))
+
+    def test_secret_read_from_file(self):
+        path = os.path.join(self.tmp.name, "status_proxy.key")
+        with open(path, "w") as f:
+            f.write("file-secret\n")
+        http = FakeStatusHttp()
+        c = self.make(http, key_file=path)
+        self.login(c)
+        c.get("/admin/api/status", base_url=HOST)
+        self.assertEqual(http.calls[0][1], {"X-Status-Proxy": "file-secret"})
+
+    def test_missing_secret_file_returns_unknown(self):
+        http = FakeStatusHttp()
+        c = self.make(http, key_file=os.path.join(self.tmp.name, "absent.key"))
+        self.login(c)
+        r = c.get("/admin/api/status", base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["overall"], "unknown")
+        self.assertEqual(http.calls, [])
+
+    def test_upstream_failure_names_only_the_class(self):
+        c = self.make(FakeStatusHttp(exc=TimeoutError("secret detail proxy-secret-xyz")))
+        self.login(c)
+        r = c.get("/admin/api/status", base_url=HOST)
+        body = r.get_data(as_text=True)
+        self.assertEqual(r.get_json()["overall"], "unknown")
+        self.assertIn("TimeoutError", body)
+        self.assertNotIn("secret detail", body)
+        self.assertNotIn("proxy-secret-xyz", body)
+        self.assertNotIn("Traceback", body)
+
+    def test_login_required(self):
+        http = FakeStatusHttp()
+        c = self.make(http)
+        r = c.get("/admin/status", base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith("/admin/login"))
+        r = c.get("/admin/api/status", base_url=HOST)
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(http.calls, [])
+
+    def test_page_headers_and_dashboard_link(self):
+        c = self.make(FakeStatusHttp())
+        self.login(c)
+        r = c.get("/admin/status", base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["Cache-Control"], "no-store")
+        self.assertEqual(r.headers["X-Frame-Options"], "DENY")
+        self.assertEqual(r.headers["Referrer-Policy"], "no-referrer")
+        html = r.get_data(as_text=True)
+        for needle in ("/admin/api/status", "15000", 'href="/admin/"', 'action="/admin/logout"', "Sign out"):
+            self.assertIn(needle, html)
+        self.assertIn("/admin/status", c.get("/admin/", base_url=HOST).get_data(as_text=True))
+
+    def test_page_is_self_contained_and_token_free(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "static", "status.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertNotIn('src="http', html)
+        self.assertNotIn('href="http', html)
+        self.assertNotIn("--bg:", html)
+        self.assertNotIn("accessToken", html)
+        self.assertNotIn("refreshToken", html)
+        self.assertIsNone(re.search(r"[A-Za-z0-9_\-]{32,}", html))
+        for word in ("OK", "WARN", "DOWN", "UNKNOWN", "N/A"):
+            self.assertIn(word, html)
 
 
 if __name__ == "__main__":

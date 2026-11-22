@@ -130,10 +130,30 @@ def _safe_next(target):
     return target
 
 
+STATUS_PROXY_KEY_FILE = "/etc/axioma/status_proxy.key"
+
+
+def _status_proxy_ok():
+    """True only for the admin app's proxy call: loopback peer, no X-Forwarded-For
+    and an X-Status-Proxy header equal to the secret in STATUS_PROXY_KEY_FILE. An
+    unreadable or empty key file means the header is never accepted."""
+    if request.remote_addr != "127.0.0.1" or "X-Forwarded-For" in request.headers:
+        return False
+    given = request.headers.get("X-Status-Proxy", "")
+    try:
+        with open(STATUS_PROXY_KEY_FILE) as f:
+            secret = f.read().strip()
+    except OSError:
+        return False
+    return bool(secret) and bool(given) and hmac.compare_digest(given.encode(), secret.encode())
+
+
 @app.before_request
 def _require_login():
     path = request.path
     if path in PUBLIC_PATHS or request.endpoint in PUBLIC_ENDPOINTS or _signed_in():
+        return None
+    if path == "/api/status" and _status_proxy_ok():
         return None
     if path.startswith("/api/"):
         return jsonify(error="login required"), 401
@@ -913,9 +933,10 @@ def compare():
 
 # --- System status -------------------------------------------------------------
 #
-# GET /status (page) and GET /api/status (JSON): is the data pipeline healthy?
-# Both sit behind the login wall like every other route (deny by default - they
-# are deliberately NOT in PUBLIC_PATHS). The collection lives in status.py; this
+# GET /api/status (JSON): is the data pipeline healthy? The page lives in the admin
+# app (/admin/status), which fetches this over localhost with the X-Status-Proxy
+# secret (see _status_proxy_ok); otherwise it sits behind the login wall like every
+# other route (deny by default - it is deliberately NOT in PUBLIC_PATHS). The collection lives in status.py; this
 # only wires it to the app's Kusto reader, record store and symbol catalogue,
 # and caches the payload so several viewers cause one collection per ~10 s per
 # gunicorn worker. Read-only: there are no start/stop/restart actions.
@@ -954,14 +975,6 @@ def _collect_status():
         app.logger.warning("status collection failed", exc_info=True)
         payload = system_status.failure_payload(datetime.now(timezone.utc).timestamp(), exc)
     return system_status.scrub(payload, _status_secrets())
-
-
-@app.get("/status")
-def status_page():
-    """The system status page (self-contained; polls /api/status)."""
-    response = send_from_directory(STATIC_DIR, "status.html")
-    response.headers["Cache-Control"] = "no-store"
-    return response
 
 
 @app.get("/api/status")

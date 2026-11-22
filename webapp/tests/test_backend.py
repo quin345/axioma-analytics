@@ -705,7 +705,7 @@ def test_holding_page_is_self_contained():
     assert "AXIOMA" in html
 
 
-# --- System status (/status, /api/status; webapp/status.py) -------------------------
+# --- System status (/api/status; webapp/status.py) -------------------------
 #
 # Everything is faked through status.Sources: no systemd, no Kusto, no files.
 
@@ -1321,30 +1321,51 @@ def test_status_routes_are_behind_the_login_wall():
             mock.patch.object(app_module, "_status_cache", status_mod.StatusCache()), \
             mock.patch.object(app_module, "_collect_status",
                               side_effect=lambda: status_mod.collect(world.sources())) as collect:
-        r = client.get("/status")
-        assert r.status_code == 302 and r.headers["Location"].endswith("/login?next=%2Fstatus")
         r = client.get("/api/status")
         assert r.status_code == 401 and r.json == {"error": "login required"}
         assert collect.call_count == 0
         assert "/status" not in app_module.PUBLIC_PATHS and "/api/status" not in app_module.PUBLIC_PATHS
         assert _login(client).status_code == 200
-        page = client.get("/status")
-        assert page.status_code == 200 and b"/api/status" in page.data
-        assert page.headers["Cache-Control"] == "no-store"
+        # the page moved to the admin app: the web app no longer serves /status
+        assert client.get("/status").status_code == 404
         api = client.get("/api/status")
         assert api.status_code == 200 and api.json["overall"] == "ok"
         assert api.headers["Cache-Control"] == "no-store"
         assert client.post("/api/status").status_code == 405
 
 
-def test_status_page_is_self_contained():
-    with open(os.path.join(app_module.STATIC_DIR, "status.html"), encoding="utf-8") as handle:
-        html = handle.read()
-    assert 'src="http' not in html and 'href="http' not in html and "/assets/" not in html
-    assert 'name="robots" content="noindex"' in html and "/api/status" in html
-    assert "15000" in html and "Refresh" in html and 'role="alert"' in html
-    assert "--bg:#0b0e12" in html               # the login page's tokens
-    assert "innerHTML" not in html              # values are set as text, never as markup
+def test_status_api_proxy_secret_and_loopback():
+    """The admin app reads /api/status without a session, but only from 127.0.0.1,
+    without X-Forwarded-For and with the right X-Status-Proxy secret."""
+    world = _StWorld()
+    with tempfile.TemporaryDirectory() as tmp:
+        key = os.path.join(tmp, "status_proxy.key")
+        with open(key, "w") as handle:
+            handle.write("proxy-secret-xyz\n")
+        with _gated() as client, \
+                mock.patch.object(app_module, "STATUS_PROXY_KEY_FILE", key), \
+                mock.patch.object(app_module, "_status_cache", status_mod.StatusCache()), \
+                mock.patch.object(app_module, "_collect_status",
+                                  side_effect=lambda: status_mod.collect(world.sources())):
+            good = {"X-Status-Proxy": "proxy-secret-xyz"}
+            loop = {"REMOTE_ADDR": "127.0.0.1"}
+            assert client.get("/api/status", headers=good, environ_overrides=loop).status_code == 200
+            assert client.get("/api/status", environ_overrides=loop).status_code == 401
+            bad = {"X-Status-Proxy": "nope"}
+            assert client.get("/api/status", headers=bad, environ_overrides=loop).status_code == 401
+            far = {"REMOTE_ADDR": "203.0.113.9"}
+            assert client.get("/api/status", headers=good, environ_overrides=far).status_code == 401
+            fwd = dict(good, **{"X-Forwarded-For": "203.0.113.9"})
+            assert client.get("/api/status", headers=fwd, environ_overrides=loop).status_code == 401
+            # the secret opens only /api/status
+            assert client.get("/api/symbols", headers=good, environ_overrides=loop).status_code == 401
+        # unreadable key file: the header is never accepted
+        with _gated() as client, \
+                mock.patch.object(app_module, "STATUS_PROXY_KEY_FILE", os.path.join(tmp, "missing.key")):
+            r = client.get("/api/status", headers={"X-Status-Proxy": ""},
+                           environ_overrides={"REMOTE_ADDR": "127.0.0.1"})
+            assert r.status_code == 401
+
 
 
 def _pl(world):
@@ -1736,7 +1757,6 @@ def test_analytics_page_is_self_contained():
     html = (pathlib.Path(app_module.STATIC_DIR) / "analytics.html").read_text()
     assert "<script src" not in html and "http://" not in html.replace("http://www.w3.org/2000/svg", "")
     assert "https://" not in html and "@import" not in html and "/api/analytics" in html
-    assert "/analytics/" in (pathlib.Path(app_module.STATIC_DIR) / "status.html").read_text()
 
 
 def test_analytics_listing_and_day_fetch():

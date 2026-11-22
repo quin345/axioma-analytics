@@ -18,6 +18,12 @@ ${EDITOR:-nano} /etc/axioma/ctrader-app.env     # CTRADER_APP_CLIENT_ID=...  CTR
 install -o root -g axioma -m 0640 /dev/null /etc/axioma/admin_session.key
 head -c 48 /dev/urandom | base64 > /etc/axioma/admin_session.key
 
+# 3b. system status proxy secret (shared with the web app, which reads it from the same file):
+#     /admin/status fetches http://127.0.0.1:8000/api/status with this value as X-Status-Proxy
+install -o root -g axioma -m 0640 /dev/null /etc/axioma/status_proxy.key
+head -c 32 /dev/urandom | base64 > /etc/axioma/status_proxy.key
+# the web app (gunicorn "axioma", user axioma) reads it too via the group; restart axioma and axioma-admin afterwards
+
 # 4. admin account (prompts for the password; file ends up 0640 root:axioma)
 cd /root/axioma-analytics && venv/bin/python -m admin_app.setpass --user NAME
 chgrp axioma /etc/axioma/admin_users.json && chmod 0640 /etc/axioma/admin_users.json
@@ -35,7 +41,7 @@ nginx -t && systemctl reload nginx
 certbot --nginx -d admin.axiomanalytics.info
 ```
 
-Then log in at https://admin.axiomanalytics.info/admin/ and press "Connect collector" / "Connect autotrade".
+Then log in at https://admin.axiomanalytics.info/admin/ (system status: /admin/status) and press "Connect collector" / "Connect autotrade".
 Note: setpass runs as root, so the users file is owned by root; step 4 sets the group.
 The /root/axioma-analytics tree must be traversable by user axioma (or deploy a copy), otherwise the units fail.
 
