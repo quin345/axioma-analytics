@@ -246,6 +246,16 @@ class Bot:
         self._wait_settled(self.clock.now_ms() + SHUTDOWN_WAIT_S * 1000, do_flatten)
         return d
 
+    def shutdown_on_signal(self) -> defer.Deferred:
+        """SIGTERM/SIGINT: the default shutdown, or the operator's stop mode from state/STOP_MODE (control.py:
+        leave = send nothing, cancel = cancel own resting orders only, close = flatten)."""
+        from . import control
+        mode = control.take_stop_mode(self.settings.state_path())
+        reason, kw = control.shutdown_args(mode)
+        if mode is not None:
+            log.info("stop mode %s requested by the operator", mode)
+        return self.shutdown(reason, **kw)
+
     def _settled(self, flatten: bool) -> bool:
         if self.om is None:
             return True
