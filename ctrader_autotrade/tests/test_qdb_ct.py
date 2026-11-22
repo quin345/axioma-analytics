@@ -372,7 +372,7 @@ def test_config_sources_and_shadow(make_env, make_toml):
     for k in ("toml", "15m", "30m", "1h", "1m"):
         name = "config.toml" if k == "toml" else f"config.{k}.toml"
         shipped = config.load(make_env(), config.ROOT / name)
-        assert shipped.data_source == "kql" and shipped.data_shadow == "questdb"  # source stays KQL; P6 shadow on
+        assert shipped.data_source == "auto" and shipped.data_shadow is None   # all five moved to QuestDB (auto) 2026-11-22
 
 
 @pytest.mark.parametrize("toml,match", [
