@@ -1,18 +1,21 @@
-"""The strategy catalog: research/strategy_catalog/SYMBOL-strat-name/ (card.json, card.md, family_stub.toml)
+"""The strategy catalog: research/strategy_catalog/SYMBOL-strat-name/ (card.json, card.md, strategy.toml)
 plus INDEX.md / index.json listing every strategy. Small files only; large run outputs stay in
 research/output/strategy_factory/RUN_ID (gitignored).
 
 Naming (PREREGISTRATION.md section 9): strat-name = role slugs in the order direction, confirm, filter, size
 (journal omitted); no direction pick -> "noedge" + the survivor slugs (or "none"); an existing name from another
-run gets -r2, -r3, ... The card can later become a deployable family file (docs/STRATEGY_FAMILIES.md on branch
-feat/poc-family-deploy): family_stub.toml carries [family] (code left to the owner), [research] provenance and
-[[pick]] rows; [deploy] is written only when the bot implements every role (it does not yet: bot_gaps).
+run gets -r2, -r3, ... strategy.toml is the strategy artifact (deploy.artifact: the card's strategy with its
+parameters baked in, the research grade and the bot gaps); the admin deploy page deploys it, with its own parameters
+or others, at the owner's discretion (docs/STRATEGY_ARTIFACTS.md). The legacy bots' artifacts
+(research/strategy_catalog/poc_reversion_*/strategy.toml) sit in the same folder without a card. regenerate()
+rebuilds the derived files of every card from its card.json without a new research run.
 """
 import json
 import re
 
 import numpy as np
 
+from . import deploy as D
 from . import paths as P
 from . import registry as R
 
@@ -130,7 +133,7 @@ def card_md(c):
                                      ("y" if h.get("pass_discovery") else "n") + " / "
                                      + ("y" if h.get("pass_validation") else "n")]) + " |")
     L += ["", "## Deployability", ""]
-    L += ["* needs bot work: " + g for g in c["deployability"]["bot_gaps"]]
+    L += ["* bot gap (information, not a gate): " + g for g in c["deployability"]["bot_gaps"]]
     L += ["* live today: " + g for g in c["deployability"]["live_ok"]]
     L += ["", "## Costs", "", BT * 3 + "json", json.dumps(c["data"]["costs"], indent=1), BT * 3, ""]
     return "\n".join(L)
@@ -140,28 +143,6 @@ def _q(s):
     return DQ + str(s).replace(DQ, "'") + DQ
 
 
-def family_stub(c):
-    """TOML text for a future deploy/catalog/families file (no [deploy] until the bot implements every role)."""
-    seg = c["data"]["segments"]
-    L = ["# Generated from research/strategy_catalog/" + c["name"] + "/card.json. Not a deploy file.",
-         "[family]", "code = " + _q("") + "   # the owner names the family (docs/STRATEGY_FAMILIES.md)",
-         "title = " + _q(c["name"]), "placeholder = true", "",
-         "[research]", "run_id = " + _q(c["run_id"]),
-         "card = " + _q("research/strategy_catalog/" + c["name"] + "/card.json"),
-         "prereg_sha256 = " + _q(c["prereg"]["sha256"]), "timeframe = " + _q(R.TIMEFRAME),
-         "discovery = " + _q(" .. ".join(str(x) for x in seg["discovery"])),
-         "validation = " + _q(" .. ".join(str(x) for x in seg["validation"])),
-         "test = " + _q(" .. ".join(str(x) for x in seg["test"])),
-         "verdict = " + _q(c["verdict"]["grade"]), ""]
-    for p in c["top3"]:
-        L += ["[[pick]]", "key = " + _q(p["name"]), "rank = " + str(p["rank"]), "role = " + _q(p["role"]),
-              "horizon_bars = " + str(p["horizon"]), "ic_discovery = " + (_f(p["disc_pic"], ".4f") if p["disc_pic"] is not None else "nan"),
-              "ic_validation = " + (_f(p["val_pic"], ".4f") if p["val_pic"] is not None else "nan"), ""]
-    if c["deployability"]["bot_gaps"]:
-        L.append("# [deploy] omitted: the bot does not implement: " + "; ".join(c["deployability"]["bot_gaps"]))
-    return "\n".join(L) + "\n"
-
-
 def write_card(card, root=None):
     root = root or P.catalog_dir()
     d = root / card["name"]
@@ -169,9 +150,25 @@ def write_card(card, root=None):
     clean = _clean(card)
     (d / "card.json").write_text(json.dumps(clean, indent=1) + "\n")
     (d / "card.md").write_text(card_md(clean) + "\n")
-    (d / "family_stub.toml").write_text(family_stub(clean))
+    art = D.artifact(clean)
+    if art is not None:
+        (d / "strategy.toml").write_text(art)
     write_index(root)
     return d
+
+
+def regenerate(root=None):
+    """Rewrite the derived files of every card (deployability from the current gap logic, card.md, strategy.toml,
+    INDEX) from its card.json; no research is rerun and no result in card.json changes. Returns the card names."""
+    root = root or P.catalog_dir()
+    names = []
+    for f in sorted(root.glob("*/card.json")):
+        card = json.loads(f.read_text())
+        gaps, live_ok = D.gaps(card["strategy"], card["symbol"])
+        card["deployability"] = dict(bot_gaps=gaps, live_ok=live_ok)
+        write_card(card, root)
+        names.append(card["name"])
+    return names
 
 
 def write_index(root=None):
@@ -189,9 +186,9 @@ def write_index(root=None):
     (root / "index.json").write_text(json.dumps(rows, indent=1) + "\n")
     L = ["# Strategy catalog", "",
          "One folder per strategy produced by research/strategy_factory (1-minute bars, one symbol each). Each holds",
-         "card.json (all results), card.md (summary) and family_stub.toml (input for a future deploy family file).",
-         "This is the list the autotrade deployment side reads; a strategy is deployable only when its verdict says so",
-         "and its bot_gaps list is empty. Generated by the factory; do not edit by hand.", "",
+         "card.json (all results), card.md (summary) and strategy.toml (the deploy artifact: parameters baked in).",
+         "The verdict is the research outcome and the bot gaps are information; the owner decides what to deploy on the",
+         "admin deploy page. Generated by the factory; do not edit by hand.", "",
          "| Strategy | Symbol | Verdict | Primary path | Test trades | Test net bp/trade | Top 3 (key:role) | Bot gaps | Run |",
          "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:

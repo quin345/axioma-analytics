@@ -5,6 +5,7 @@
     python -m research.strategy_factory inventory          # data coverage (counts only)
     python -m research.strategy_factory check              # pre-registration lock
     python -m research.strategy_factory index              # rebuild research/strategy_catalog/INDEX.md
+    python -m research.strategy_factory artifacts          # rewrite strategy.toml, card.md, gaps from every card.json
 """
 import argparse
 import sys
@@ -27,6 +28,7 @@ def main(argv=None):
     sub.add_parser("inventory")
     sub.add_parser("check")
     sub.add_parser("index")
+    sub.add_parser("artifacts")
     a = ap.parse_args(argv)
     if a.cmd == "check":
         ok, detail = prereg.check()
@@ -35,6 +37,10 @@ def main(argv=None):
     if a.cmd == "index":
         rows = catalog.write_index()
         print(len(rows), "strategies")
+        return 0
+    if a.cmd == "artifacts":
+        names = catalog.regenerate()
+        print(len(names), "strategies: " + ", ".join(names))
         return 0
     if a.cmd == "inventory":
         print(inventory.run())

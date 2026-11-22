@@ -1,0 +1,80 @@
+# Strategy artifact generated from research/strategy_catalog/XAUUSDT-rng60-rev1/card.json (run XAUUSDT-20261122T184007Z).
+# Parameters are baked in; the admin deploy page adds the instance name, the account and the symbols and may
+# override any [strategy] / [risk] / [kill] value. Format: docs/STRATEGY_ARTIFACTS.md "Artifact format".
+
+[artifact]
+name = "XAUUSDT-rng60-rev1"
+title = "XAUUSDT-rng60-rev1"
+description = "Research strategy XAUUSDT-rng60-rev1: direction range_reversal_60m, confirm reversal_1m (sign), hold 15 bars, entry_z 1.0, z over 60 1-minute bars, taker, stop 4.0 x Parkinson sigma. Signal feed binance:XAUUSDT."
+origin = "research"
+strategy = "range_reversal_60m"
+symbol = "XAUUSDT"
+run_id = "XAUUSDT-20261122T184007Z"
+created = "2026-11-22T18:40:07Z"
+prereg_sha256 = "83e3f7e2e91bacd6f3b8e0267f1e04a7099182c7fb8c55724861099c37582532"
+card = "research/strategy_catalog/XAUUSDT-rng60-rev1/card.json"
+research_grade = "NOT DEPLOYABLE"
+research_reason = "test net -1.16 bp/trade on cfd (3161 trades), 90% lower bound -1.43, validation net -1.03; test net <= 0 after costs"
+# data windows: discovery 2025-12-11 .. 2026-07-31, validation 2026-08-02 .. 2026-09-30, test 2026-10-02 .. 2026-11-19
+signal_feed = "binance:XAUUSDT"
+suggested_symbol = "XAUUSDT->XAUUSD"
+max_trades_day_per_symbol = 1000   # risk.max_trades_day = this x number of symbols; risk.max_positions = number of symbols
+bot_gaps = [
+  "journal C11 depth_imbalance_1pct: journal only, logged as null in the bot's journal (needs the +-1 % bookDepth notional; the bot reads top of book only)",
+]
+
+[instance]
+timeframe = "1m"
+
+[strategy]
+direction = "range_reversal_60m"   # C04, horizon 15
+confirm = "reversal_1m"   # C01, confirm_rule "sign"
+confirm_mode = "sign"
+journal = ["depth_imbalance_1pct"]
+size = "off"   # the card has no size role
+zwindow_bars = 60   # zmin_periods 15 (= zwindow // 4 in the bot)
+hold_bars = 15
+stop_sigma = "parkinson"   # research sigma_bar: median Parkinson vol of 12 bars
+entry_z = 1.0
+vol_shrink_z = 2.0
+exec = "taker"
+limit_ttl_s = 45
+rollover_same_side = true
+exit_mode = "taker"
+stop_k = 4.0
+grace_s = 2
+warmup_hours = 3   # feature history + z-window + the 60 min VAP window
+
+[risk]
+base_size_x_min = 2
+max_orders_min = 10
+daily_loss_pct = 0
+daily_loss_bps = 0
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10
+flat_before_close_min = 2
+spread_guard_x_median = 2.0
+stale_s = 30
+reject_breaker = [3, 10]
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"
+daily_reset_tz = "UTC"
+
+[kill]
+enabled = true
+max_loss = 500
+profit_target = 1000
+profit_action = "kill"
+daily_max_loss = 0
+check_interval_s = 5
+
+[data]     # timing only; source and signal feed come from the deploy form
+grace_s = 2
+retry_s = 1
+retries = 4
+deadline_s = 6
+timeout_s = 5
+freshness_s = 5
+gap_max_s = 30

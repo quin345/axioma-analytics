@@ -2533,11 +2533,15 @@
  },
  "deployability": {
   "bot_gaps": [
-   "direction C01 reversal_1m: bot role is hard-wired to another signal; feature computable from bars today",
-   "confirm C04 range_reversal_60m: bot role is hard-wired to another signal; feature computable from bars today",
-   "hold 15 bars: the bot exits after one bar (min-hold setting needed, EXECUTION_PLAYBOOK lever 2)"
+   "journal C05 poc_reversion_60m: journal only, logged as null in the bot's journal (needs traded volume per 1m bar; the bot's bars carry quote-update counts of 10 s mids)"
   ],
-  "live_ok": []
+  "live_ok": [
+   "direction C01 reversal_1m: computed live from the bot's 1-minute bars",
+   "confirm C04 range_reversal_60m: computed live from the bot's 1-minute bars",
+   "hold 15 bars, z-window 60 bars, Parkinson stop: bot keys hold_bars, zwindow_bars, stop_sigma",
+   "signal feed: Binance ETHUSDT as a [signal] source (deploy form: Binance source)",
+   "input: the bot's 1-minute bars are built from 10 s mid buckets, the research used trade klines (docs/STRATEGY_ARTIFACTS.md, Input differences: range_reversal_60m differs most)"
+  ]
  },
  "runtime_s": 246.4
 }

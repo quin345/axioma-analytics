@@ -1,7 +1,9 @@
-"""Strategy catalog and instance deploy for the admin page (Phase 4, docs/ACCOUNT_CATALOG_PLAN.md).
+"""Strategy artifacts and instance deploy for the admin page (Phase 4, docs/ACCOUNT_CATALOG_PLAN.md; artifacts:
+docs/STRATEGY_ARTIFACTS.md).
 
-The catalog and the TOML rendering live next to the bot (ctrader_autotrade/ops/deploy_catalog.py, loaded from the
-repo like the helper). This module gathers the form's choices, read-only and as user axioma:
+The artifact catalog, the parameter overrides and the TOML rendering live next to the bot
+(ctrader_autotrade/ops/deploy_catalog.py, loaded from the repo like the helper). The rendered text is validated
+with the bot's own loader (autotrade.config.load, the check the root helper runs again as "autotrade check"). This module gathers the form's choices, read-only and as user axioma:
 - execution accounts: the per-account token files (account id, demo/live, broker; never a token value);
 - signal sources: QuestDB over HTTP (127.0.0.1:9000/exec, SELECT only): Binance symbols with bn_book_ticker rows
   and cTrader (account, symbol_id) streams with ct_depth rows in the last 24 h; stream names from
@@ -16,6 +18,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import tomllib
@@ -48,6 +51,72 @@ def dc():
         spec.loader.exec_module(mod)
         _dc = mod
     return _dc
+
+
+_bot_config = None
+
+
+def bot_config():
+    """The bot's autotrade.config module, imported from the repo (stdlib only; sys.path restored)."""
+    global _bot_config
+    if _bot_config is None:
+        sys.path.insert(0, str(instances.REPO / "ctrader_autotrade"))
+        try:
+            from autotrade import config
+        finally:
+            sys.path.pop(0)
+        _bot_config = config
+    return _bot_config
+
+
+def bot_validate(text: str) -> Optional[str]:
+    """None when the bot's loader accepts the rendered config, else its error message. Runs config.load on the text
+    without the [execution] table (the account was checked against the token store already) and with dummy
+    credentials in a temporary directory; nothing is read from or written to the real .env or token store."""
+    cfg = bot_config()
+    plain = re.sub(r'\[execution\]\naccount = "[0-9]+"\n\n?', "", text)
+    with tempfile.TemporaryDirectory() as tmp:
+        env, toml = Path(tmp) / ".env", Path(tmp) / "config.toml"
+        env.write_text('clientID="x"\nclientSecret="x"\naccess_token="x"\nctidTraderAccountId="1"\n')
+        toml.write_text(plain)
+        try:
+            cfg.load(env, toml)
+        except cfg.ConfigError as exc:
+            return str(exc)
+        except Exception as exc:                       # a type the loader did not expect: still a refusal
+            return f"config invalid ({type(exc).__name__}: {str(exc)[:200]})"
+    return None
+
+
+def override_field(sec: str, key: str) -> str:
+    return f"ov_{sec}_{key}"
+
+
+def override_keys() -> list:
+    d = dc()
+    return [(sec, key) for sec in d.OVERRIDE_SECTIONS for key in d.KEY_KINDS[sec]]
+
+
+def raw_overrides(form) -> dict:
+    """{"section.key": text} of the override fields present in the form."""
+    out = dict()
+    for sec, key in override_keys():
+        v = form.get(override_field(sec, key))
+        if isinstance(v, str):
+            out[f"{sec}.{key}"] = v
+    return out
+
+
+def override_rows(t, form) -> list:
+    """The form's parameter section: (section, key, field, value, art_text, kind) for every overridable key; the value
+    is the submitted text, else the artifact's (blank for a key the artifact does not set)."""
+    d = dc()
+    rows = []
+    for sec, key in override_keys():
+        f = override_field(sec, key)
+        art = d.format_value(t.sections[sec].get(key))
+        rows.append((sec, key, f, form[f] if f in form else art, art, d.KEY_KINDS[sec][key]))
+    return rows
 
 
 def qdb_query(sql: str, url: str = QDB_URL, timeout: float = QDB_TIMEOUT_S) -> list:
@@ -145,7 +214,8 @@ def resolve_choice(choice: str, symbol: str, account: str, choices: dict) -> dic
 
 def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, streams: Optional[dict] = None):
     """Validate the deploy form; returns (result, errors). result: template, params (JSON-safe, what the preview
-    stores), account row, symbols, signals, toml, sha256, summary."""
+    stores; "ov" = the changed override fields as typed), overrides, account row, symbols, signals, toml, sha256,
+    summary. The artifact's research grade and bot gaps never refuse a deploy; the bot's loader does."""
     d = dc()
     errors = []
     try:
@@ -183,22 +253,32 @@ def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, str
         d.validate_symbols(symbols)
     except d.CatalogError as exc:
         errors.append(str(exc))
+    raw = raw_overrides(form)
+    overrides, ov_errors = d.parse_overrides(t, raw)
+    errors += ov_errors
     if errors:
         return None, errors
     try:
-        text = d.render(t, name, account, symbols, signals, taken)
+        text = d.render(t, name, account, symbols, signals, taken, overrides)
     except d.CatalogError as exc:
         return None, [str(exc)]
-    params = dict(strategy=t.id, name=name, account=account, rows=rows)
-    return dict(template=t, params=params, account=acct, symbols=symbols, signals=signals, toml=text,
-                sha=hashlib.sha256(text.encode()).hexdigest(),
-                summary=d.summary(t, name, acct, symbols, signals, streams)), []
+    why = bot_validate(text)
+    if why:
+        return None, [f"the bot's loader refuses this configuration: {why}"]
+    params = dict(strategy=t.id, name=name, account=account, rows=rows,
+                  ov=dict((f"{sec}.{key}", raw[f"{sec}.{key}"].strip()) for (sec, key) in overrides))
+    return dict(template=t, params=params, overrides=overrides, account=acct, symbols=symbols, signals=signals,
+                toml=text, sha=hashlib.sha256(text.encode()).hexdigest(),
+                summary=d.summary(t, name, acct, symbols, signals, streams, overrides)), []
 
 
 def form_from_params(params: dict) -> dict:
     f = dict(strategy=params.get("strategy", ""), name=params.get("name", ""), account=params.get("account", ""))
     for i, (sym, sig) in enumerate(params.get("rows") or (), start=1):
         f[f"sym{i}"], f[f"sig{i}"] = sym, sig
+    for path, text in (params.get("ov") or dict()).items():
+        sec, _, key = str(path).partition(".")
+        f[override_field(sec, key)] = text
     return f
 
 

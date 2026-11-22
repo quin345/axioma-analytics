@@ -56,7 +56,7 @@ DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrade
 {% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
 <p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a> |
-<a href="/admin/catalog">Strategy catalog (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
+<a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
 <table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
@@ -94,7 +94,7 @@ Pause: no new entries, open positions still exit on schedule.</p>
 {% else %}<a href="/admin/instances/{{ i.name }}/delete"><button>Delete</button></a>{% endif %}
 </td></tr>{% endfor %}</table>
 {% if not rows %}<p>No instances found.</p>{% endif %}
-<p><a href="/admin/catalog">Deploy a new instance from the strategy catalog</a> | <a href="/admin/">Back to the dashboard</a></p>""")
+<p><a href="/admin/catalog">Deploy a new instance from a strategy artifact</a> | <a href="/admin/">Back to the dashboard</a></p>""")
 DELETE_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Delete instance {{ i.name }}</h1>
 <p>This disables {{ i.unit }} and moves its unit file, {{ i.config }}, its state dir (journal) and its log dir
 into /root/axioma-archive/{{ i.name }}-&lt;UTC time&gt;/. Nothing is destroyed. The helper refuses while the bot runs or
@@ -128,7 +128,7 @@ def create_app(config: dict | None = None) -> Flask:
         "systemctl_run": None,        # subprocess.run stand-in for systemctl show (tests)
         "helper_run": None,           # subprocess.run stand-in for the sudo helper (tests)
         "qdb_query": None,            # deploy.qdb_query stand-in (tests): sql -> rows
-        "catalog_dir": None,          # default: deploy/catalog of the repo
+        "catalog_dir": None,          # strategy artifacts <name>/strategy.toml; default: research/strategy_catalog of the repo
         "streams": None,              # default: deploy/ctrader_streams.toml
         "research_dir": None,         # default: research/strategy_catalog of the repo (read-only pages)
     }
@@ -388,9 +388,10 @@ def create_app(config: dict | None = None) -> Flask:
         accounts, choices, _, _ = deploy_inputs()
         return render_template_string(deploy_pages.DEPLOY_HTML, t=t, form=form, errors=errors, accounts=accounts,
                                       choices=choices, rows=range(1, deploy.FORM_ROWS + 1),
+                                      ovrows=deploy.override_rows(t, form), style=research_pages.grade_style(t.grade),
                                       csrf=csrf_token()), status
 
-    # ---- research strategy catalog (research_pages.py; read-only, no deploy) ----
+    # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")
     @login_required
     def research_list():
@@ -408,8 +409,11 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/catalog")
     @login_required
     def catalog_page():
-        return render_template_string(deploy_pages.CATALOG_HTML,
-                                      templates=deploy.dc().list_templates(cfg["catalog_dir"]))
+        ts = deploy.dc().list_templates(cfg["catalog_dir"])
+        return render_template_string(deploy_pages.CATALOG_HTML, templates=ts,
+                                      styles=dict((t.id, research_pages.grade_style(t.grade)) for t in ts),
+                                      card_names=set(t.id for t in ts if t.origin == "research"
+                                                     and research_pages.NAME_RE.match(t.id)))
 
     @app.get("/admin/deploy")
     @login_required
@@ -429,7 +433,8 @@ def create_app(config: dict | None = None) -> Flask:
         token = secrets.token_urlsafe(32)
         session["deploy_preview"] = dict(token=token, t=clock(), params=res["params"], sha=res["sha"])
         return render_template_string(deploy_pages.PREVIEW_HTML, s=res["summary"], toml=res["toml"], sha=res["sha"],
-                                      token=token, csrf=csrf_token(), strategy=res["params"]["strategy"])
+                                      token=token, csrf=csrf_token(), strategy=res["params"]["strategy"],
+                                      style=research_pages.grade_style(res["summary"]["grade"]))
 
     @app.post("/admin/deploy/confirm")
     @login_required

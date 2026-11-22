@@ -58,7 +58,7 @@ class ResearchTests(unittest.TestCase):
         t = r.get_data(as_text=True)
         card = json.loads((self.cat / NAMES[0] / "card.json").read_text())
         for s in (card["prereg"]["sha256"], card["run_id"], "reversal_1m", "L01", "insufficient_sample",
-                  "family_stub.toml", "[[pick]]", "Bot gaps (3)", "hard-wired", "90% CI", "test_fee_5bp",
+                  "strategy.toml (the deploy artifact)", "[artifact]", "Bot gaps (1, information only)", "journal only", "90% CI", "test_fee_5bp",
                   "Cost path cfd (primary)", "Cost path binance", "entry_z"):
             self.assertIn(s, t)
         self.assertGreaterEqual(t.count("<tr><td>L0"), 3)

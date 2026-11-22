@@ -1,16 +1,21 @@
-"""Strategy catalog and instance config rendering for the admin deploy page (stdlib only).
+"""Strategy artifacts and instance config rendering for the admin deploy page (stdlib only).
 
-Templates: deploy/catalog/<id>.toml, one per strategy template ([catalog] id, title, description, timeframe,
-strategy, max_trades_day_per_symbol; [strategy], [risk], [kill] and the [data] timing defaults). No account, no
-symbols, no secrets in a template. render() turns a template plus the deploy form's choices (instance name,
-execution account, traded symbols, a signal source per symbol) into the exact config.<name>.toml the root helper
-installs (ctrader_autotrade/ops/autotrade_ctl.py "deploy"); the helper re-checks the structure and the bot's own
-loader validates it ("autotrade check").
+Artifacts: research/strategy_catalog/<name>/strategy.toml (docs/STRATEGY_ARTIFACTS.md "Artifact format"), one per
+strategy: [artifact] (name, title, description, origin "research" | "legacy", research grade and reason, bot gaps,
+provenance), [instance] timeframe and the baked-in [strategy], [risk], [kill] and [data] timing. No account, no
+symbols, no secrets in an artifact. render() turns an artifact, the deploy form's choices (instance name, execution
+account, traded symbols, a signal source per symbol) and optional parameter overrides into the exact
+config.<name>.toml the root helper installs (ctrader_autotrade/ops/autotrade_ctl.py "deploy"); the helper re-checks
+the structure and the bot's own loader validates it ("autotrade check"). The grade and the bot gaps are
+information: nothing here refuses an artifact because of them.
+
+The names Template / list_templates / get_template are kept from the 5-template catalog this replaces.
 
 Loaded by the admin app from the repo (importlib, like autotrade_ctl.py) and by the tests; never run as root.
 """
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -18,7 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 REPO = Path(__file__).resolve().parents[2]
-CATALOG_DIR = REPO / "deploy" / "catalog"
+CATALOG_DIR = REPO / "research" / "strategy_catalog"   # every artifact: <name>/strategy.toml
 STREAMS_FILE = REPO / "deploy" / "ctrader_streams.toml"
 DEMO_HOST, DEMO_PORT = "demo.ctraderapi.com", 5035
 QDB_URL = "http://127.0.0.1:9000"
@@ -32,15 +37,23 @@ NAME_MAX = 16                      # the bot's [instance] name limit (label and 
 SYMBOL_RE = re.compile(r"^[A-Z0-9.]{2,20}$")
 BINANCE_RE = re.compile(r"^[A-Z0-9]{2,20}$")
 ACCOUNT_RE = re.compile(r"^[1-9][0-9]{0,17}$")
-TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,47}$")
+TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,60}$")   # artifact name = folder name
 TIMEFRAMES = ("1m", "5m", "15m", "30m", "1h")
 MAX_SYMBOLS = 6
 RESERVED_NAMES = frozenset(("ax5m", "axq-poc4h-v1"))   # the default instance and its pre-instance label
 
-CATALOG_KEYS = frozenset(("id", "title", "description", "timeframe", "strategy", "max_trades_day_per_symbol"))
+ARTIFACT_REQUIRED = ("name", "title", "description", "origin", "strategy", "research_grade", "research_reason",
+                     "max_trades_day_per_symbol")
+ARTIFACT_OPTIONAL = ("symbol", "run_id", "created", "prereg_sha256", "card", "provenance", "signal_feed",
+                     "suggested_symbol", "bot_gaps")
+ARTIFACT_KEYS = frozenset(ARTIFACT_REQUIRED + ARTIFACT_OPTIONAL)
+ORIGINS = ("legacy", "research")
 SECTION_KEYS = dict(
     strategy=("entry_z", "vol_shrink_z", "confirm_range", "exec", "limit_ttl_s", "rollover_same_side",
-              "exit_mode", "stop_k", "grace_s", "warmup_hours"),
+              "exit_mode", "stop_k", "grace_s", "warmup_hours",
+              # the bot keys of docs/STRATEGY_ARTIFACTS.md "Bot keys" (autotrade/roles.py)
+              "direction", "confirm", "confirm_mode", "zwindow_bars", "hold_bars", "journal", "size", "filter",
+              "filter_z", "stop_sigma"),
     risk=("base_size_x_min", "max_orders_min", "daily_loss_pct", "daily_loss_bps", "max_consec_losses",
           "pause_after_losses_min", "no_entry_before_close_min", "flat_before_close_min",
           "spread_guard_x_median", "stale_s", "reject_breaker", "flatten_after_disconnect_s",
@@ -48,14 +61,31 @@ SECTION_KEYS = dict(
     kill=("enabled", "max_loss", "profit_target", "profit_action", "daily_max_loss", "check_interval_s"),
     data=("grace_s", "retry_s", "retries", "deadline_s", "timeout_s", "freshness_s", "gap_max_s"),
 )
+# The sections whose keys the deploy form lets the owner override, and the input type of every key
+# ("int", "float" (a whole number is stored as float), "num" (int when it reads as one), "bool", "str", "intlist",
+# "strlist"). The bot's loader does the range and value checks (config.load, roles.resolve).
+OVERRIDE_SECTIONS = ("strategy", "risk", "kill")
+KEY_KINDS = dict(
+    strategy=dict(entry_z="float", vol_shrink_z="float", confirm_range="str", exec="str", limit_ttl_s="int",
+                  rollover_same_side="bool", exit_mode="str", stop_k="float", grace_s="int", warmup_hours="int",
+                  direction="str", confirm="str", confirm_mode="str", zwindow_bars="int", hold_bars="int",
+                  journal="strlist", size="str", filter="str", filter_z="float", stop_sigma="str"),
+    risk=dict(base_size_x_min="int", max_orders_min="int", daily_loss_pct="num", daily_loss_bps="num",
+              max_consec_losses="int", pause_after_losses_min="int", no_entry_before_close_min="int",
+              flat_before_close_min="int", spread_guard_x_median="float", stale_s="int", reject_breaker="intlist",
+              flatten_after_disconnect_s="int", close_on_shutdown="bool", daily_reset="str", daily_reset_tz="str"),
+    kill=dict(enabled="bool", max_loss="num", profit_target="num", profit_action="str", daily_max_loss="num",
+              check_interval_s="num"),
+)
 
 
 class CatalogError(ValueError):
-    """Invalid template or deploy choice; the message is shown to the admin."""
+    """Invalid artifact or deploy choice; the message is shown to the admin."""
 
 
 @dataclass
 class Template:
+    """One strategy artifact. id = artifact name = folder name."""
     id: str
     title: str
     description: str
@@ -63,6 +93,11 @@ class Template:
     strategy_name: str
     trades_per_symbol: int
     sections: dict = field(default_factory=dict)      # strategy / risk / kill / data -> key: value
+    origin: str = "legacy"                            # "legacy" (a bot that ran before the factory) | "research"
+    grade: str = ""                                   # research grade, e.g. "NOT DEPLOYABLE", "FORWARD TEST"
+    reason: str = ""                                  # one-line reason of the grade
+    gaps: tuple = ()                                  # bot gaps: information, never a refusal
+    info: dict = field(default_factory=dict)          # symbol, run_id, created, prereg_sha256, card, provenance, ...
 
     def risk_scaled(self, n_symbols: int) -> dict:
         """max_positions = number of symbols; max_trades_day scaled per symbol as the existing configs do."""
@@ -71,66 +106,82 @@ class Template:
 
 def _scalar_ok(v) -> bool:
     if isinstance(v, (bool, int, float, str)):
-        return not (isinstance(v, str) and ("\n" in v or '"' in v or "\\" in v or len(v) > 400))
-    return isinstance(v, list) and all(isinstance(x, int) and not isinstance(x, bool) for x in v)
+        return not (isinstance(v, str) and ("\n" in v or '"' in v or "\\" in v or len(v) > 600))
+    return isinstance(v, list) and all(_scalar_ok(x) and not isinstance(x, (bool, float, list)) for x in v)
 
 
 def load_template(path) -> Template:
     path = Path(path)
+    label = f"{path.parent.name}/{path.name}"
     try:
         data = tomllib.loads(path.read_text())
     except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise CatalogError(f"{path.name}: unreadable ({type(exc).__name__})") from None
-    extra = sorted(set(data) - set(("catalog",) + tuple(SECTION_KEYS)))
+        raise CatalogError(f"{label}: unreadable ({type(exc).__name__})") from None
+    extra = sorted(set(data) - set(("artifact", "instance") + tuple(SECTION_KEYS)))
     if extra:
-        raise CatalogError(f"{path.name}: unknown tables {extra}")
-    cat = data.get("catalog")
-    if not isinstance(cat, dict) or set(cat) != CATALOG_KEYS:
-        raise CatalogError(f"{path.name}: [catalog] needs exactly {sorted(CATALOG_KEYS)}")
-    tid = cat["id"]
-    if not isinstance(tid, str) or not TEMPLATE_ID_RE.match(tid) or tid != path.stem:
-        raise CatalogError(f"{path.name}: catalog.id must match the file name")
-    if cat["timeframe"] not in TIMEFRAMES:
-        raise CatalogError(f"{path.name}: catalog.timeframe must be one of {TIMEFRAMES}")
-    tps = cat["max_trades_day_per_symbol"]
+        raise CatalogError(f"{label}: unknown tables {extra}")
+    art = data.get("artifact")
+    if not isinstance(art, dict) or not set(ARTIFACT_REQUIRED) <= set(art) <= ARTIFACT_KEYS:
+        raise CatalogError(f"{label}: [artifact] needs {sorted(ARTIFACT_REQUIRED)}, may add {sorted(ARTIFACT_OPTIONAL)}")
+    tid = art["name"]
+    if not isinstance(tid, str) or not TEMPLATE_ID_RE.match(tid) or tid != path.parent.name:
+        raise CatalogError(f"{label}: artifact.name must match the folder name")
+    if art["origin"] not in ORIGINS:
+        raise CatalogError(f"{label}: artifact.origin must be one of {ORIGINS}")
+    inst = data.get("instance")
+    if not isinstance(inst, dict) or set(inst) != set(("timeframe",)) or inst["timeframe"] not in TIMEFRAMES:
+        raise CatalogError(f"{label}: [instance] needs exactly timeframe, one of {TIMEFRAMES}")
+    tps = art["max_trades_day_per_symbol"]
     if isinstance(tps, bool) or not isinstance(tps, int) or tps <= 0:
-        raise CatalogError(f"{path.name}: max_trades_day_per_symbol must be a positive integer")
-    for k in ("title", "description", "strategy"):
-        if not isinstance(cat[k], str) or not cat[k] or not _scalar_ok(cat[k]):
-            raise CatalogError(f"{path.name}: catalog.{k} must be a one-line string")
+        raise CatalogError(f"{label}: max_trades_day_per_symbol must be a positive integer")
+    for k in ARTIFACT_REQUIRED:
+        if k != "max_trades_day_per_symbol" and (not isinstance(art[k], str) or not art[k] or not _scalar_ok(art[k])):
+            raise CatalogError(f"{label}: artifact.{k} must be a one-line string")
+    info = dict()
+    for k in ARTIFACT_OPTIONAL:
+        if k not in art or k == "bot_gaps":
+            continue
+        if not isinstance(art[k], str) or not _scalar_ok(art[k]):
+            raise CatalogError(f"{label}: artifact.{k} must be a one-line string")
+        info[k] = art[k]
+    gaps = art.get("bot_gaps", [])
+    if not isinstance(gaps, list) or not all(isinstance(g, str) and _scalar_ok(g) for g in gaps):
+        raise CatalogError(f"{label}: artifact.bot_gaps must be a list of one-line strings")
     sections = dict()
     for sec, allowed in SECTION_KEYS.items():
         vals = data.get(sec)
         if not isinstance(vals, dict):
-            raise CatalogError(f"{path.name}: [{sec}] missing")
+            raise CatalogError(f"{label}: [{sec}] missing")
         bad = sorted(set(vals) - set(allowed))
         if bad:
-            raise CatalogError(f"{path.name}: [{sec}] keys not allowed in a template: {bad}")
+            raise CatalogError(f"{label}: [{sec}] keys not allowed in an artifact: {bad}")
         for k, v in vals.items():
             if not _scalar_ok(v):
-                raise CatalogError(f"{path.name}: [{sec}] {k} has an unsupported value")
+                raise CatalogError(f"{label}: [{sec}] {k} has an unsupported value")
         sections[sec] = dict(vals)
-    return Template(tid, cat["title"], cat["description"], cat["timeframe"], cat["strategy"], tps, sections)
+    return Template(tid, art["title"], art["description"], inst["timeframe"], art["strategy"], tps, sections,
+                    art["origin"], art["research_grade"], art["research_reason"], tuple(gaps), info)
 
 
 def list_templates(catalog_dir=None) -> list:
-    """Every valid template, ordered by timeframe then id (an invalid file is skipped)."""
+    """Every valid artifact: legacy first, then research, each by timeframe then name (an invalid file is
+    skipped)."""
     d = Path(catalog_dir) if catalog_dir else CATALOG_DIR
     out = []
-    for f in sorted(d.glob("[a-z0-9]*.toml")):
+    for f in sorted(d.glob("[A-Za-z0-9]*/strategy.toml")):
         try:
             out.append(load_template(f))
         except CatalogError:
             continue
-    return sorted(out, key=lambda t: (TIMEFRAMES.index(t.timeframe), t.id))
+    return sorted(out, key=lambda t: (t.origin != "legacy", TIMEFRAMES.index(t.timeframe), t.id))
 
 
 def get_template(tid: str, catalog_dir=None) -> Template:
     if not isinstance(tid, str) or not TEMPLATE_ID_RE.match(tid):
-        raise CatalogError("unknown strategy template")
-    f = (Path(catalog_dir) if catalog_dir else CATALOG_DIR) / f"{tid}.toml"
+        raise CatalogError("unknown strategy artifact")
+    f = (Path(catalog_dir) if catalog_dir else CATALOG_DIR) / tid / "strategy.toml"
     if not f.is_file():
-        raise CatalogError("unknown strategy template")
+        raise CatalogError("unknown strategy artifact")
     return load_template(f)
 
 
@@ -205,6 +256,105 @@ def data_source(signals: dict) -> str:
     return "auto" if any(e["venue"] == "ctrader" for e in signals.values()) else "questdb_binance"
 
 
+# ---- parameter overrides ----
+
+def format_value(v) -> str:
+    """A parameter value as the form shows and takes it: true / false, lists comma separated, numbers as written."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, list):
+        return ", ".join(str(x) for x in v)
+    return str(v)
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    return a == b
+
+
+def _parse_value(kind: str, text: str):
+    t = text.strip()
+    if kind == "bool":
+        if t.lower() not in ("true", "false"):
+            raise ValueError("must be true or false")
+        return t.lower() == "true"
+    if kind == "str":
+        if not _scalar_ok(t) or not t:
+            raise ValueError("must be a short text without quotes or backslashes")
+        return t
+    if kind in ("intlist", "strlist"):
+        parts = [x.strip() for x in t.strip("[]").split(",") if x.strip()] if t.lower() != "none" else []
+        if kind == "intlist":
+            if not all(re.fullmatch(r"[+-]?[0-9]{1,9}", x) for x in parts):
+                raise ValueError("must be whole numbers separated by commas")
+            return [int(x) for x in parts]
+        if not all(_scalar_ok(x) for x in parts):
+            raise ValueError("must be names separated by commas, or none")
+        return parts
+    if kind == "int" or (kind == "num" and re.fullmatch(r"[+-]?[0-9]{1,15}", t)):
+        if not re.fullmatch(r"[+-]?[0-9]{1,15}", t):
+            raise ValueError("must be a whole number")
+        return int(t)
+    try:
+        x = float(t)
+    except ValueError:
+        raise ValueError("must be a number") from None
+    if not math.isfinite(x):
+        raise ValueError("must be a finite number")
+    return x
+
+
+def parse_overrides(t: Template, raw: dict) -> tuple:
+    """raw: {"<section>.<key>": text} from the form (blank = keep the artifact's value). Returns (overrides,
+    errors): overrides = {(section, key): typed value} for the entries that differ from the artifact, errors =
+    messages for entries that do not parse. The range and value checks are the bot loader's."""
+    out, errors = dict(), []
+    for path, text in raw.items():
+        sec, _, key = str(path).partition(".")
+        kind = KEY_KINDS.get(sec, dict()).get(key)
+        if kind is None:
+            errors.append(f"parameter {path}: not an overridable key")
+            continue
+        if not isinstance(text, str) or not text.strip():
+            continue
+        try:
+            val = _parse_value(kind, text)
+        except ValueError as exc:
+            errors.append(f"parameter {path}: {exc}, got {text.strip()[:40]!r}")
+            continue
+        if sec in t.sections and key in t.sections[sec] and _same(t.sections[sec][key], val):
+            continue
+        out[(sec, key)] = val
+    return out, errors
+
+
+def apply_overrides(t: Template, overrides: Optional[dict]) -> dict:
+    """The artifact's sections with the overrides applied (replaced in place; a key the artifact does not set is
+    appended)."""
+    sections = dict((sec, dict(vals)) for sec, vals in t.sections.items())
+    for (sec, key), val in (overrides or dict()).items():
+        sections[sec][key] = val
+    return sections
+
+
+def param_rows(t: Template, overrides: Optional[dict]) -> list:
+    """(section.key, artifact value text, deployed value text, changed) for every key of strategy / risk / kill the
+    artifact sets or the owner overrode."""
+    ov = overrides or dict()
+    rows = []
+    for sec in OVERRIDE_SECTIONS:
+        keys = list(t.sections[sec]) + [k for (s2, k) in ov if s2 == sec and k not in t.sections[sec]]
+        for k in keys:
+            art = t.sections[sec].get(k)
+            dep = ov.get((sec, k), art)
+            rows.append((f"{sec}.{k}", format_value(art) or "(not set: bot default)", format_value(dep),
+                         (sec, k) in ov))
+    return rows
+
+
 # ---- rendering ----
 
 def _val(v) -> str:
@@ -242,28 +392,37 @@ def _signals(symbols, signals) -> dict:
     return sig
 
 
-def render(t: Template, name: str, account: str, symbols, signals: dict, taken=()) -> str:
-    """The exact config.<name>.toml for this deployment (deterministic: same inputs, same text)."""
+def render(t: Template, name: str, account: str, symbols, signals: dict, taken=(), overrides=None) -> str:
+    """The exact config.<name>.toml for this deployment (deterministic: same inputs, same text). overrides:
+    {(section, key): value} as parse_overrides returns them; the header comment names them."""
     name = validate_name(name, taken)
     account = validate_account(account)
     symbols = validate_symbols(symbols)
     sig = _signals(symbols, signals)
+    sections = apply_overrides(t, overrides)
     L = [f"# Instance {name}: catalog template {t.id} ({t.title}).",
          "# Generated by the admin deploy page (ctrader_autotrade/ops/deploy_catalog.py). No secrets: the account's",
-         "# token pair is read from the account store (/etc/axioma/tokens/accounts/<account>.json).",
-         "symbols = " + _val(symbols),
-         "host = " + _val(DEMO_HOST),
-         "port = " + str(DEMO_PORT),
-         "state_dir = " + _val("state/" + name),
-         "log_dir = " + _val("logs/" + name),
-         "",
-         "[instance]",
-         "name = " + _val(name),
-         "timeframe = " + _val(t.timeframe),
-         "",
-         "[execution]",
-         "account = " + _val(account),
-         ""]
+         "# token pair is read from the account store (/etc/axioma/tokens/accounts/<account>.json)."]
+    if t.origin == "research":
+        L.append(f"# Research artifact: grade {t.grade} ({t.reason}); run {t.info.get('run_id', '-')}.")
+    if overrides:
+        L.append("# Parameter overrides (artifact value -> deployed value):")
+        for (sec, key), val in overrides.items():
+            was = t.sections[sec].get(key)
+            L.append(f"#   {sec}.{key}: {_val(was) if was is not None else '(not set)'} -> {_val(val)}")
+    L += ["symbols = " + _val(symbols),
+          "host = " + _val(DEMO_HOST),
+          "port = " + str(DEMO_PORT),
+          "state_dir = " + _val("state/" + name),
+          "log_dir = " + _val("logs/" + name),
+          "",
+          "[instance]",
+          "name = " + _val(name),
+          "timeframe = " + _val(t.timeframe),
+          "",
+          "[execution]",
+          "account = " + _val(account),
+          ""]
     for sec in ("strategy", "risk", "kill", "data"):
         L.append(f"[{sec}]")
         if sec == "risk":
@@ -271,15 +430,17 @@ def render(t: Template, name: str, account: str, symbols, signals: dict, taken=(
         if sec == "data":
             L.append("source = " + _val(data_source(sig)))
             L.append("qdb_url = " + _val(QDB_URL))
-        L.extend(k + " = " + _val(v) for k, v in t.sections[sec].items())
+        L.extend(k + " = " + _val(v) for k, v in sections[sec].items())
         L.append("")
     L.append("[signal]")
     L.extend(s + " = " + _inline(sig[s]) for s in symbols)
     return "\n".join(L) + "\n"
 
 
-def summary(t: Template, name: str, account: dict, symbols, signals: dict, streams: Optional[dict] = None) -> dict:
-    """Display summary for the preview page (no secrets): strategy, account, host, symbols, signal per symbol."""
+def summary(t: Template, name: str, account: dict, symbols, signals: dict, streams: Optional[dict] = None,
+            overrides: Optional[dict] = None) -> dict:
+    """Display summary for the preview page (no secrets): strategy, account, host, symbols, signal per symbol, and
+    the parameter table (artifact value / deployed value)."""
     streams = streams or dict()
     acct = str(account.get("account_id"))
     rows = []
@@ -298,7 +459,8 @@ def summary(t: Template, name: str, account: dict, symbols, signals: dict, strea
     return dict(strategy=f"{t.id}: {t.title}", timeframe=t.timeframe, name=name, account=acct,
                 live=bool(account.get("is_live")), broker=account.get("broker"),
                 host=f"{DEMO_HOST}:{DEMO_PORT}", symbols=list(symbols), signals=rows,
-                risk=t.risk_scaled(len(symbols)))
+                risk=t.risk_scaled(len(symbols)), origin=t.origin, grade=t.grade, reason=t.reason,
+                gaps=list(t.gaps), params=param_rows(t, overrides), n_changed=len(overrides or ()))
 
 
 def live_confirmed(account: str, typed_account: str, typed_word: str) -> bool:
