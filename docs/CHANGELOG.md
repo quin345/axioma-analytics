@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Live cTrader collectors for account 48449283 (alongside the demo ones)
+- Owner: add the live account 48449283 (icmarketssc) with the same access token and host live. Two units added: `ctrader-collector@icmarketssc-48449283-BTCUSD` (started 05:20:42 UTC) and `ctrader-collector@icmarketssc-48449283-XAUUSD` (05:21:23 UTC), SINK=bus, env in `/etc/ctrader-collector/icmarketssc-48449283-*.env` (mode 0600, copied from the demo env with account, host, sink and symbol changed). Application and account auth succeeded; BTCUSD resolves to symbol id 114 and writes to `ct_depth` (about 136 rows a minute). XAUUSD is id 41 and waits for the market to reopen. The demo collectors and the bots are unchanged. Open: the collector has no refresh-token support (the access token expires), and heartbeat timeouts are logged every 10 s while data still flows.
+
 ### ax1m-bn deployed (1-minute, Binance BTCUSDT signal)
 - Owner asked for the 1-minute Binance-signal instance. `config.1m-bn.toml` (strategy and risk as ax1m, BTCUSD only, `source = questdb_binance`, `binance_symbol = BTCUSDT`), unit `ctrader-autotrade-1m-bn` (installed to `/etc/systemd/system`, enabled, started 2026-11-22 04:52:26 UTC; handshake, exposure check and warm-up OK). `data-check`: 180/180 buckets, 0 gaps, 20 h history. `probe` OK. Label and clientOrderId `ax1m-bn`; state `state/ax1m-bn`. Merged; `deploy/` updated with the report-cron lines for `ax1m-bn`.
 - NOT done: the two `/etc/cron.d` installs (`axioma-trades-report`, `axioma-trades-live`) were blocked by the session permission guard, so the instance's daily report and live analytics are missing until the owner runs the install commands (SYSTEM_MAP section 8). Its warm-up log says "KQL buckets" (a generic label; the data is QuestDB).
