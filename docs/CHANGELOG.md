@@ -5,6 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Data platform: P9 rollback copies dropped, P5 history complete, XAUUSD reopen
+- **P9:** dropped the 17 `*_old` rollback tables at 21:3x UTC with `python -m dataplane.qdb_retention --drop-table` after a dry run of each: 9 `at_*_old` and 5 `bn_*_old` were covered by Fabric (Fabric row count ≥ QuestDB per hour; largest `bn_book_ticker_old` 58.6 M rows), 3 `dp_*_old` need no Fabric copy. `check_p9` (without `--allow-retired`): PASS.
+- **P5:** loaded the 2026-11-21 pre-bus `agg_dom` rows into Fabric `market.ct_depth` (`ct_depth_history --since 2026-11-21 --days 1`): 172,116 rows, BTCUSD (48664595/10026) only because XAUUSD was closed, 0 mismatch. Fabric now holds `agg_dom` history 2026-11-05 to 11-21.
+- **XAUUSD reopen:** first XAUUSD rows in QuestDB `ct_depth` at 23:02:00 UTC (48664595/41 and 48449283/41), not ~22:00 as expected.
+- **Finding:** `check_p5 --hours 1` with the default "all streams" FAILS because the second account's streams (48449283, `SINK=bus`) have no `agg_dom` rows by design (55 bad minutes, 10,974 ct_depth-only keys on 48449283-114). Scoped to `--streams 48664595-10026,48664595-41` for 22:01–23:01: PASS (6,543 = 6,543 rows, keys equal; recv→Kusto lag p50 586 ms, p99 2.2 s).
+- **XAUUSD after the reopen** (23:02–23:08, scoped check): PASS. XAUUSD 853 = 853 rows and BTCUSD 948 = 948, keys equal; XAUUSD recv→Kusto lag p50 774 ms, p99 2.7 s. The 48 h P5 gate clock starts at the 23:02 reopen.
+
 ### Strategy catalog and deploy page; per-account tokens live
 - Per-account token store migrated (07:35 UTC): `/etc/axioma/tokens/accounts/48664595.json` (demo, login 10112539) and `48449283.json` (live, login 6176637). The account-listing call worked against the real cTrader server. One daily `token-refresh-accounts.timer` replaces the two per-consumer timers (disabled).
 - All seven bots now run the stop-mode code. The last one, ax1m-bn, was restarted flat at 07:59:22 UTC.
