@@ -1,9 +1,11 @@
-# Pre-registration: 1-minute strategy factory (sf1m-v1)
+# Pre-registration: 1-minute strategy factory (sf1m-v1.1)
 
 Fixed **2026-11-22 (UTC)** and committed before any feature/target relation below was computed on real data.
 The machine-readable version is `registry.py` (the authority if the two differ); `prereg.lock` holds the
 SHA-256 of both files and every run refuses to start if they changed (a `--dry-run` is labelled and never
 written to the catalog). Changes after the lock: a new version in `registry.CHANGES`, a new lock, a new run id.
+
+**Amendment sf1m-v1.1 (2026-11-22 19:20 UTC, before any run):** v1 sealed the forward window for everything, which left the collector and cfd_depth tiers no data at all. v1.1 seals it for the archive / cfd_tick tiers and the strategy backtest only (registry.CHANGES). Nothing else changed.
 
 ## 1. What was known before registration
 
@@ -50,7 +52,7 @@ later choice, decides when they are scored.
 | validation (holdout V) | 2026-08-02 .. 2026-09-30 | one test per pick at the frozen cell: sign veto |
 | embargo | 2026-10-01 | - |
 | test (holdout T) | 2026-10-02 .. 2026-11-19 | backtest of the frozen strategy only |
-| forward (sealed) | 2026-11-20 .. | not read by this registration; later confirmation |
+| forward (sealed) | 2026-11-20 .. | not read for archive / cfd_tick hypotheses or the strategy backtest; later confirmation. The collector and cfd_depth tiers exist only here and use their own split (section 2); the Binance spread cost input is measured here |
 
 The longest horizon (15 min) and the longest rolling window (1440 bars) are far below the 1-day embargo.
 

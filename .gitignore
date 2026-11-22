@@ -33,6 +33,7 @@ dist/
 
 # --- Research pipeline outputs ---
 research/output/
+research/strategy_factory/cache/
 .ipynb_checkpoints/
 research/site/
 

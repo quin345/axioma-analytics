@@ -19,9 +19,16 @@ the binance_wide look-ahead fix; collector rows ts < T; cTrader quotes ts < T). 
 from dataclasses import dataclass
 from typing import Tuple
 
-PREREG_VERSION = "sf1m-v1"
+PREREG_VERSION = "sf1m-v1.1"
 PREREG_DATE = "2026-11-22"
-CHANGES = []          # (utc time, version, what, why) appended after the lock, never edited
+CHANGES = [          # (utc time, version, what, why) appended after the lock, never edited
+    ("2026-11-22 19:20", "sf1m-v1.1",
+     "forward window: sealed for the archive / cfd_tick tiers and the strategy backtest only; the collector and "
+     "cfd_depth tiers, which exist only from 2026-11-20, are read there on their own split; the path-a Binance "
+     "spread (a cost input, not an outcome) is the median over all collected days",
+     "internal inconsistency found while implementing sources.py (v1 sealed the only window those tiers have); "
+     "no run of v1 existed and no feature/target relation had been computed"),
+]
 
 SYMBOLS = ("XAUUSDT", "ETHUSDT", "BTCUSDT")
 TIMEFRAME = "1m"      # fixed by the owner: no other bar size is screened or backtested
