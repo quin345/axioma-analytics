@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Refresh token for the live collectors
+- Owner added `refresh_token` to `ctrader_autotrade/.env` (name matches the autotrade config). Copied the same line into `/etc/ctrader-collector/icmarketssc-48449283-{BTCUSD,XAUUSD}.env` (mode 0600). The collector does not read it yet; the units were not restarted. Values are not recorded here.
+- Owner decision: the live collectors stay alongside the demo ones; the webapp filter to account 48449283 is deferred.
+
 ### Live cTrader collectors for account 48449283 (alongside the demo ones)
 - Owner: add the live account 48449283 (icmarketssc) with the same access token and host live. Two units added: `ctrader-collector@icmarketssc-48449283-BTCUSD` (started 05:20:42 UTC) and `ctrader-collector@icmarketssc-48449283-XAUUSD` (05:21:23 UTC), SINK=bus, env in `/etc/ctrader-collector/icmarketssc-48449283-*.env` (mode 0600, copied from the demo env with account, host, sink and symbol changed). Application and account auth succeeded; BTCUSD resolves to symbol id 114 and writes to `ct_depth` (about 136 rows a minute). XAUUSD is id 41 and waits for the market to reopen. The demo collectors and the bots are unchanged. Open: the collector has no refresh-token support (the access token expires), and heartbeat timeouts are logged every 10 s while data still flows.
 
