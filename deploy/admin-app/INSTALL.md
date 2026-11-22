@@ -69,3 +69,52 @@ systemctl disable --now token-refresh-collector.timer token-refresh-autotrade.ti
 
 If step 2 reports outcome=list_failed for a store, nothing was written for it and its legacy refresh
 continues unchanged; reconnect that login from the dashboard instead.
+
+## Autotrade instance controls (after feat/instance-controls is merged; none of this has been run)
+
+/admin/instances lists the ctrader-autotrade instances and offers Pause/Resume, Stop, Flatten and Delete.
+Every action runs ONE root helper, /usr/local/sbin/autotrade-ctl (a copy of
+ctrader_autotrade/ops/autotrade_ctl.py), via sudo with a fixed argv. Until steps 2-5 are done the page
+lists the instances and every action answers "helper failed".
+
+```bash
+cd /root/axioma-analytics
+# 1. bots on the stop-mode code (they write state/<dir>/CONTROL.json at start). Until an instance is restarted
+#    the helper allows only "Stop: close positions" and Flatten for it (a plain stop flattens:
+#    close_on_shutdown = true). A restart flattens too, so restart each one when that is acceptable:
+systemctl restart ctrader-autotrade-5m-bn      # and the other ctrader-autotrade* units, one at a time
+
+# 2. the helper: a root-owned copy (the repo file is never run as root); re-install after every change to it
+install -o root -g root -m 0755 ctrader_autotrade/ops/autotrade_ctl.py /usr/local/sbin/autotrade-ctl
+
+# 3. sudoers: one line, user axioma may run exactly that file as root without a password
+visudo -cf deploy/admin-app/sudoers.d/axioma-autotrade-ctl
+install -o root -g root -m 0440 deploy/admin-app/sudoers.d/axioma-autotrade-ctl /etc/sudoers.d/axioma-autotrade-ctl
+visudo -c
+
+# 4. archive dir (delete moves unit file, config, state and logs here) and the helper's log dir
+install -d -o root -g root -m 0700 /root/axioma-archive
+install -d -m 0775 /var/log/axioma              # exists already; the log is /var/log/axioma/autotrade-ctl.log
+
+# 5. admin unit: NoNewPrivileges removed (sudo needs it), write paths for the helper, gunicorn --timeout 90
+cp deploy/admin-app/axioma-admin.service /etc/systemd/system/axioma-admin.service
+systemctl daemon-reload && systemctl restart axioma-admin.service
+
+# 6. nginx: the installed site file carries certbot's 443 lines, so do NOT copy the repo file over it;
+#    add this line inside "location /" of /etc/nginx/sites-available/admin.axiomanalytics.info:
+#        proxy_read_timeout 90s;
+nginx -t && systemctl reload nginx
+
+# 7. smoke test (read-only: refuses while the bot runs, else asks the broker for counts)
+sudo -u axioma sudo -n /usr/local/sbin/autotrade-ctl delete-check ax1h
+tail -n 3 /var/log/axioma/autotrade-ctl.log
+```
+
+Notes:
+- Delete is refused while the unit runs; stop it first (the Stop form asks what happens to the orders).
+  It is also refused for the default instance ax5m (config.toml; its state/ and logs/ hold the other
+  instances' dirs).
+- The configs are tracked by git: after a delete, the main checkout shows the config as deleted. Commit
+  the removal (git rm), otherwise a later checkout restores the file and the page lists the instance again
+  as "not installed".
+- Daily reports under ctrader_autotrade/reports/<name>/ and the journald log stay where they are.
