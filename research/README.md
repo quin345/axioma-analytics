@@ -147,6 +147,62 @@ What the feed supports: the LPs quote fixed, symmetric ladder sizes, so depth im
 almost always zero and book-pressure hypotheses are left out. Signals come from the mid path, the spread,
 the quote-update rate and timing. To add a hypothesis, append to `HYPOTHESES` **before** looking at results.
 
+## Binance 5-minute screen (`run_screen_binance5m.py`)
+
+The hypothesis screen above, run on the Binance USD-M feed that our own collector writes
+(`binance-collector@<SYMBOL>`), on 5-minute UTC bars of BTCUSDT, ETHUSDT, XAUUSDT and XAUTUSDT. Same
+protocol, same code (`pipeline/screen.py`, unchanged), same windows as the cTrader `5m` preset (horizons
+1/3/6/12 bars, z-window 48 bars, IC block 4 h, POC windows 60/120/240 min, 12-bar embargo).
+
+| File | Purpose |
+| --- | --- |
+| `binance5m/hypotheses.py` | **Pre-registration** (committed first, before any Binance bar was screened): 21 hypotheses (the 14 cTrader ideas kept or rescaled, plus 7 that only Binance can test: real signed flow, flow persistence, large trades, 5-level book imbalance, mark basis, funding, and the live ax5m-bn quote POC), the power rule, large-trade thresholds, the VAP price grid and the cost assumptions |
+| `binance5m/bars.py` | 5-minute bars, aggregated in SQL (QuestDB `SAMPLE BY`, Fabric `GROUP BY`); QuestDB and Fabric merged per slot; coverage per bar; volume-at-price from real traded quantity |
+| `binance5m/features.py` | `pipeline.clean` grid + `pipeline.features` + the Binance-only columns |
+| `binance5m/coverage.py` | Full UTC days per symbol and the underpowered rule |
+| `run_screen_binance5m.py` | Runner; writes `output/screen_bn5m/` (gitignored) |
+
+```bash
+venv/bin/python research/run_screen_binance5m.py            # refuses (exit 3) until the power rule is met
+venv/bin/python research/run_screen_binance5m.py --smoke    # pipeline check on whatever exists; labelled SMOKE
+venv/bin/python -m unittest discover -s research/binance5m/tests -t research
+BN5M_LIVE=1 venv/bin/python -m unittest discover -s research/binance5m/tests -t research   # + read-only QuestDB check
+```
+
+Data. Per symbol and UTC day, one SQL aggregate per table: `bn_book_ticker` per 10 s (last bid/ask,
+update count; on Fabric the newest row of the bucket, highest `update_id` on a tie), `bn_agg_trade` per
+5 min (trades, quantity, aggressor-buy quantity from `is_buyer_maker = false`, notional, large-trade
+quantity) and per 5 min x price level, `bn_book_l5` per 5 min (mean 5-level quantity imbalance over the
+change rows) and `bn_mark_price` per 5 min (mean mark, index, funding). No raw ticks reach Python. From
+the 10 s quotes the bar gets mid open/high/low/close, spread, annualised realised volatility and lag-1
+autocorrelation of 10 s returns, exactly as `metrics_5m` is built from 10 s DOM buckets. Trade columns
+use the real aggressor side: `flow_imbalance` = (buy - sell) / (buy + sell) quantity, `signed_qty`,
+`vwap`, `large_flow`, `large_share`. The POC / value area follow `webapp/analytics.volume_at_price`
+(60 bins, 70%) on traded quantity per price level (`poc_dist_60/120/240`), plus the live ax5m-bn
+construction (10 s mids weighted by update count, `poc_dist_quote_240`); a window that starts before
+the symbol's first bar is NaN.
+
+Sources. `--source auto|questdb|fabric` (default env `AXIOMA_RESEARCH_SOURCE`, else auto): a day chunk
+that starts more than 44 h ago goes to Fabric `market.bn_*`, newer ones to QuestDB; if the routed source
+covers the chunk only partly, the other is read too. Per 5-minute slot the source with more book-ticker
+updates plus trades wins (ties: QuestDB), so no slot is counted twice or built from two halves. Fabric
+chunks older than 48 h are cached as parquet (`output/fabric_cache`, `common/fabric.py`). On an
+overlapping window QuestDB and Fabric gave identical bars (checked 2026-11-22, BTCUSDT and XAUUSDT).
+First real run: Fabric's 10 s quote query costs about 35 s per BTCUSDT day before caching.
+
+Underpowered rule (pre-registered). Every symbol needs >= 10 full UTC days (a day is full when it has
+ended and >= 283 of its 288 bars have data). Below that the runner writes only `coverage_daily.csv`,
+`coverage.json`, `bars.parquet` and `UNDERPOWERED.md` ("N full UTC days of 10 needed", the date the rule
+is first met if collection stays complete) and exits 3: nothing is ranked or confirmed. `--smoke` runs
+the whole machinery anyway, into `output/screen_bn5m/smoke/`, every file named `SMOKE_*` and bannered
+"not evidence". With collection starting 2026-11-21 (BTCUSDT 08:39, ETHUSDT 13:43 UTC), the first valid
+run is 2026-12-02 00:00 UTC.
+
+Net of costs (BTCUSDT, holdout, reported for return picks and for the live ax5m-bn rule, never used to
+pick): gross, Binance taker (half the Binance spread each way + 4.5 bp fee each way, assumed regular
+tier) and ax5m-bn on the CFD (0.91 bp per round trip, the cTrader BTCUSD spread of the account the bots
+trade; Binance prices stand in for the CFD's, so indicative only).
+
 ## Publishing to the webapp (`/research/`)
 
 `studies/build_report.py` writes a static site to `research/site/` (gitignored): `index.html`,
