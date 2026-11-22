@@ -1,22 +1,22 @@
-"""Gate checker of phase P9 (docs/DATA_PLATFORM.md sections 3.3, 10, 11 D8): QuestDB is a <= 24 h hot store.
+"""Gate checker of phase P9 (docs/DATA_PLATFORM.md sections 3.3, 10, 11 D8): QuestDB is a <= 48 h hot store (QDB_RETENTION_HOURS).
 
     python -m dataplane.check_p9 [--days 7] [--slack-min 10] [--checks a,b] [--allow-retired] [--json]
 
 Checks (all by default):
-  shape      every listed table that exists is PARTITION BY HOUR TTL 23 HOURS WAL
-  age        the oldest partition of every listed table starts less than 24 h ago (+ --slack-min, the backstop
-             period: an idle table can be at most one timer period past 24 h before the next run)
+  shape      every listed table that exists is PARTITION BY HOUR TTL 47 HOURS WAL
+  age        the oldest partition of every listed table starts less than 48 h ago (+ --slack-min, the backstop
+             period: an idle table can be at most one timer period past 48 h before the next run)
   retired    ct_tick, ct_backfill_log, bn_depth_update, bn_book_l2 and every <t>_v2 / <t>_old / <t>_p9new are gone
              (--allow-retired reports them without failing, for use during the migration)
   coverage   Fabric holds what QuestDB no longer has: (a) for every hour QuestDB still has, count(Fabric) is at
              least count(QuestDB) (completed hours only); (b) for the continuous 24/7 streams (bn_book_ticker,
              bn_agg_trade, bn_book_l5, bn_mark_price) every hour of the last --days days before QuestDB's oldest
              hour has rows in Fabric, i.e. no hour that left QuestDB is missing from Fabric
-  readers    data readers fit in 23 h: bots on [data] source questdb_* need max(warmup_hours, history) <= 23 h
-             and QuestDB holds that much for their symbol (ax5m-bn: 150 bars x 5 min + 240 min = 16.5 h); bots on
+  readers    data readers fit in 47 h: bots on [data] source questdb_* need max(warmup_hours, history) <= 47 h
+             and QuestDB holds that much for their symbol (ax5m-bn: 150 bars x 5 min + 240 min = 16.5 h; ax1h: 34 h); bots on
              kql are unaffected (Eventhouse); webapp QUESTDB_HORIZON_HOURS and research AUTO_FABRIC_AGE are
-             at most 23 h
-  writers    the code that (re)creates tables makes them HOUR TTL 23 (binance_collector.schema, qdb-writer dp_*,
+             at most 47 h
+  writers    the code that (re)creates tables makes them HOUR TTL 47 (binance_collector.schema, qdb-writer dp_*,
              trade_warehouse sync), and the cTrader backfill resolves BACKFILL_QDB to off when ct_tick is absent
   timer      dataplane-qdb-retention.timer is active (systemctl)
 
@@ -58,7 +58,7 @@ def check_shape_age(db, tables, now, slack_min, out):
                         wal=info["wal"])
         first = p9.oldest(p9.partitions(db, t))
         hours = None if first is None else (now - first).total_seconds() / 3600
-        aok = hours is None or hours < 24 + slack_min / 60
+        aok = hours is None or hours < p9.QDB_RETENTION_HOURS + slack_min / 60
         age[t] = dict(ok=aok, oldest_partition=first and p9.iso(first), age_h=hours and round(hours, 2))
         out(f"{t:<22} {info['partition']:<6} ttl {shape[t]['ttl']:<9} {'OK ' if ok else 'BAD'}  oldest partition "
             f"{age[t]['oldest_partition'] or '-'} ({'-' if hours is None else f'{hours:.1f} h'}) {'OK' if aok else 'TOO OLD'}")
@@ -165,7 +165,7 @@ def check_readers(db, now, out, repo=REPO):
                     r["ok"] = r["ok"] and young
                 else:
                     r["ok"] = r["ok"] and have is not None
-            out(f"bot {name:<10} source {src:<16} needs {need:.1f} h of QuestDB (holds 23 h; {sym} has "
+            out(f"bot {name:<10} source {src:<16} needs {need:.1f} h of QuestDB (holds 47 h; {sym} has "
                 f"{r.get('questdb_hours')} h) -> {'OK' if r['ok'] else 'FAIL'}"
                 + (f" ({r['note']})" if r.get("note") else ""))
         else:
@@ -186,12 +186,12 @@ def check_readers(db, now, out, repo=REPO):
         ok = h is not None and h <= p9.KEEP_H
         res[label] = dict(hours=h, ok=ok)
         res["ok"] = res["ok"] and ok
-        out(f"{label}: {h} h -> {'OK' if ok else 'FAIL (must be <= 23)'}")
+        out(f"{label}: {h} h -> {'OK' if ok else 'FAIL (must be <= 47)'}")
     return res
 
 
 def check_writers(db, out, qdb_url="http://127.0.0.1:9000"):
-    want = "PARTITION BY HOUR TTL 23 HOURS"
+    want = f"PARTITION BY HOUR TTL {p9.TTL_H} HOURS"
     res = {}
     from binance_collector.schema import TABLES
     from tools.trade_warehouse.sync import AT_PARTITION
@@ -213,7 +213,7 @@ def check_writers(db, out, qdb_url="http://127.0.0.1:9000"):
     for k, v in res.items():
         if k.startswith("ctrader"):
             continue
-        out(f"{k:<26} creates HOUR TTL 23 tables: {'OK' if v else 'NO'}")
+        out(f"{k:<26} creates HOUR TTL 47 tables: {'OK' if v else 'NO'}")
     return res
 
 

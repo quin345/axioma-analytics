@@ -362,8 +362,8 @@ and the FeatureEngine are the same code. The gates and the error event are named
   receive order, so a row stamped at or after the slot end proves every row before it is in. The quiet-market
   rule (the bot's latest cTrader spot timestamp) is off in this mode because that clock says nothing about the
   Binance stream. Measured QuestDB lag: 0.1–0.5 s.
-- **History.** Warm-up = `max(warmup_hours, 150 × 5 min + 240 min)` = 16.5 h in hourly queries (QuestDB will keep
-  ≤ 23 h). The source also reports the oldest row it still holds. The warm-up and live `BarBuilder`s take it as
+- **History.** Warm-up = `max(warmup_hours, 150 × 5 min + 240 min)` = 16.5 h in hourly queries (QuestDB keeps
+  ≤ 47 h). The source also reports the oldest row it still holds. The warm-up and live `BarBuilder`s take it as
   `data_start`, so a bar whose VAP window reaches before it gets `vap_coverage < 1`, a NaN POC and no `z_poc`
   (and the `qdb_gap` gate). Never a POC from a truncated window. With the collector started at 08:39:43 UTC on
   2026-11-21: first full VAP window at 12:40, first `z_poc` (min_periods 12) at 13:35, full 48-bar z-window at
@@ -371,7 +371,7 @@ and the FeatureEngine are the same code. The gates and the error event are named
 
 **`source = "questdb"` / `"auto"`, `shadow = "questdb"` (P6, 2026-11-21).** Since 2026-11-21 18:19 UTC the
 cTrader collectors run `SINK=both`: every depth event goes to Kusto `agg_dom` as before and, over the bus and the
-dataplane qdb-writer, to local QuestDB `ct_depth` (`PARTITION BY HOUR TTL 23 HOURS`, DEDUP on
+dataplane qdb-writer, to local QuestDB `ct_depth` (`PARTITION BY HOUR TTL 47 HOURS`, DEDUP on
 `(ts, account, symbol_id, event_seq)`, prices the raw × 1e5 doubles of `agg_dom`, `ts` = the same event stamp).
 `autotrade/qdb_source.py` builds the KQL path's buckets from `ct_depth`.
 
@@ -381,13 +381,13 @@ dataplane qdb-writer, to local QuestDB `ct_depth` (`PARTITION BY HOUR TTL 23 HOU
   and the parser keeps the greatest `event_seq`. The test oracle and `qdb-check --verify` recompute the buckets
   with `kql_source.reference_rows` itself, so "identical semantics" is checked by the same code that defines the
   KQL query. One query per hour of history. Bucket source tag `qdb` (exact).
-- **Completeness.** The watermark is the newest `ts` per stream (24 h lookback). One collector writes one stream
+- **Completeness.** The watermark is the newest `ts` per stream (48 h lookback). One collector writes one stream
   in order and the qdb-writer keeps bus order, so the KQL rule holds: a row stamped at or after the slot end
   proves the slot is complete. The quiet-market rule (the bot's spot clock) applies, as with `kql`. The gates
   are `qdb_error`, `qdb_stale` and `qdb_gap`.
-- **History.** QuestDB holds about 23 h (`RETENTION_H` = 22 h is what a warm-up may count on). The warm-ups are
+- **History.** QuestDB holds about 47 h (`RETENTION_H` = 46 h is what a warm-up may count on). The warm-ups are
   1m 3 h, 5m 16.5 h, 15m 16 h, 30m 22 h, 1h 34 h. `source = "questdb"` is refused when the warm-up needs more than
-  22 h (ax1h). Otherwise the source reports the account's oldest row as `data_start`, and bars whose VAP window
+  46 h (none today: ax1h needs 34 h). Otherwise the source reports the account's oldest row as `data_start`, and bars whose VAP window
   reaches before it get a NaN POC, as with `questdb_binance`.
 - **`auto`** (the deployment target): QuestDB for everything at or after its horizon H (the oldest row of the
   account; plus one hour once H is the TTL horizon, because that partition may be dropped while the warm-up

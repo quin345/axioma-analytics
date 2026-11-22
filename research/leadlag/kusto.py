@@ -18,7 +18,7 @@ Today's partial day is never cached (it is re-pulled on each run).
 Source switch (`source="questdb" | "fabric" | "auto"`, default env AXIOMA_RESEARCH_SOURCE or auto):
 Fabric holds the parquet days of this cache as `archive.kusto_agg_dom_<broker>_<symbolId>` (ts ->
 t_us, ingest_ts -> it_us, seq, bid, ask). auto = the local parquet cache first (unchanged), then
-Fabric for a day that ended more than 20 h ago and has rows there, then Kusto (the live
+Fabric for a day that ended more than 44 h ago and has rows there, then Kusto (the live
 Eventhouse stays the source for days Fabric does not hold). "fabric" reads only Fabric (no
 local cache, nothing written); "questdb" is accepted as the legacy path (cache, then Kusto): the
 quotes never lived in QuestDB, the name only keeps the switch shared with the other loaders.

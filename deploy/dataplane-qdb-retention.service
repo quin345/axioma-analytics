@@ -8,7 +8,7 @@
 # /etc/dataplane/qdb-retention.env. Fabric credentials are read from the repo .env in-process and never logged.
 
 [Unit]
-Description=Data platform qdb-retention (drop QuestDB partitions older than 23-24 h after a Fabric coverage check)
+Description=Data platform qdb-retention (drop QuestDB partitions older than 47-48 h after a Fabric coverage check)
 After=docker.service network-online.target
 Wants=network-online.target
 

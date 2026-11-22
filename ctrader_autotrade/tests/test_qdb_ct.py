@@ -287,13 +287,13 @@ def test_auto_warm_up_beyond_the_horizon_reads_kql_for_the_older_part():
 
 
 def test_auto_ttl_horizon_leaves_the_oldest_hour_to_kql():
-    ev = [e for e in make_events(B0 - 24 * 3600_000, B0, ids=(41,)) if e["ts_ms"] % 4 == 0]
-    r = AutoRig(ev, horizon=B0 - 23 * 3600_000)                    # TTL regime: H older than RETENTION_H
+    ev = [e for e in make_events(B0 - 48 * 3600_000, B0, ids=(41,)) if e["ts_ms"] % 4 == 0]
+    r = AutoRig(ev, horizon=B0 - 47 * 3600_000)                    # TTL regime: H older than RETENTION_H
     r.fetch((41,), B0 - 16 * 3600_000, B0)
     assert not r.k.requests                                        # window inside H + 1 h: QuestDB only
-    r.fetch((41,), B0 - 22 * 3600_000 - 600_000, B0)
-    h0 = min(e["ts_ms"] for e in ev if e["ts_ms"] >= B0 - 23 * 3600_000)     # oldest row QuestDB holds
-    assert r.k.requests[-1].to_ms == qs.ceil_bucket(h0 + qs.TTL_SLACK_MS) > B0 - 22 * 3600_000
+    r.fetch((41,), B0 - 46 * 3600_000 - 600_000, B0)
+    h0 = min(e["ts_ms"] for e in ev if e["ts_ms"] >= B0 - 47 * 3600_000)     # oldest row QuestDB holds
+    assert r.k.requests[-1].to_ms == qs.ceil_bucket(h0 + qs.TTL_SLACK_MS) > B0 - 46 * 3600_000
 
 
 def test_auto_questdb_error_falls_back_to_kql():
@@ -380,7 +380,8 @@ def test_config_sources_and_shadow(make_env, make_toml):
     ('[data]\nshadow = "kql"\n', "data.shadow must be one of"),
     ('[data]\nsource = "questdb"\nqdb_url = "file:///x"\n', "qdb_url"),
     ('[data]\nshadow = "questdb"\nqdb_url = "nope"\n', "qdb_url"),
-    ('[instance]\nname = "ax1h"\ntimeframe = "1h"\n[data]\nsource = "questdb"\n', "use source = 'auto'"),
+    ('[instance]\nname = "ax1h"\ntimeframe = "1h"\n[strategy]\nwarmup_hours = 50\n[data]\nsource = "questdb"\n',
+     "use source = 'auto'"),
 ])
 def test_config_errors(make_env, make_toml, toml, match):
     if "ax1h" in toml:
@@ -389,12 +390,13 @@ def test_config_errors(make_env, make_toml, toml, match):
         config.load(make_env(), make_toml(toml))
 
 
-def test_questdb_source_fits_up_to_30m(make_env):
-    for k in ("1m", "15m", "30m"):
+def test_questdb_source_fits_up_to_46h_warmup(make_env):
+    for k in ("1m", "15m", "30m", "1h"):          # ax1h: 34 h fits since QuestDB keeps 47 h
         s = config.load(make_env(), config.ROOT / f"config.{k}.toml", overrides=dict(data=dict(source="questdb", shadow="")))
         assert s.data_source == "questdb"
-    with pytest.raises(ConfigError, match="34 h"):
-        config.load(make_env(), config.ROOT / "config.1h.toml", overrides=dict(data=dict(source="questdb", shadow="")))
+    with pytest.raises(ConfigError, match="50 h"):
+        config.load(make_env(), config.ROOT / "config.1h.toml",
+                    overrides=dict(data=dict(source="questdb", shadow=""), strategy=dict(warmup_hours=50)))
 
 
 def test_journal_v2_file_migrates_to_data_parity(tmp_path):

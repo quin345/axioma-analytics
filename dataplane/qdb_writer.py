@@ -43,6 +43,7 @@ from binance_collector.schema import TABLES, ddl_for
 from .consumer import Consumer
 from .gaps import GapTracker
 from .metrics import Metrics
+from .p9 import TTL_H
 from .rows import KEYS, Row, format_rows, qdb_rows, supported
 from .rows.questdb import CT_TABLES, ct_ddl
 
@@ -50,11 +51,11 @@ log = logging.getLogger("dataplane.qdb_writer")
 
 DP_DDL = {
     "dp_gap": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, src SYMBOL, run SYMBOL, from_pseq LONG, "
-               "to_pseq LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL DEDUP UPSERT KEYS(ts, src, run, from_pseq)"),
+               f"to_pseq LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL {TTL_H} HOURS WAL DEDUP UPSERT KEYS(ts, src, run, from_pseq)"),
     "dp_visibility": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, target SYMBOL, recv_ts TIMESTAMP, "
-                      "latency_us LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL"),
+                      f"latency_us LONG) TIMESTAMP(ts) PARTITION BY HOUR TTL {TTL_H} HOURS WAL"),
     "dp_writer_event": ("CREATE TABLE IF NOT EXISTS {t} (ts TIMESTAMP, kind SYMBOL, detail STRING) "
-                        "TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL"),
+                        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {TTL_H} HOURS WAL"),
 }
 
 # Visibility probe: logical table -> (natural-key column, symbol columns); with ts they find one row.
@@ -161,7 +162,7 @@ def load_config(env=None):
 
 def ddl_statements(cfg):
     """[(physical table, DDL)]: the bn_* layout of binance_collector.schema under the configured names,
-    the cTrader tables ct_depth / ct_spot (rows.questdb.DDL: HOUR partitions, TTL 23 HOURS, DEDUP),
+    the cTrader tables ct_depth / ct_spot (rows.questdb.DDL: HOUR partitions, TTL p9.TTL_H HOURS, DEDUP),
     plus the dp_* bookkeeping tables."""
     out = [(cfg.table(t), ddl_for(t, cfg.table(t), dedup_events=cfg.event_dedup)) for t in TABLES]
     out += [(cfg.table(t), ct_ddl(t, cfg.table(t))) for t in CT_TABLES]

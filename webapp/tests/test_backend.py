@@ -1512,12 +1512,12 @@ def test_status_fabric_shipper_and_lag_boundaries():
 
 def test_status_retention_reports_age_and_enforcement_flag():
     world = _StWorld()
-    world.platform.partitions["bn_agg_trade"] = 27 * 3600
+    world.platform.partitions["bn_agg_trade"] = 51 * 3600
     assert status_mod.RETENTION_ENFORCED                 # P9 done 2026-11-21
     assert _pl(world)["qdb_retention"]["bn_agg_trade"]["status"] == "warn"
     with mock.patch.object(status_mod, "RETENTION_ENFORCED", False):
         ret = _pl(world)["qdb_retention"]["bn_agg_trade"]
-        assert ret["status"] == "n/a" and "27h 0m" in ret["detail"] and "not enforced" in ret["detail"]
+        assert ret["status"] == "n/a" and "2d 3h" in ret["detail"] and "not enforced" in ret["detail"]
 
 
 def test_status_platform_sources_are_loopback_only_and_cached():
@@ -2983,9 +2983,9 @@ def test_questdb_source_refuses_a_window_beyond_its_ttl():
     from datetime import datetime, timedelta, timezone
     qdb_src = depth_source.QuestDepth("http://127.0.0.1:1")
     now = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
-    qdb_src.check_range(now - timedelta(hours=22), now, now)
+    qdb_src.check_range(now - timedelta(hours=40), now, now)
     try:
-        qdb_src.check_range(now - timedelta(hours=25), now, now)
+        qdb_src.check_range(now - timedelta(hours=49), now, now)
     except depth_source.DepthSourceError as exc:
         assert "fabric" in str(exc)
     else:
@@ -3134,8 +3134,10 @@ def test_webapp_reads_questdb_only_when_switched_on_and_in_range():
             assert len(stub.reads) == 1 and not fake.calls
             start, end = stub.reads[0]
             assert end - start == timedelta(minutes=60)
-            # Window beyond the 23 h horizon, no account, or no recent tick: Kusto.
-            client.get("/api/series?symbol=136&account=48449283&minutes=1440")
+            # Window beyond the horizon (the API caps a window at 24 h, so shrink the horizon), no account, or no
+            # recent tick: Kusto.
+            with mock.patch.object(depth_source, "QUESTDB_HORIZON_HOURS", 12):
+                client.get("/api/series?symbol=136&account=48449283&minutes=1440")
             client.get("/api/series?symbol=136&minutes=60")
             assert len(stub.reads) == 1 and len(fake.calls) == 2
             stub.newest = None

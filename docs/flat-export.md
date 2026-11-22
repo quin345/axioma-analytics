@@ -168,11 +168,11 @@ To hand someone a file, dump the table:
 ## Data-platform switches (P7d, both off by default)
 
 - `EXPORT_FLAT_SOURCE=kusto|questdb|fabric` (or `--source`): the raw depth source. `kusto` (default) reads `agg_dom`;
-  `questdb` reads `ct_depth` (live, the window including the 240 min VAP lookback must be within 23 h, else the
+  `questdb` reads `ct_depth` (live, the window including the 240 min VAP lookback must be within 47 h, else the
   instrument errors and says to use `fabric`); `fabric` reads `market.ct_depth` (backfill). Same row shapes, same
   analytics. `QUESTDB_URL` overrides `http://127.0.0.1:9000`.
 - `EXPORT_FLAT_FABRIC=1` (or `--fabric`): after the SQLite write, upsert the same rows (same `computed_at`) into
   Fabric `bars.metrics_<tf>` (DELETE of the slot range then INSERT, per instrument, in one transaction). A Fabric
   failure is logged to stderr (`ERR fabric ...`) and the exit code is unaffected.
 - The webapp serves `/api/series` (and the analytics built on it) and `/api/tick-gaps` from QuestDB when
-  `WEBAPP_RAW_SOURCE=questdb` and the window lies within 23 h; otherwise Kusto.
+  `WEBAPP_RAW_SOURCE=questdb` and the window lies within 47 h; otherwise Kusto.

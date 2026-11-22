@@ -1,15 +1,15 @@
-"""Shared pieces of phase P9 (docs/DATA_PLATFORM.md sections 3.3, 10, 11 D8): QuestDB becomes a <= 24 h hot store.
+"""Shared pieces of phase P9 (docs/DATA_PLATFORM.md sections 3.3, 10, 11 D8): QuestDB becomes a <= 48 h hot store.
 
-Used by qdb_retention (wall-clock backstop), qdb_recreate (one table -> PARTITION BY HOUR TTL 23 HOURS WAL) and
+Used by qdb_retention (wall-clock backstop), qdb_recreate (one table -> PARTITION BY HOUR TTL 47 HOURS WAL) and
 check_p9 (gate). Nothing here runs on import; every mutating statement goes through Admin.ddl, which a dry run
 refuses.
 
-Retention rule (D8). A partition may go once it ENDS at or before now - KEEP_H (23 h), i.e. it holds no row
-younger than 23 h. The drop is "ALTER TABLE t DROP PARTITION WHERE ts < X" with X = that boundary aligned to the
+Retention rule (D8, horizon 48 h by the owner decision of 2026-11-21; was 24 h). A partition may go once it ENDS at
+or before now - KEEP_H (47 h), i.e. it holds no row younger than 47 h. The drop is "ALTER TABLE t DROP PARTITION WHERE ts < X" with X = that boundary aligned to the
 table's partition unit, so the statement removes exactly the rows with ts < X (QuestDB compares X with the
-partition start, U5; an aligned X never cuts a partition). For HOUR partitions X = floor_hour(now - 23 h): the same
-partitions as "ts < dateadd('h', -24, now())". Readers that rely on "QuestDB holds the last 23 h completely"
-(webapp QUESTDB_HORIZON_HOURS, the ax5m-bn warm-up) therefore never lose a row they may ask for. On a coarser
+partition start, U5; an aligned X never cuts a partition). For HOUR partitions X = floor_hour(now - 47 h): the same
+partitions as "ts < dateadd('h', -48, now())". Readers that rely on "QuestDB holds the last 47 h completely"
+(webapp QUESTDB_HORIZON_HOURS, the bot warm-ups, research AUTO_FABRIC_AGE) therefore never lose a row they may ask for. On a coarser
 partitioning (DAY, MONTH: tables not recreated yet) the same rule simply keeps more.
 
 Fabric coverage (the interlock): before a partition is dropped its rows must be in Fabric. COVERAGE names the
@@ -28,8 +28,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-KEEP_H = 23                  # D8: every row younger than 23 h stays; whole partitions go after that
-TTL_H = 23                   # PARTITION BY HOUR TTL 23 HOURS
+# SINGLE SOURCE OF TRUTH of the QuestDB hot-store horizon. Components that cannot import dataplane (binance_collector,
+# the bot venv, research.common.fabric, webapp) keep their own constant that points here; the P9 gate and the
+# tests compare them.
+QDB_RETENTION_HOURS = 48     # QuestDB holds at most this much (age < 48 h: TTL + the backstop's partition rounding)
+TTL_H = QDB_RETENTION_HOURS - 1   # PARTITION BY HOUR TTL 47 HOURS: the TTL drops a partition once it ends 47 h ago
+KEEP_H = TTL_H               # D8: every row younger than 47 h stays; whole partitions go after that
 WRITER_UNIT = "dataplane-qdb-writer"
 TW_LOCK = "/run/lock/axioma-trade-warehouse.lock"     # the trade-warehouse cron's flock (deploy/axioma-trade-warehouse.cron)
 
@@ -37,7 +41,7 @@ AT_TABLES = ("at_run", "at_signal", "at_order", "at_fill", "at_trade", "at_risk_
              "at_bar", "at_schema_version")
 BN_TABLES = ("bn_book_ticker", "bn_agg_trade", "bn_depth_snapshot", "bn_book_l5", "bn_mark_price",
              "bn_collector_event")
-CT_TABLES = ("ct_depth", "ct_spot")              # P5 (created HOUR TTL 23 by the writer, rows.questdb.DDL)
+CT_TABLES = ("ct_depth", "ct_spot")              # P5 (created HOUR TTL 47 by the writer, rows.questdb.DDL)
 DP_TABLES = ("dp_gap", "dp_visibility", "dp_writer_event")
 
 # QuestDB table -> Fabric "schema.table" holding its rows permanently, or None (no copy needed: writer metrics).

@@ -7,8 +7,8 @@ rules, windows, alpha, SHA-256) are unchanged. Only where the loaders read their
 ## What changed in the loaders
 
 Before: `leadlag.questdb`, `binance_wide.ctick`, `binance_wide.live` read the local QuestDB over HTTP
-(`/exp`, `/exec`); `leadlag.kusto` read its parquet cache, then Kusto. QuestDB becomes a 24 h buffer in P9
-(`ct_tick` and every `bn_*` row older than 24 h disappear), so a run in January could no longer read
+(`/exp`, `/exec`); `leadlag.kusto` read its parquet cache, then Kusto. QuestDB becomes a 48 h buffer in P9 (24 h until 2026-11-21)
+(`ct_tick` and every `bn_*` row older than 48 h disappear), so a run in January could no longer read
 the confirmation window from it.
 
 After (`research/common/fabric.py`):

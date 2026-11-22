@@ -31,7 +31,7 @@ exit_mode = "taker"
 stop_k = 4.0               # stop = max(4 x per-5-minute sigma (Binance bar vol, relative) x cTrader mid,
                            # 3 x cTrader spread, broker min)
 grace_s = 2
-warmup_hours = 9           # the warm-up reads max(this, 150 bars x 5 min + 240 min) = 16.5 h; QuestDB keeps <= 23 h
+warmup_hours = 9           # the warm-up reads max(this, 150 bars x 5 min + 240 min) = 16.5 h; QuestDB keeps <= 47 h
 
 [risk]
 base_size_x_min = 2

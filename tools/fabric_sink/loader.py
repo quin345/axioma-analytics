@@ -158,7 +158,7 @@ class Loader:
         """Replace the slice in the target. Returns (status, rows_target). Retries transient errors.
 
         Sources with never_shrink (QuestDB tables) never replace a slice with FEWER rows than the target holds:
-        after P9 QuestDB keeps 23 h, so a slice planned at the retention edge (a partly evicted day, or a day
+        after P9 QuestDB keeps 47 h, so a slice planned at the retention edge (a partly evicted day, or a day
         the shipper filled but the load log never saw) would delete Fabric rows that exist nowhere else. Such a
         slice returns ("kept", rows in the target) without touching it or the load log."""
         n_src = tb.num_rows

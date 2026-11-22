@@ -3,7 +3,7 @@ DESIGN.md section 4, docs/DATA_PLATFORM.md P6).
 
 Since P5 the ctrader-collector@ units publish every depth event twice (SINK=both): Event Hub -> Kusto agg_dom
 (what kql_source reads) and the bus -> dataplane qdb-writer -> QuestDB ct_depth (rows.questdb.DDL: PARTITION
-BY HOUR, TTL 23 HOURS, DEDUP on (ts, account, symbol_id, event_seq); prices are the raw x 1e5 doubles of
+BY HOUR, TTL 47 HOURS, DEDUP on (ts, account, symbol_id, event_seq); prices are the raw x 1e5 doubles of
 agg_dom; ts = the event stamp = agg_dom.timestamp). This module builds the SAME 10 s buckets from ct_depth:
 
   per (symbol_id, 10 s bin of ts): best_bid / best_ask of the row with the greatest (ts, event_seq) and the
@@ -14,7 +14,7 @@ QuestDB bins the rows (count() and max(ts) per bin, joined back to the rows stam
 come back as several join rows and parse_buckets keeps the greatest event_seq. No last() (its order among
 equal timestamps is not guaranteed). One query per hour of history.
 
-Watermark: newest ts per stream (24 h lookback: QuestDB holds no more). The account horizon (oldest row of the
+Watermark: newest ts per stream (48 h lookback: QuestDB holds no more). The account horizon (oldest row of the
 account) is the start of what QuestDB can answer; buckets before it come from KQL ("auto") or are flagged as
 missing history (data_start_ms, "questdb").
 
@@ -48,8 +48,10 @@ log = logging.getLogger(__name__)
 SOURCE = "qdb"                     # Bucket.source of ct_depth buckets (exact)
 TABLE = "ct_depth"
 CHUNK_MS = 3_600_000               # one bucket query per hour of history
-WATERMARK_LOOKBACK_MS = 86_400_000  # ct_depth keeps <= 24 h
-RETENTION_H = 22.0                 # what a warm-up may count on: TTL 23 h minus a partition hour of slack
+# QuestDB's hot-store horizon is dataplane.p9.QDB_RETENTION_HOURS = 48 (TTL 47 HOURS, owner decision 2026-11-21). The
+# bot venv cannot import dataplane, so the numbers below are copies; dataplane/tests/test_p9.py keeps them in step.
+WATERMARK_LOOKBACK_MS = 48 * 3_600_000  # ct_depth keeps <= 48 h
+RETENTION_H = 46.0                 # what a warm-up may count on: TTL 47 h minus a partition hour of slack
 TTL_SLACK_MS = 3_600_000           # auto: near the TTL horizon the oldest hour goes to KQL (a partition may
                                    # be dropped while the warm-up reads it)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -333,7 +335,7 @@ def auto_blocking(qreader, kql_blocking: Callable, req: CtRequest, freshness_ms:
 
     1. QuestDB horizon H (oldest row of the account). split = the first whole bucket at/after H, plus
        TTL_SLACK_MS once H is the TTL horizon (older than RETENTION_H: its hour partition may be dropped while
-       we read). [split, to) comes from QuestDB, [from, split) from KQL (warm-up beyond QuestDB's 23 h).
+       we read). [split, to) comes from QuestDB, [from, split) from KQL (warm-up beyond QuestDB's 47 h).
     2. QuestDB failing (or empty for the account): the whole window from KQL, why "qdb_error: ...".
     3. A stream whose QuestDB part is stale (watermark < to - freshness) or has a gap > gap_max is also read
        from KQL, in the same KQL query. KQL replaces QuestDB for that stream only if it has a newer watermark

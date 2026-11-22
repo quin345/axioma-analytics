@@ -121,7 +121,9 @@ COLLECTOR_STALE_S = 120         # up to this -> warn; older (or none in 30 min) 
 SHIP_OK_S = 300                 # meta.ship_offset updated this recently -> ok
 SHIP_DOWN_S = 2 * 3600          # ... older than this -> down (between: warn)
 FABRIC_LAG_WARN_S, FABRIC_LAG_DOWN_S = 900, 2 * 3600   # newest shipped event older than this
-RETENTION_TARGET_S = 24 * 3600
+# QuestDB holds < 48 h (dataplane.p9.QDB_RETENTION_HOURS; the webapp does not import dataplane; TTL 47 h + the
+# backstop's partition rounding): an older oldest partition is a retention failure.
+RETENTION_TARGET_S = 48 * 3600
 # Until the retention job (P9) runs, a table above the target is `n/a` (known, not yet enforced);
 # flip to True after P9 so it turns into a warning.
 RETENTION_ENFORCED = True

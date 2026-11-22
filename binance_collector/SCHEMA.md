@@ -1,6 +1,6 @@
 # QuestDB schema (contract)
 
-All tables: `TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL` (since P9, decision D8: QuestDB keeps at most 24 h; history is in Fabric `market.*`), created idempotently at startup
+All tables: `TIMESTAMP(ts) PARTITION BY HOUR TTL 47 HOURS WAL` (since P9, decision D8: QuestDB keeps at most 48 h; history is in Fabric `market.*`), created idempotently at startup
 (`schema.py`). Timestamps are TIMESTAMP (microseconds, UTC). Three clocks everywhere:
 `ts` = exchange transaction time `T` (for bn_mark_price: event time `E`), `event_ts` =
 event time `E`, `recv_ts` = local `time.time_ns()` at message receipt, before JSON parse.
@@ -25,5 +25,5 @@ Semantics
 - bn_book_l5: a row only when any of the top-5 prices/quantities differs from the last emitted row of
   that symbol; the first row after every (re)sync is always emitted. Levels missing from a thin book are
   NULL. `mid = (bid_px_1 + ask_px_1)/2`; `microprice = (ask_px_1*bid_qty_1 + bid_px_1*ask_qty_1) / (bid_qty_1 + ask_qty_1)`.
-  `*_qty_sum_5` sum the top BOOK_LEVELS (default and maximum 5) levels. Created `PARTITION BY HOUR TTL 23 HOURS`.
+  `*_qty_sum_5` sum the top BOOK_LEVELS (default and maximum 5) levels. Created `PARTITION BY HOUR TTL 47 HOURS`.
 - bn_collector_event.kind: start, connect, disconnect, snapshot, resync, drift, stall, error.

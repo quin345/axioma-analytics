@@ -151,7 +151,7 @@ def test_widen_columns_only_widens_text():
 
 
 class QS(S):
-    never_shrink = True          # like QuestSource (P9: QuestDB keeps 23 h)
+    never_shrink = True          # like QuestSource (P9: QuestDB keeps 47 h)
 
 
 def test_never_shrink_keeps_a_fuller_target_untouched():

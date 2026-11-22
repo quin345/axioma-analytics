@@ -45,7 +45,7 @@ class Source:
 
 
 class QuestSource(Source):
-    # QuestDB is a 23 h hot store after P9 (TTL + qdb_retention): a slice that shrank was evicted, not deleted at
+    # QuestDB is a 48 h hot store after P9 (TTL + qdb_retention): a slice that shrank was evicted, not deleted at
     # the source, so the Fabric copy is the only one left and must never be replaced by fewer rows.
     never_shrink = True
 

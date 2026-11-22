@@ -12,9 +12,9 @@ Checks (all on by default; --checks counts,keys,lag to select):
           section 1). With a baseline window (e.g. the SINK=both days before the cutover) the gate is
           p50(window) - p50(baseline) <= --max-p50-increase-ms (50) for every stream in both windows.
           Also, informational: ingestion_time() - ts_recv (true receipt-to-Kusto lag), joined on eventSeq
-          for the rows that are in both stores (ct_depth keeps 23 h: TTL)
+          for the rows that are in both stores (ct_depth keeps 47 h: TTL)
 
-ct_depth has a 23 h TTL: a window older than that cannot be compared (the start is clipped to the oldest
+ct_depth has a 47 h TTL: a window older than that cannot be compared (the start is clipped to the oldest
 ct_depth row and a note is printed), so for the 48 h gate run this at least every 20 h, with --since.
 The window is [end - hours, end), end = now - --margin-s (300 s: Kusto ingestion lag) rounded down to a
 minute. Exit code 0 = all checks pass, 1 = a check failed, 2 = the check itself failed.
@@ -210,7 +210,7 @@ def run_checks(cfg, kql=None, db=None, now=None, out=print):
             if first != o:
                 first += timedelta(minutes=1)            # first whole minute in ct_depth
             if first > start:
-                out("note: %s starts at %s (TTL 23 h / bus start): window start moved from %s"
+                out("note: %s starts at %s (TTL 47 h / bus start): window start moved from %s"
                     % (cfg.table, oldest[0][0], iso(start)))
                 start = first
                 report["window"][0] = iso(start)

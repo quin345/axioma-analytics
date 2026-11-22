@@ -224,7 +224,7 @@ named `qdb_error`, `qdb_stale` and `qdb_gap`.
   one query per hour of history (16.5 h means 17 queries). A slot fetch covers about 10 minutes of buckets
   and takes 0.3–0.6 s.
 - **History start.** The bot asks QuestDB for the oldest row of the symbol (the collector start, later the
-  23 h TTL horizon). Bars whose 240 min window reaches before that row get a NaN POC, so no `z_poc` is
+  47 h TTL horizon). Bars whose 240 min window reaches before that row get a NaN POC, so no `z_poc` is
   computed from a truncated window.
 - **Spread guard.** The guard compares the live cTrader spread with the median of the **cTrader quotes'**
   per-slot spread medians over the last 48 slots (`autotrade/venue_spread.py`). The Binance bars' spread is
@@ -244,10 +244,10 @@ collectors fill since 2026-11-21 18:19 UTC (`SINK=both`: Kusto `agg_dom` unchang
 `ct_depth`). The rule is the same as `kql`: per bin, the book of the row with the greatest `(ts, event_seq)` and
 the row count. The gates are named `qdb_error`, `qdb_stale` and `qdb_gap`. DESIGN.md section 4 has the details.
 
-- **`questdb`**: `ct_depth` only. QuestDB keeps about 23 h, so this is refused for `ax1h` (34 h warm-up). Bars whose
+- **`questdb`**: `ct_depth` only. QuestDB keeps about 47 h, so a warm-up over 46 h is refused (ax1h needs 34 h and fits). Bars whose
   VAP window reaches before QuestDB's oldest row get a NaN POC.
-- **`auto`**: QuestDB for every slot. KQL only for the warm-up before QuestDB's oldest row (`ax30m`, `ax1h`, or
-  any bot in the first day after the cutover), and as a per-stream fallback when QuestDB errors, lags more than
+- **`auto`**: QuestDB for every slot. KQL only for the warm-up before QuestDB's oldest row (a warm-up longer than QuestDB holds, or
+  any bot in the first two days after the cutover), and as a per-stream fallback when QuestDB errors, lags more than
   `freshness_s` or has a gap that KQL fills. A switch is a `data_source` risk event (`qdb -> kql (qdb_stale)`,
   then `kql -> qdb`). Both stores down: `qdb_error`.
 - **`shadow = "questdb"`** (with `kql`): after each slot's decisions the bot reads the same window from `ct_depth`
@@ -465,7 +465,7 @@ per instance, when flat:
     journalctl -u ctrader-autotrade-1m -n 30 --no-pager      # "warm-up ... KQL buckets", no traceback
 
 The journal migrates to schema 3 at start (additive: table `data_parity`). Watch the parity daily (query above)
-and run `qdb-check --against-kql --hours 20` at least every 20 h (QuestDB keeps 23 h). Gate for step 2
+and run `qdb-check --against-kql --hours 44` at least every 44 h (QuestDB keeps 47 h). Gate for step 2
 (docs/DATA_PLATFORM.md P6): 100 % bucket parity for at least 3 trading days, covering a full XAUUSD session.
 `events`-only differences explained by Kusto duplicates are a KQL artefact, not a QuestDB miss. Also: no rise in
 skipped slots or `kql_error`, and `autotrade parity` drift unchanged.

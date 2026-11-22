@@ -194,7 +194,7 @@ def test_ddl_dedup_keys_and_layout():
     for name, keys in EXPECTED_KEYS.items():
         ddl = TABLES[name]
         assert f"DEDUP UPSERT KEYS({keys})" in ddl, name
-        part = "HOUR TTL 23 HOURS"          # every table since P9 (D8)
+        part = "HOUR TTL 47 HOURS"          # every table since P9 (D8)
         assert f"TIMESTAMP(ts) PARTITION BY {part} WAL" in ddl and ddl.startswith(f"CREATE TABLE IF NOT EXISTS {name} ")
     assert "DEDUP" not in TABLES["bn_collector_event"]
     assert "bn_depth_update" not in TABLES and "bn_book_l2" not in TABLES

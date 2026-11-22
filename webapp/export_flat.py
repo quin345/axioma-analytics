@@ -30,7 +30,7 @@ Usage (see docs/flat-export.md):
 
 Data platform (DATA_PLATFORM.md P7d), both off by default so the cron lines are unchanged:
     EXPORT_FLAT_SOURCE=kusto|questdb|fabric   (or --source) where the raw depth comes from: Kusto `agg_dom`
-        (default), QuestDB `ct_depth` (live, window within 23 h) or Fabric `market.ct_depth` (backfill)
+        (default), QuestDB `ct_depth` (live, window within 47 h) or Fabric `market.ct_depth` (backfill)
     EXPORT_FLAT_FABRIC=1                      (or --fabric) also upsert the rows into Fabric `bars.metrics_<tf>`;
         SQLite is written first and a Fabric failure is logged without failing the export
 """
@@ -401,7 +401,7 @@ def main(argv=None, reader=None, fabric_connect=None):
     parser.add_argument("--source", choices=("kusto", "questdb", "fabric"),
                         default=os.environ.get("EXPORT_FLAT_SOURCE", "").strip().lower() or "kusto",
                         help="raw depth source: kusto agg_dom (default, env EXPORT_FLAT_SOURCE), "
-                             "questdb ct_depth (live, <= 23 h) or fabric market.ct_depth (backfill)")
+                             "questdb ct_depth (live, <= 47 h) or fabric market.ct_depth (backfill)")
     parser.add_argument("--fabric", action="store_true",
                         default=os.environ.get("EXPORT_FLAT_FABRIC", "").strip().lower() in TRUE_VALUES,
                         help="also upsert the rows into Fabric bars.metrics_<tf> (env EXPORT_FLAT_FABRIC=1)")

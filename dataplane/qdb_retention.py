@@ -2,13 +2,14 @@
 
     python -m dataplane.qdb_retention [--dry-run] [--tables t1,t2] [--json]
     python -m dataplane.qdb_retention --drop-table bn_book_ticker_old [--unit hour|day] [--dry-run]
+    python -m dataplane.qdb_retention --set-ttl [--tables t1,t2] [--dry-run] [--json]
 
-Backstop (default mode). The tables are created PARTITION BY HOUR TTL 23 HOURS, but QuestDB evicts by TTL only when
+Backstop (default mode). The tables are created PARTITION BY HOUR TTL 47 HOURS (p9.QDB_RETENTION_HOURS = 48), but QuestDB evicts by TTL only when
 a commit is applied (U5): a table that receives no writes (at_* over a weekend, dp_gap, ct_* while the market is
 closed) keeps its old partitions. This job drops them by wall clock. For every table in the list:
 
-  X     = floor(now - 23 h) to the table's partition unit (HOUR: the same partitions as
-          ts < dateadd('h', -24, now())); every partition that starts before X ends at or before now - 23 h
+  X     = floor(now - 47 h) to the table's partition unit (HOUR: the same partitions as
+          ts < dateadd('h', -48, now())); every partition that starts before X ends at or before now - 47 h
   check = Fabric coverage of every hour that would go (p9.COVERAGE: market.* for the shipped bn_* / ct_*,
           trading.* for at_*, none for the writer's dp_* metrics): count(Fabric) >= count(QuestDB) per hour
   drop  = ALTER TABLE t DROP PARTITION WHERE ts < X     (WAL-safe; X is aligned, so exactly the rows ts < X go)
@@ -18,13 +19,19 @@ systemd unit shows failed; the others are still processed. Absent tables are ski
 Every drop is logged with the partitions, row counts and time range, and verified afterwards (oldest partition
 is at X or later). --dry-run runs every check (reads QuestDB and Fabric) and prints what it would drop.
 
+--set-ttl moves the live tables to the current horizon in place (no copy, no writer stop): for every listed table
+that exists, is PARTITION BY HOUR and does not already have TTL p9.TTL_H HOURS it runs
+"ALTER TABLE t SET TTL 47 HOURS" (QuestDB 10.1, also on WAL tables; takes effect at the next commit/housekeeping, the
+backstop covers idle tables). Idempotent: a table already at 47 HOURS is left alone. Used once when the horizon
+changes (D8: 24 h -> 48 h); new tables are created with the right TTL by the writers.
+
 --drop-table T drops a whole table that left the hot path: <t>_old after qdb_recreate, the P3 shadows bn_*_v2,
 the retired bn_depth_update / bn_book_l2, and ct_tick / ct_backfill_log (Fabric-only after P9). It first checks
 Fabric coverage of the table's whole range (--unit day for the large historical tables) and refuses live tables.
 For ct_tick / ct_backfill_log it holds the backfill cron's lock so the daily run cannot write in between.
 
 Configuration (env, overridden by the flags): QUESTDB_HTTP (http://127.0.0.1:9000), QDB_RETENTION_TABLES (comma
-list, default p9.RETENTION_TABLES), QDB_RETENTION_KEEP_H (23), QDB_RETENTION_COVERAGE (overrides,
+list, default p9.RETENTION_TABLES), QDB_RETENTION_KEEP_H (47), QDB_RETENTION_COVERAGE (overrides,
 'table=schema.table|none,...'). Fabric credentials come from the repo .env (never logged).
 Exit 0 ok, 1 a table was refused or failed, 2 the run itself failed.
 """
@@ -167,6 +174,62 @@ def run_backstop(db, fab, tables, now, keep_h=p9.KEEP_H, overrides=None, out=pri
     return report
 
 
+def set_ttl_table(db, table, ttl_h=p9.TTL_H, out=print) -> dict:
+    """ALTER TABLE t SET TTL <ttl_h> HOURS. Status: absent | not_hour | already | would_set | set | error."""
+    rep = dict(table=table, status="")
+    info = p9.table_info(db, table)
+    if info is None:
+        rep["status"] = "absent"
+        return rep
+    rep["ttl"] = f"{info['ttl_value']} {info['ttl_unit']}"
+    if info["partition"] != "HOUR":
+        rep["status"] = "not_hour"
+        out(f"{table}: partition {info['partition']}, not HOUR: left alone")
+        return rep
+    if p9.is_hour_ttl(info, ttl_h):
+        rep["status"] = "already"
+        out(f"{table}: already TTL {ttl_h} HOURS")
+        return rep
+    sql = f"ALTER TABLE {table} SET TTL {int(ttl_h)} HOURS"
+    rep["sql"] = sql
+    if db.dry_run:
+        rep["status"] = "would_set"
+        out(f"{table}: TTL {rep['ttl']} -> {ttl_h} HOURS")
+        out(f"  sql: {sql}")
+        return rep
+    try:
+        db.ddl(sql)
+        after = p9.table_info(db, table)
+        if not (after and after["ttl_value"] == ttl_h and after["ttl_unit"].startswith("HOUR")):
+            raise RuntimeError(f"TTL is {after and (after['ttl_value'], after['ttl_unit'])} after the ALTER")
+    except Exception as e:                         # noqa: BLE001 - reported per table
+        rep["status"] = "error"
+        rep["reason"] = f"{type(e).__name__}: {str(e)[:300]}"
+        out(f"{table}: SET TTL FAILED: {rep['reason']}")
+        return rep
+    rep["status"] = "set"
+    out(f"{table}: TTL {rep['ttl']} -> {ttl_h} HOURS")
+    return rep
+
+
+def run_set_ttl(db, tables, ttl_h=p9.TTL_H, out=print) -> dict:
+    report = dict(mode="set-ttl", ttl_h=ttl_h, dry_run=bool(db.dry_run), tables={})
+    for t in tables:
+        try:
+            rep = set_ttl_table(db, t, ttl_h, out)
+        except Exception as e:                     # noqa: BLE001 - one table must not stop the others
+            rep = dict(table=t, status="error", reason=f"{type(e).__name__}: {str(e)[:300]}")
+            out(f"{t}: FAILED: {rep['reason']}")
+        report["tables"][t] = rep
+    counts = {}
+    for r in report["tables"].values():
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    report["counts"] = counts
+    report["ok"] = not any(r["status"] == "error" for r in report["tables"].values())
+    out("summary: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + ("" if report["ok"] else "  -> FAIL"))
+    return report
+
+
 def droppable(table) -> bool:
     """Only tables that left the hot path may be dropped whole; never a live table of the retention list."""
     if table in p9.RETENTION_TABLES:
@@ -256,9 +319,11 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="run every check, print what would be dropped, change nothing")
     ap.add_argument("--tables", default=e.get("QDB_RETENTION_TABLES", ",".join(p9.RETENTION_TABLES)))
     ap.add_argument("--keep-h", type=float, default=float(e.get("QDB_RETENTION_KEEP_H", p9.KEEP_H)),
-                    help="rows younger than this always stay (D8: 23)")
+                    help="rows younger than this always stay (D8: 47)")
     ap.add_argument("--coverage", default=e.get("QDB_RETENTION_COVERAGE", ""),
                     help="overrides 'table=schema.table|none,...' of p9.COVERAGE")
+    ap.add_argument("--set-ttl", action="store_true",
+                    help=f"ALTER TABLE t SET TTL {p9.TTL_H} HOURS on every listed table (idempotent; with --dry-run only prints)")
     ap.add_argument("--drop-table", help="drop this retired table whole, after a Fabric coverage check")
     ap.add_argument("--unit", choices=("hour", "day"), help="--drop-table: coverage granularity (default hour; day "
                                                             "for ct_tick / ct_backfill_log)")
@@ -266,8 +331,9 @@ def main(argv=None) -> int:
     ap.add_argument("--questdb", default=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000"))
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    if a.keep_h < 23:
-        print("--keep-h below 23 would break the 23 h completeness readers rely on (D8)", file=sys.stderr)
+    if a.keep_h < p9.KEEP_H:
+        print(f"--keep-h below {p9.KEEP_H} would break the {p9.KEEP_H} h completeness readers rely on (D8)",
+              file=sys.stderr)
         return 2
     out = (lambda *_: None) if a.json else (lambda s: print(s, flush=True))
     db = p9.Admin(a.questdb, dry_run=a.dry_run, log=out)
@@ -275,7 +341,11 @@ def main(argv=None) -> int:
     try:
         overrides = p9.parse_coverage_overrides(a.coverage)
         now = p9.utcnow()
-        if a.drop_table:
+        if a.set_ttl:
+            out(f"qdb-retention --set-ttl {p9.TTL_H} HOURS{' (dry run)' if a.dry_run else ''}")
+            rep = run_set_ttl(db, p9.parse_tables(a.tables), p9.TTL_H, out)
+            ok = rep["ok"]
+        elif a.drop_table:
             rep = drop_table(db, fab, p9.parse_tables(a.drop_table)[0], a.unit, overrides, out, a.force_no_coverage)
             ok = rep["status"] in ("dropped", "would_drop", "absent")
         else:

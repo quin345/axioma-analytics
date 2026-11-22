@@ -6,6 +6,7 @@ for the P3 shadow tables.
 """
 import json
 
+from .. import p9
 from .ilp import Row
 
 
@@ -22,8 +23,8 @@ KEYS = {
     "ct_spot": ("ts", "account", "symbol_id", "seq"),
 }
 
-# DDL of the cTrader tables (created by the qdb-writer since P5). PARTITION BY HOUR + TTL 23 HOURS per
-# section 3.3 / D8: no row is older than 24 h relative to the newest row; ct_tick-style history lives in Fabric.
+# DDL of the cTrader tables (created by the qdb-writer since P5). PARTITION BY HOUR + TTL p9.TTL_H (47) HOURS per
+# section 3.3 / D8: no row is older than 48 h (p9.QDB_RETENTION_HOURS) relative to the newest row; ct_tick-style history lives in Fabric.
 DDL = {
     "ct_depth": (
         "CREATE TABLE IF NOT EXISTS ct_depth (ts TIMESTAMP, ts_recv TIMESTAMP, account SYMBOL, "
@@ -31,12 +32,12 @@ DDL = {
         "best_bid DOUBLE, best_ask DOUBLE, imbalance DOUBLE, imbalance_ratio DOUBLE, "
         "vwap_bid DOUBLE, vwap_ask DOUBLE, vwap_spread DOUBLE, rel_spread DOUBLE, "
         "rel_vwap_spread DOUBLE, valid BOOLEAN, bids VARCHAR, asks VARCHAR) "
-        "TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL "
+        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL "
         "DEDUP UPSERT KEYS(ts, account, symbol_id, event_seq)"),
     "ct_spot": (
         "CREATE TABLE IF NOT EXISTS ct_spot (ts TIMESTAMP, ts_recv TIMESTAMP, account SYMBOL, "
         "symbol_id SYMBOL, broker SYMBOL, seq LONG, bid DOUBLE, ask DOUBLE) "
-        "TIMESTAMP(ts) PARTITION BY HOUR TTL 23 HOURS WAL "
+        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL "
         "DEDUP UPSERT KEYS(ts, account, symbol_id, seq)"),
 }
 
