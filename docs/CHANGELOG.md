@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Bots restarted onto QuestDB
+- ax1m, ax5m, ax15m and ax30m restarted at 02:12:53 to 02:12:56 UTC on `source = "auto"` (each was flat first); ax1h was not flat within the helper's 90 min and is restarted separately when flat. Timestamps in `docs/DATA_SOURCE_TRANSITIONS.md`. XAUUSD warm-up retries until the market reopens (about 22:00 UTC).
+
 ### Migration plan written
 - Owner: this workstation is a prototype; plan a smooth transition. `docs/MIGRATION_PLAN.md`: phases (prepare, make the prototype reproducible from git, shadow run on the new host, per-bot cutover in the weekend window, DNS and cron, soak and decommission), six owner decisions (target, region, demo vs live, secrets, access, order), backups, monitoring, risks. Findings behind it: host-only config not in git (env files, systemd drop-ins, docker run lines, QuestDB config, nginx, certificate), an unpushed `data-mining-project` merge, Fabric trial ends about 2027-01-16. Nothing executed.
 
