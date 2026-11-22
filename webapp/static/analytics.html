@@ -172,10 +172,15 @@ function lastDay(idx) {
   return done.length ? done[done.length - 1] : null;
 }
 // "Trades: XAUUSD · BTCUSD" (+ the data venue of a Binance-signal instance); null when unknown
+// " @ icmarketssc (cTrader demo)": where the orders are executed; "" for reports written before the field
+function brokerText(o) {
+  if (!o || (!o.broker && !o.venue)) return "";
+  return " @ " + (o.broker ? o.broker + (o.venue ? " (" + o.venue + ")" : "") : o.venue);
+}
 function tradesLine(it, idx) {
   var syms = it.symbols || (idx && idx.symbols);
   if (!syms || !syms.length) return null;
-  var line = "Trades: " + syms.join(" · ");
+  var line = "Trades: " + syms.join(" · ") + brokerText(idx);
   var ds = idx && idx.data_symbols;
   if (ds) {
     var from = syms.filter(function (x) { return ds[x]; }).map(function (x) { return x + " from " + ds[x]; });
@@ -309,7 +314,7 @@ function renderDay(r) {
   var inst = instByName(m.instance);   // day files written before the symbols field: the instance's own list
   var daySyms = m.symbols || (inst && inst.symbols) || [];
   $("day-h").textContent = "Day · " + m.instance + " · " + m.date + " UTC" + (m.partial ? " (PARTIAL: until " + m.as_of + ")" : "") +
-    (daySyms.length ? " · trades " + daySyms.join(", ") : "");
+    (daySyms.length ? " · trades " + daySyms.join(", ") + brokerText(m.broker || m.venue ? m : inst && inst.index) : "");
   var runs = m.runs;
   box.appendChild(el("p", "Runs: " + runs.count + " (" + (runs.modes || []).join("/") + "), restarts " + runs.restarts +
     ". Excluded dry_run trades: " + s.excluded_dry_run_trades + ". Generated " + m.generated_at + ".", "note"));

@@ -497,7 +497,7 @@ def compute_day(conn, settings, day: date, now_ms: Optional[int] = None, kill: O
         "schema_version": SCHEMA_VERSION,
         "meta": {
             "instance": settings.instance_name, "timeframe": tf.key, "strategy": tf.poc_key,
-            "labels": sorted(settings.own_labels), **_symbol_fields(settings),
+            "labels": sorted(settings.own_labels), **_symbol_fields(settings, conn),
             "date": day.isoformat(), "generated_at": _iso(now_ms),
             "day_start": _iso(d0), "day_end": _iso(d1), "partial": partial,
             "as_of": _iso(upto - 1) if partial else None,
@@ -532,9 +532,25 @@ def compute_day(conn, settings, day: date, now_ms: Optional[int] = None, kill: O
 
 # ---- files ----
 
-def _symbol_fields(settings) -> dict:
-    """The symbols this instance trades; for a Binance-signal instance also where each one's data comes from."""
-    out = {"symbols": list(settings.symbols)}
+def _broker_field(conn) -> Optional[str]:
+    """Broker of the newest real (non-dry-run) run, 'demo/<name>' -> '<name>'; None when no run has connected."""
+    if conn is None:
+        return None
+    try:
+        rows = conn.execute("SELECT broker FROM runs WHERE broker IS NOT NULL ORDER BY run_id DESC").fetchall()
+    except Exception:
+        return None
+    for (b,) in rows:
+        env, _, name = str(b).partition("/")
+        if env == "demo" and name and name != "?":
+            return name
+    return None
+
+
+def _symbol_fields(settings, conn=None) -> dict:
+    """The symbols this instance trades and the broker they are traded at; for a Binance-signal instance also
+    where each one's data comes from."""
+    out = {"symbols": list(settings.symbols), "venue": "cTrader demo", "broker": _broker_field(conn)}
     if settings.data_source == "questdb_binance" and settings.data_binance_symbol:
         out["data_symbols"] = {s: f"{settings.data_binance_symbol} (Binance)" for s in settings.symbols}
     return out
@@ -580,7 +596,7 @@ def write_day(out_dir: Path, report: dict) -> Path:
     return path
 
 
-def write_index(out_dir: Path, settings, now_ms: int, kill: Optional[dict]) -> dict:
+def write_index(out_dir: Path, settings, now_ms: int, kill: Optional[dict], conn=None) -> dict:
     """Rebuild index.json from the day files present; latest.json = the newest completed day."""
     ensure_dir(out_dir)
     days, newest = [], None
@@ -599,7 +615,7 @@ def write_index(out_dir: Path, settings, now_ms: int, kill: Optional[dict]) -> d
     tf = _tf.of(settings)
     ref = RESEARCH_REFS.get(tf.key, {})
     index = {"schema_version": SCHEMA_VERSION, "instance": settings.instance_name, "timeframe": tf.key,
-             "strategy": tf.poc_key, "labels": sorted(settings.own_labels), **_symbol_fields(settings),
+             "strategy": tf.poc_key, "labels": sorted(settings.own_labels), **_symbol_fields(settings, conn),
              "generated_at": _iso(now_ms),
              "research_taker_net_bp": ref.get("taker_net_bps"),
              "first_day": days[0]["date"] if days else None, "latest": newest["meta"]["date"] if newest else None,
@@ -643,7 +659,7 @@ def run(conn, settings, out_dir: Path, days: list[date], now_ms: int, write: boo
             write_day(out_dir, rep)
         out.append(rep)
     if write and days:
-        write_index(out_dir, settings, now_ms, kill)
+        write_index(out_dir, settings, now_ms, kill, conn)
     return out
 
 
