@@ -22,7 +22,7 @@ head -c 48 /dev/urandom | base64 > /etc/axioma/admin_session.key
 #     /admin/status fetches http://127.0.0.1:8000/api/status with this value as X-Status-Proxy
 install -o root -g axioma -m 0640 /dev/null /etc/axioma/status_proxy.key
 head -c 32 /dev/urandom | base64 > /etc/axioma/status_proxy.key
-# the web app (gunicorn "axioma") runs as root and reads it too; restart axioma and axioma-admin afterwards
+# the web app (gunicorn "axioma", user axioma) reads it too via the group; restart axioma and axioma-admin afterwards
 
 # 4. admin account (prompts for the password; file ends up 0640 root:axioma)
 cd /root/axioma-analytics && venv/bin/python -m admin_app.setpass --user NAME
