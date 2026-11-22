@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Access token expiry recorded
+- Owner added `access_token_expires_in=2628000` (seconds, about 30.4 days) to `ctrader_autotrade/.env` and to both live collector env files. Stored only; no code reads it yet. Use it to schedule a refresh before the token expires.
+
 ### Refresh token for the live collectors
 - Owner added `refresh_token` to `ctrader_autotrade/.env` (name matches the autotrade config). Copied the same line into `/etc/ctrader-collector/icmarketssc-48449283-{BTCUSD,XAUUSD}.env` (mode 0600). The collector does not read it yet; the units were not restarted. Values are not recorded here.
 - Owner decision: the live collectors stay alongside the demo ones; the webapp filter to account 48449283 is deferred.
