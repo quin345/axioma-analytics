@@ -13,6 +13,7 @@ import hmac
 import logging
 import os
 import secrets
+import subprocess
 import time
 from datetime import datetime, timezone
 from functools import wraps
@@ -20,7 +21,7 @@ from functools import wraps
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
 
-from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, token_store
+from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, instances, token_store
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -54,7 +55,7 @@ DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrade
 {% for c, s, migrated in stores %}<tr><td>{{ c }}</td>
 {% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
-<p><a href="/admin/status">System status</a></p>
+<p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
 <table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
@@ -62,6 +63,49 @@ RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Con
 <td>accounts/{{ a.account_id }}.json</td><td>{{ a.expires_at }}</td><td>{{ a.days_left }}</td></tr>{% endfor %}</table>
 {% else %}<h1>Connection failed</h1><p>The authorization could not be completed. Start again from the dashboard.</p>{% endif %}
 <p><a href="/admin/">Back to the dashboard</a></p>""")
+_WIDE = _PAGE.replace("max-width:48rem", "max-width:84rem")
+INSTANCES_HTML = _WIDE.replace("{% block b %}{% endblock %}", """<h1>Autotrade instances</h1>
+<p>Counts are the bot's own view from its journal (last state per symbol). Delete also asks the broker.
+Pause: no new entries, open positions still exit on schedule.</p>
+<table border="1" cellpadding="5"><tr><th>Name</th><th>TF</th><th>Symbols</th><th>Signal source</th><th>Host / account</th>
+<th>Unit</th><th>Paused</th><th>Open trades</th><th>Pending orders</th><th>Actions</th></tr>
+{% for i in rows %}<tr>
+<td>{{ i.name }}<br><small>{{ i.config }}</small></td><td>{{ i.timeframe }}</td><td>{{ i.symbols }}</td><td>{{ i.source }}</td>
+<td>{% if i.live %}<b style="color:#b00">LIVE</b> {% endif %}{{ i.host }}<br><small>account {{ i.account_id if i.account_id is not none else "-" }}</small></td>
+<td>{{ i.unit }}<br><small>{{ i.active }}/{{ i.sub }}, {{ i.unit_file }}{% if i.killed %}, KILL present{% endif %}</small></td>
+<td>{{ "yes" if i.paused else "no" }}</td>
+<td>{{ i.open_positions if i.journal_ok else "?" }}</td><td>{{ i.pending_orders if i.journal_ok else "?" }}</td>
+<td>
+<form method="post" action="/admin/instances/{{ i.name }}/{{ 'resume' if i.paused else 'pause' }}" style="display:inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button>{{ "Resume" if i.paused else "Pause" }}</button></form>
+<form method="post" action="/admin/instances/{{ i.name }}/flatten" style="display:inline"
+ onsubmit="return confirm('Flatten {{ i.name }}: closes {{ i.open_positions if i.journal_ok else 'all' }} positions and cancels {{ i.pending_orders if i.journal_ok else 'all' }} pending orders{{ ' (the running bot is stopped and started again)' if i.running else '' }}.')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button>Flatten</button></form>
+{% if i.running %}
+<form method="post" action="/admin/instances/{{ i.name }}/stop" style="display:inline-block;border:1px solid #ccc;padding:2px">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if (i.open_positions or i.pending_orders) or not i.journal_ok %}
+{% for key, label in stop_labels.items() %}<label><input type="radio" name="orders" value="{{ key }}"{% if key == "leave" %} checked{% endif %}> {{ label }}</label><br>{% endfor %}
+{% else %}<input type="hidden" name="orders" value="leave">{% endif %}
+<button>Stop</button></form>
+{% endif %}
+{% if i.delete_block %}<button disabled title="{{ i.delete_block }}">Delete</button> <small>{{ i.delete_block }}</small>
+{% else %}<a href="/admin/instances/{{ i.name }}/delete"><button>Delete</button></a>{% endif %}
+</td></tr>{% endfor %}</table>
+{% if not rows %}<p>No instances found.</p>{% endif %}
+<p><a href="/admin/">Back to the dashboard</a></p>""")
+DELETE_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Delete instance {{ i.name }}</h1>
+<p>This disables {{ i.unit }} and moves its unit file, {{ i.config }}, its state dir (journal) and its log dir
+into /root/axioma-archive/{{ i.name }}-&lt;UTC time&gt;/. Nothing is destroyed. The helper refuses while the bot runs or
+while the broker shows open positions or pending orders of this instance.</p>
+<form method="post" action="/admin/instances/{{ i.name }}/delete">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<p>Type the instance name to confirm: <input name="confirm_name" autocomplete="off" required></p>
+<button>Delete {{ i.name }}</button></form>
+<p><a href="/admin/instances">Cancel</a></p>""")
+ACTION_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>{{ action }} {{ name }}: {{ "done" if ok else "not done" }}</h1>
+<p>{{ outcome }}</p>
+<p><a href="/admin/instances">Back to the instances</a></p>""")
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -78,6 +122,10 @@ def create_app(config: dict | None = None) -> Flask:
         "status_secret": None,
         "status_http": None,
         "status_url": STATUS_UPSTREAM,
+        "instances_ct_dir": None,     # default: the helper's CT_DIR (ctrader_autotrade of the main checkout)
+        "instances_unit_dir": None,   # default: /etc/systemd/system
+        "systemctl_run": None,        # subprocess.run stand-in for systemctl show (tests)
+        "helper_run": None,           # subprocess.run stand-in for the sudo helper (tests)
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -252,6 +300,67 @@ def create_app(config: dict | None = None) -> Flask:
 
     for c in token_store.CONSUMERS:
         make_flow(c)
+
+    # ---- autotrade instances (actions via the root helper, instances.py) ----
+
+    def csrf_token() -> str:
+        tok = session.get("csrf")
+        if not tok:
+            tok = session["csrf"] = secrets.token_urlsafe(32)
+        return tok
+
+    def csrf_ok() -> bool:
+        want = session.get("csrf") or ""
+        got = request.form.get("csrf", "")
+        return bool(want) and hmac.compare_digest(want, got)
+
+    def instance_rows():
+        return instances.list_instances(cfg["instances_ct_dir"], cfg["instances_unit_dir"],
+                                        cfg["systemctl_run"] or subprocess.run)
+
+    def find_row(name: str):
+        return next((r for r in instance_rows() if r["name"] == name), None)
+
+    @app.get("/admin/instances")
+    @login_required
+    def instances_page():
+        return render_template_string(INSTANCES_HTML, rows=instance_rows(), csrf=csrf_token(),
+                                      stop_labels=instances.STOP_LABELS)
+
+    @app.get("/admin/instances/<name>/delete")
+    @login_required
+    def instance_delete_confirm(name):
+        row = find_row(name)
+        if row is None:
+            abort(404)
+        if row["delete_block"]:
+            return render_template_string(ACTION_HTML, action="delete", name=name, ok=False,
+                                          outcome=f"blocked: {row['delete_block']}"), 409
+        return render_template_string(DELETE_HTML, i=row, csrf=csrf_token())
+
+    @app.post("/admin/instances/<name>/<action>")
+    @login_required
+    def instance_action(name, action):
+        if not csrf_ok():
+            log.warning("instance action rejected: bad csrf")
+            abort(403)
+        if action not in instances.POST_ACTIONS:
+            abort(404)
+        row = find_row(name)
+        if row is None:
+            abort(404)
+        option = None
+        if action == "stop":
+            option = request.form.get("orders", "leave")
+            if option not in instances.STOP_OPTIONS:
+                abort(400)
+        if action == "delete" and request.form.get("confirm_name", "") != name:
+            return render_template_string(ACTION_HTML, action=action, name=name, ok=False,
+                                          outcome="not confirmed: the typed name does not match"), 400
+        argv = instances.helper_argv(action, name, option)
+        ok, outcome = instances.run_helper(argv, cfg["helper_run"] or subprocess.run)
+        log.info("instance action=%s instance=%s ok=%s", action, name, ok)
+        return render_template_string(ACTION_HTML, action=action, name=name, ok=ok, outcome=outcome)
 
     @app.get("/")
     def root():
