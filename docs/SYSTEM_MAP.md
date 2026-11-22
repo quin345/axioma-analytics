@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 02:40 UTC
+Last updated: 2026-11-22 03:10 UTC
 
 ---
 
@@ -25,7 +25,7 @@ flowchart LR
   KQL -->|10 s buckets| BOT[autotrade instances<br/>ax1m · ax5m · ax15m · ax30m · ax1h]
   BOT -->|orders| DEMO
   BOT --> JRN[(journals<br/>state/*/autotrade.db)]
-  JRN -->|trades-report cron| REP[reports/*.json] --> WEB[webapp /analytics /status]
+  JRN -->|trades-report cron, now with symbols| REP[reports/*.json] --> WEB[webapp /analytics /status]
   SQL --> RES[research/]
   QDB --> RES
   KQL --> RES

@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Trades analytics shows each instance's symbols
+- Owner asked which symbols each auto-trade instance trades. Instance cards and the day-view header now list them (ax5m-bn also notes its BTCUSD signal data comes from Binance BTCUSDT). `autotrade trades-report` writes `symbols` (and `data_symbols`) into the index and day reports; `/api/analytics` falls back to reading `ctrader_autotrade/config*.toml` for reports written earlier (`symbols_source` = `report` or `config`). Merged 4f8b261; `axioma` restarted. Not yet viewed in a browser (no working Chromium libs in the worker); API output checked.
+
 ### Operations runbook
 - Owner asked for instructions to add symbols to the Binance and cTrader collectors, switch a bot off and change a bot's symbol. Written as `docs/OPERATIONS.md` from the live unit and config files.
 
