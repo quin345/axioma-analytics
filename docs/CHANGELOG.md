@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Strategy catalog and deploy page; per-account tokens live
+- Per-account token store migrated (07:35 UTC): `/etc/axioma/tokens/accounts/48664595.json` (demo, login 10112539) and `48449283.json` (live, login 6176637). The account-listing call worked against the real cTrader server. One daily `token-refresh-accounts.timer` replaces the two per-consumer timers (disabled).
+- All seven bots now run the stop-mode code. The last one, ax1m-bn, was restarted flat at 07:59:22 UTC.
+- Merged `feat/catalog-deploy`. Autotrade `[execution] account = "<id>"` takes the account and its token pair from the account store (the app credentials still come from `.env`). Before calling the refresh endpoint, the bot re-reads the file under its lock, so it never fights the daily timer. Existing configs have no `[execution]` table and are unchanged.
+- **Live trading is not supported by the bot** (demo-only handshake; DemoBroker sends only on a verified demo account). A live account is refused as an execution account, but can still be a signal source.
+- Admin `/admin/catalog` lists strategy templates (`deploy/catalog/*.toml`). `/admin/deploy` builds an instance: name, execution account, symbols, and a signal source per symbol (Binance, or a collected cTrader stream). It shows a TOML preview, then on confirmation the helper action `deploy` validates the config (`autotrade check`), writes the config and unit, runs `probe --require-symbols`, and rolls back if that fails. Then it enables and starts the bot.
+- Installed: helper re-installed, `ctrader_autotrade/staging` (axioma, 0750), `axioma-admin` restarted. Tests: admin 113 pass; autotrade 530 passed, with the 2 known failures.
+
 ### Instance controls installed (admin page)
 - Installed with owner approval: `/usr/local/sbin/autotrade-ctl` (root copy of `ctrader_autotrade/ops/autotrade_ctl.py`), `/etc/sudoers.d/axioma-autotrade-ctl` (one line, user axioma may run only that helper), `/root/axioma-archive` (0700), `axioma-admin.service` (NoNewPrivileges removed for sudo; ReadWritePaths for the helper; gunicorn timeout 90 s), nginx `proxy_read_timeout 90s`. Smoke test `delete-check ax1h` refused as expected (running).
 - Restarted flat bots onto the stop-mode code: ax1m 07:27:45, ax30m 07:28:14, ax1h 07:28:41 UTC (journals showed IDLE for every symbol). ax5m, ax15m, ax5m-bn and ax1m-bn had open positions: a watcher (`restart_when_flat.sh`) restarts each one once flat, up to 48 h.
