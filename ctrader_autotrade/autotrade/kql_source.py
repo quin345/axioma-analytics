@@ -300,8 +300,9 @@ class KqlSource:
         self.calls = 0
 
     @classmethod
-    def from_settings(cls, settings, reactor=None) -> "KqlSource":
-        acct = settings.secrets.account_id if settings.secrets else None
+    def from_settings(cls, settings, reactor=None, account=None) -> "KqlSource":
+        """account: the collection account ([signal] venue = "ctrader"); default the .env (execution) account."""
+        acct = account if account is not None else (settings.secrets.account_id if settings.secrets else None)
         if acct is None:
             raise KqlError("no account id")
         return cls(str(acct), config_fn=lambda: load_kql_config(settings.data_env_path()),

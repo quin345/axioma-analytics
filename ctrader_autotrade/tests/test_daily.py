@@ -417,6 +417,32 @@ def test_binance_instance_reports_its_data_venue(tmp_path):
     a.j.close()
 
 
+def test_binance_instance_two_symbols_reports_each_data_symbol(tmp_path):
+    a = Jr(tmp_path, "ax5m-bn", "5m")
+    a.settings.symbols = ["BTCUSD", "ETHUSD"]
+    a.settings.data_source = "questdb_binance"
+    a.settings.data_binance_symbols = {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
+    a.run(RunMode.DEMO, D0, D0 + DAY)
+    r = day(a)
+    assert r["meta"]["data_symbols"] == {"BTCUSD": "BTCUSDT (Binance)", "ETHUSD": "ETHUSDT (Binance)"}
+    a.j.close()
+
+
+def test_signal_table_reports_data_symbols_and_signal_accounts(tmp_path):
+    a = Jr(tmp_path, "ax5m-bn", "5m")
+    a.settings.symbols = ["BTCUSD", "XAUUSD"]
+    a.settings.data_source = "kql"
+    a.settings.signal = {"BTCUSD": {"venue": "binance", "symbol": "BTCUSDT"},
+                         "XAUUSD": {"venue": "ctrader", "account": "48664595", "symbol_id": 41}}
+    a.run(RunMode.DEMO, D0, D0 + DAY)
+    m = day(a)["meta"]
+    assert m["data_symbols"] == {"BTCUSD": "BTCUSDT (Binance)", "XAUUSD": "symbolId 41 (cTrader 48664595)"}
+    assert m["signal_accounts"] == {"BTCUSD": "binance", "XAUUSD": "48664595"}
+    idx = daily.write_index(tmp_path / "rep", a.settings, NOW, None)
+    assert idx["signal_accounts"] == m["signal_accounts"]
+    a.j.close()
+
+
 def test_broker_field_from_newest_real_run():
     import sqlite3
     c = sqlite3.connect(":memory:")

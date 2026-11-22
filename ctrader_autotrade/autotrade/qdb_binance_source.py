@@ -21,6 +21,11 @@ not guaranteed, DATA_PLATFORM 3.4).
 Watermark: the newest `ts` of the symbol (no upper bound). A row stamped at/after the slot end proves every row
 before it is in: one collector process writes one symbol in receive order (one WAL writer).
 
+Several symbols: an instance with [data] binance_symbols = {BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT"} reads each
+cTrader symbolId from its own Binance symbol (one set of queries per symbol, run in parallel worker threads); the
+result is one QdbFetch with buckets and watermark per symbolId, so the runner's per-symbol freshness and gap gates
+apply unchanged.
+
 Network I/O (HTTP /exec, blocking) runs in the reactor thread pool; tests inject a reader. No credentials.
 """
 from __future__ import annotations
@@ -180,7 +185,8 @@ def reference_rows(request: QdbRequest, events: Iterable[Mapping]) -> list[Bucke
 @dataclass
 class QdbFetch(KqlFetch):
     """KqlFetch (buckets, watermark per symbolId) plus the oldest row QuestDB still holds for the symbol."""
-    data_start_ms: Optional[int] = None
+    data_start_ms: Optional[int] = None      # several symbols: the latest of the symbols' starts (conservative)
+    accounts: dict = field(default_factory=dict)   # symbolId -> "binance:<SYMBOL>" (log label per stream)
 
 
 # ---- access ------------------------------------------------------------------------------------
@@ -227,14 +233,17 @@ def _thread(fn, *args):
 class QdbBinanceSource:
     """fetch(symbol_ids, from_ms, to_ms) -> Deferred[QdbFetch], the KqlSource interface.
 
-    One instance maps ONE Binance symbol to ONE cTrader symbolId (config: symbols = [<one>],
-    data.binance_symbol). Failures (network, QuestDB error, timeout) fail the Deferred."""
+    One Binance symbol per cTrader symbolId. Single-symbol form (data.binance_symbol): `symbol` serves the one
+    id asked for. Multi-symbol form (data.binance_symbols): `by_id` maps each cTrader symbolId to its Binance
+    symbol. Failures (network, QuestDB error, timeout) of any symbol fail the Deferred."""
 
     name = "qdb"
 
-    def __init__(self, symbol: str, url: str = "http://127.0.0.1:9000", reader=None, timeout_s: float = 10.0,
-                 reactor=None, defer_fn: Callable = _thread):
+    def __init__(self, symbol: Optional[str] = None, url: str = "http://127.0.0.1:9000", reader=None,
+                 timeout_s: float = 10.0, reactor=None, defer_fn: Callable = _thread,
+                 by_id: Optional[Mapping[int, str]] = None):
         self.symbol = symbol
+        self.by_id = {int(k): v for k, v in by_id.items()} if by_id else None
         self._reader = reader or QuestDBReader(url, timeout_s)
         self.timeout_s = timeout_s
         self._reactor = reactor
@@ -242,20 +251,56 @@ class QdbBinanceSource:
         self.calls = 0
 
     @classmethod
-    def from_settings(cls, settings, reactor=None) -> "QdbBinanceSource":
+    def from_settings(cls, settings, reactor=None, names: Optional[Mapping[int, str]] = None) -> "QdbBinanceSource":
+        """names: symbolId -> cTrader symbol name (the runner's resolved specs); needed for binance_symbols."""
+        by_id = None
+        if settings.data_binance_symbols:
+            m = settings.binance_map()
+            by_id = {int(sid): m[n] for sid, n in (names or {}).items() if n in m}
         return cls(settings.data_binance_symbol, settings.data_qdb_url, timeout_s=settings.data_timeout_s,
-                   reactor=reactor)
+                   reactor=reactor, by_id=by_id)
 
     def fetch(self, symbol_ids, from_ms: int, to_ms: int, timeout_s: Optional[float] = None) -> defer.Deferred:
         self.calls += 1
         ids = tuple(sorted(int(s) for s in symbol_ids))
-        if len(ids) != 1:
-            return defer.fail(QdbError(f"questdb_binance maps one Binance symbol to one cTrader symbol, got {ids}"))
+        if self.by_id is None:
+            if len(ids) != 1 or not self.symbol:
+                return defer.fail(QdbError(f"questdb_binance maps one Binance symbol to one cTrader symbol, "
+                                           f"got {ids}"))
+            pairs = [(ids[0], self.symbol)]
+        else:
+            missing = [i for i in ids if i not in self.by_id]
+            if missing or not ids:
+                return defer.fail(QdbError(f"questdb_binance has no Binance symbol for symbolId {missing or ids}"))
+            pairs = [(i, self.by_id[i]) for i in ids]
         from_ms = int(from_ms) - int(from_ms) % BUCKET_MS
-        req = QdbRequest(self.symbol, ids, from_ms, int(to_ms))
+        reqs = [QdbRequest(b, (i,), from_ms, int(to_ms)) for i, b in pairs]
         t = self.timeout_s if timeout_s is None else timeout_s
-        d = defer.maybeDeferred(self._defer, fetch_blocking, self._reader, req, t)
+        ds = [defer.maybeDeferred(self._defer, fetch_blocking, self._reader, r, t) for r in reqs]
+        d = defer.gatherResults(ds, consumeErrors=True) if len(ds) > 1 else ds[0].addCallback(lambda r: [r])
+        d.addErrback(_unwrap)
+        d.addCallback(_merge, reqs[0])
         if self._reactor is not None and t and not d.called:
-            # the whole fetch (hour chunks + watermark): one timeout per chunk plus one
-            d.addTimeout(t * (len(req.chunks()) + 2), self._reactor)
+            # the whole fetch (hour chunks + watermark): one timeout per chunk plus one (symbols run in parallel)
+            d.addTimeout(t * (len(reqs[0].chunks()) + 2), self._reactor)
         return d
+
+
+def _unwrap(f):
+    if f.check(defer.FirstError):
+        return f.value.subFailure
+    return f
+
+
+def _merge(fetches: list, first_req: QdbRequest) -> QdbFetch:
+    if len(fetches) == 1:
+        out = fetches[0]
+        out.accounts = {out.request.symbol_ids[0]: out.request.account}
+        return out
+    buckets, wm, accounts, starts = {}, {}, {}, []
+    for f in fetches:
+        sid = f.request.symbol_ids[0]
+        buckets[sid], wm[sid], accounts[sid] = f.buckets[sid], f.watermark[sid], f.request.account
+        if f.data_start_ms is not None:
+            starts.append(f.data_start_ms)
+    return QdbFetch(first_req, buckets, wm, max(starts) if starts else None, accounts)

@@ -549,10 +549,20 @@ def _broker_field(conn) -> Optional[str]:
 
 def _symbol_fields(settings, conn=None) -> dict:
     """The symbols this instance trades and the broker they are traded at; for a Binance-signal instance also
-    where each one's data comes from."""
+    where each one's data comes from (signal_accounts: the collection account, or "binance", per symbol; only with
+    a [signal] table)."""
     out = {"symbols": list(settings.symbols), "venue": "cTrader demo", "broker": _broker_field(conn)}
-    if settings.data_source == "questdb_binance" and settings.data_binance_symbol:
-        out["data_symbols"] = {s: f"{settings.data_binance_symbol} (Binance)" for s in settings.symbols}
+    if settings.signal is not None:
+        ds, acc = {}, {}
+        for c in settings.symbols:
+            e = settings.signal[c]
+            if e["venue"] == "binance":
+                ds[c], acc[c] = f"{e['symbol']} (Binance)", "binance"
+            else:
+                ds[c], acc[c] = f"symbolId {e['symbol_id']} (cTrader {e['account']})", e["account"]
+        out["data_symbols"], out["signal_accounts"] = ds, acc
+    elif settings.data_source == "questdb_binance" and (settings.data_binance_symbol or settings.data_binance_symbols):
+        out["data_symbols"] = {c: f"{b} (Binance)" for c, b in settings.binance_map().items()}
     return out
 
 

@@ -155,8 +155,10 @@ class Settings:
     data_freshness_s: float = 15.0   # data up to slot_end - this is still tradable when KQL lags
     data_gap_max_s: float = 60.0     # longer stretch without a bucket in an open session = gap (no entries)
     # "questdb_binance": signal buckets from the local QuestDB Binance tables (qdb_binance_source.py); the
-    # instance trades exactly one cTrader symbol (symbols = [<one>]) and data_binance_symbol is its signal feed
+    # one cTrader symbol: symbols = [<one>] and data_binance_symbol is its signal feed; several: data_binance_symbols
+    # maps EACH cTrader symbol of `symbols` to its own Binance symbol (the two keys are mutually exclusive)
     data_binance_symbol: Optional[str] = None   # e.g. "BTCUSDT" (USD-M futures, binance-collector@BTCUSDT)
+    data_binance_symbols: Optional[dict] = None  # e.g. {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
     data_qdb_url: str = "http://127.0.0.1:9000"  # QuestDB HTTP endpoint (/exec), read-only queries
     # shadow = "questdb" (source = "kql" only): each slot also reads the same buckets from QuestDB ct_depth and
     # journals the parity (journal table data_parity); decisions never use them. None = off.
@@ -176,6 +178,29 @@ class Settings:
     log_dir: str = "logs"
     allow_live_host: bool = False
     secrets: Optional[Secrets] = field(default=None, repr=False)
+    # [signal]: where each TRADED symbol's signal comes from, independent of the execution account in .env:
+    #   BTCUSD = { venue = "binance", symbol = "BTCUSDT" }                       (QuestDB bn_* tables)
+    #   XAUUSD = { venue = "ctrader", account = "48664595", symbol_id = 41 }     (collected cTrader account)
+    # None = no [signal] table: the signal account is the .env account and the symbol ids are the traded ones.
+    signal: Optional[dict] = None
+
+    def has_binance_signal(self) -> bool:
+        """Any symbol whose signal bars come from Binance (data.source questdb_binance or a [signal] entry)."""
+        if self.signal is not None:
+            return any(e.get("venue") == "binance" for e in self.signal.values())
+        return self.data_source == "questdb_binance"
+
+    def signal_ctrader(self) -> dict:
+        """[signal] entries with venue = "ctrader": {traded symbol: {"account": str, "symbol_id": int}}."""
+        return {c: e for c, e in (self.signal or {}).items() if e.get("venue") == "ctrader"}
+
+    def binance_map(self) -> dict:
+        """{cTrader symbol: Binance symbol} for every entry of `symbols` ({} when no Binance feed is configured)."""
+        if self.signal is not None:
+            return {c: e["symbol"] for c, e in self.signal.items() if e.get("venue") == "binance"}
+        if self.data_binance_symbols:
+            return {c: self.data_binance_symbols[c] for c in self.symbols}
+        return {self.symbols[0]: self.data_binance_symbol} if self.data_binance_symbol and self.symbols else {}
 
     @property
     def is_default_instance(self) -> bool:
@@ -228,7 +253,7 @@ def _flatten(d: Mapping[str, Any]) -> dict[str, Any]:
     for k, v in d.items():
         if isinstance(v, dict) and k in ("kill", "data", "instance"):
             out.update({f"{k}_{kk}": vv for kk, vv in v.items()})
-        elif isinstance(v, dict) and k != "aliases":
+        elif isinstance(v, dict) and k not in ("aliases", "signal"):
             out.update(v)
         else:
             out[k] = v
@@ -270,6 +295,57 @@ def _validate_instance(s: Settings) -> None:
                               f"(e.g. state/{s.instance_name} and logs/{s.instance_name})")
 
 
+def _validate_signal(s: Settings) -> None:
+    """[signal]: one entry per traded symbol, venue "binance" (symbol) or "ctrader" (account, symbol_id)."""
+    import re as _re
+    sig = s.signal
+    if not isinstance(sig, dict) or not sig:
+        raise ConfigError("[signal] must be a table with one entry per symbols entry")
+    if s.data_binance_symbol is not None or s.data_binance_symbols is not None:
+        raise ConfigError("[signal] replaces data.binance_symbol / data.binance_symbols: use only one of them")
+    if not isinstance(s.symbols, list) or not s.symbols:
+        raise ConfigError("[signal] needs a non-empty symbols list")
+    for c in s.symbols:
+        if c not in sig:
+            raise ConfigError(f"[signal] has no entry for symbols entry {c!r}")
+    extra = sorted(set(sig) - set(s.symbols))
+    if extra:
+        raise ConfigError(f"[signal] has entries that are not in symbols: {extra}")
+    for c, e in sig.items():
+        if not isinstance(e, dict):
+            raise ConfigError(f"[signal] {c} must be an inline table, e.g. "
+                              f"{{ venue = \"binance\", symbol = \"BTCUSDT\" }}")
+        v = e.get("venue")
+        if v == "binance":
+            want = {"venue", "symbol"}
+            if not isinstance(e.get("symbol"), str) or not _re.match(r"^[A-Z0-9]{2,20}$", e["symbol"]):
+                raise ConfigError(f"[signal] {c}: symbol must be a Binance symbol like \"BTCUSDT\", "
+                                  f"got {e.get('symbol')!r}")
+        elif v == "ctrader":
+            want = {"venue", "account", "symbol_id"}
+            a = e.get("account")
+            if isinstance(a, int) and not isinstance(a, bool) and a > 0:
+                e["account"] = a = str(a)
+            if not isinstance(a, str) or not _re.match(r"^[0-9]{1,18}$", a):
+                raise ConfigError(f"[signal] {c}: account must be the collection account id (digits), got {a!r}")
+            sid = e.get("symbol_id")
+            if isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0:
+                raise ConfigError(f"[signal] {c}: symbol_id must be a positive integer, got {sid!r}")
+        else:
+            raise ConfigError(f"[signal] {c}: venue must be 'binance' or 'ctrader', got {v!r}")
+        bad = sorted(set(e) - want)
+        if bad:
+            raise ConfigError(f"[signal] {c}: unknown keys {bad} for venue {v!r}")
+    ct = any(e["venue"] == "ctrader" for e in sig.values())
+    if ct and s.data_source not in ("kql", "questdb", "auto"):
+        raise ConfigError("[signal] with venue = 'ctrader' entries needs data.source = 'kql', 'questdb' or 'auto' "
+                          f"(the store the collected account is read from), got {s.data_source!r}")
+    if not ct and s.data_source != "questdb_binance":
+        raise ConfigError("[signal] with only venue = 'binance' entries needs data.source = 'questdb_binance'")
+    if s.data_shadow not in (None, "", "off", "none"):
+        raise ConfigError("data.shadow is not supported together with [signal]")
+
+
 def validate(s: Settings) -> None:
     """Reject bad instance, daily-reset, kill-switch and data-source settings at start-up."""
     _validate_instance(s)
@@ -296,17 +372,46 @@ def validate(s: Settings) -> None:
         parse_since(s.kill_since)
     if s.data_source not in DATA_SOURCES:
         raise ConfigError(f"data.source must be one of {', '.join(map(repr, DATA_SOURCES))}, got {s.data_source!r}")
-    if s.data_source == "questdb_binance":
+    if s.signal is not None:
+        _validate_signal(s)
+    elif s.data_source == "questdb_binance":
         import re as _re
-        if not isinstance(s.data_binance_symbol, str) or not _re.match(r"^[A-Z0-9]{2,20}$", s.data_binance_symbol):
-            raise ConfigError("data.source = 'questdb_binance' needs data.binance_symbol (e.g. \"BTCUSDT\")")
-        if not isinstance(s.symbols, list) or len(s.symbols) != 1:
-            raise ConfigError(f"data.source = 'questdb_binance' maps one Binance symbol to ONE cTrader symbol: "
-                              f"symbols must have exactly one entry, got {s.symbols!r}")
+        sym_re = r"^[A-Z0-9]{2,20}$"
+        if s.data_binance_symbols is not None:
+            if s.data_binance_symbol is not None:
+                raise ConfigError("data.binance_symbol and data.binance_symbols are mutually exclusive")
+            m = s.data_binance_symbols
+            if not isinstance(s.symbols, list) or not s.symbols:
+                raise ConfigError("data.source = 'questdb_binance' needs a non-empty symbols list")
+            if not isinstance(m, dict) or not m:
+                raise ConfigError("data.binance_symbols must be a table {CTRADER = \"BINANCE\", ...}, "
+                                  f"got {m!r}")
+            for c in s.symbols:
+                if c not in m:
+                    raise ConfigError(f"data.binance_symbols has no entry for symbols entry {c!r}")
+            extra = sorted(set(m) - set(s.symbols))
+            if extra:
+                raise ConfigError(f"data.binance_symbols has keys that are not in symbols: {extra}")
+            for c, b in m.items():
+                if not isinstance(b, str) or not _re.match(sym_re, b):
+                    raise ConfigError(f"data.binance_symbols[{c!r}] must be a Binance symbol like \"BTCUSDT\", "
+                                      f"got {b!r}")
+        else:
+            if not isinstance(s.data_binance_symbol, str) or not _re.match(sym_re, s.data_binance_symbol):
+                raise ConfigError("data.source = 'questdb_binance' needs data.binance_symbol (e.g. \"BTCUSDT\") "
+                                  "or data.binance_symbols (one entry per symbols entry)")
+            if not isinstance(s.symbols, list) or len(s.symbols) != 1:
+                raise ConfigError(f"data.binance_symbol maps one Binance symbol to ONE cTrader symbol: "
+                                  f"symbols must have exactly one entry, got {s.symbols!r}; use "
+                                  f"data.binance_symbols for several")
         if not isinstance(s.data_qdb_url, str) or not _re.match(r"^https?://[^\s/]+(:\d+)?/?$", s.data_qdb_url):
             raise ConfigError(f"data.qdb_url must be an http(s)://host[:port] URL, got {s.data_qdb_url!r}")
-    elif s.data_binance_symbol is not None:
-        raise ConfigError("data.binance_symbol is only used with data.source = 'questdb_binance'")
+    elif s.data_binance_symbol is not None or s.data_binance_symbols is not None:
+        raise ConfigError("data.binance_symbol(s) is only used with data.source = 'questdb_binance'")
+    if s.signal is not None:
+        import re as _re
+        if not isinstance(s.data_qdb_url, str) or not _re.match(r"^https?://[^\s/]+(:\d+)?/?$", s.data_qdb_url):
+            raise ConfigError(f"data.qdb_url must be an http(s)://host[:port] URL, got {s.data_qdb_url!r}")
     if s.data_shadow in ("", "off", "none"):
         s.data_shadow = None
     if s.data_shadow is not None:

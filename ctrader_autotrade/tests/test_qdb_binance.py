@@ -177,6 +177,68 @@ def test_source_maps_one_symbol_only():
     assert isinstance(errs[0], qb.QdbError)
 
 
+class PerSymbolQdb:
+    """One FakeQdb per Binance symbol; run(sql) goes to the one named in the SQL (symbol = '<NAME>')."""
+
+    def __init__(self, **books):
+        self.books = books
+        self.seen: list = []
+
+    def run(self, sql, timeout_s=None):
+        name = re.search(r"symbol = '([A-Z0-9]+)'", sql).group(1)
+        self.seen.append(name)
+        return self.books[name].run(sql.replace(f"symbol = '{name}'", "symbol = 'BTCUSDT'"), timeout_s)
+
+
+def _two_symbol_source():
+    btc, eth = FakeQdb(), FakeQdb()
+    for i in range(6):
+        btc.add(B0 + i * 10_000 + 1_000, 60_000.0)
+        eth.add(B0 + i * 10_000 + 2_000, 3_000.0, n=2)
+    eth.add(B0 + 80_000, 3_001.0)                    # ETH's watermark is newer than BTC's
+    rd = PerSymbolQdb(BTCUSDT=btc, ETHUSDT=eth)
+    src = qb.QdbBinanceSource(reader=rd, defer_fn=lambda fn, *a: defer.maybeDeferred(fn, *a),
+                              by_id={BTC: "BTCUSDT", 7: "ETHUSDT"})
+    return src, rd
+
+
+def test_source_routes_each_symbol_id_to_its_binance_symbol():
+    src, rd = _two_symbol_source()
+    got = []
+    src.fetch([7, BTC], B0, B0 + 60_000).addCallback(got.append)
+    res = got[0]
+    assert set(rd.seen) == {"BTCUSDT", "ETHUSDT"}
+    assert sorted(res.buckets) == [BTC, 7] and sorted(res.watermark) == [BTC, 7]
+    assert [b.symbol_id for b in res.buckets[BTC]] == [BTC] * 6 and [b.symbol_id for b in res.buckets[7]] == [7] * 6
+    assert {b.events for b in res.buckets[BTC]} == {1} and {b.events for b in res.buckets[7]} == {2}
+    assert res.buckets[BTC][0].best_bid == qb.to_int_price(59_999.9)
+    assert res.buckets[7][0].best_bid == qb.to_int_price(2_999.9)
+    assert res.watermark[BTC] == B0 + 51_000 and res.watermark[7] == B0 + 80_000
+    assert res.accounts == {BTC: "binance:BTCUSDT", 7: "binance:ETHUSDT"}
+    assert res.data_start_ms == B0 + 2_000           # latest of the symbols' starts (BTC B0+1000, ETH B0+2000)
+
+
+def test_source_multi_symbol_errors_fail_the_deferred():
+    src, rd = _two_symbol_source()
+    rd.books["ETHUSDT"].fail = True
+    errs = []
+    src.fetch([BTC, 7], B0, B0 + 60_000).addErrback(lambda f: errs.append(f.value))
+    assert isinstance(errs[0], qb.QdbError)
+    errs.clear()
+    src.fetch([BTC, 99], B0, B0 + 60_000).addErrback(lambda f: errs.append(f.value))   # id without a mapping
+    assert isinstance(errs[0], qb.QdbError)
+
+
+def test_source_from_settings_binds_symbol_names_to_ids():
+    s = Settings(symbols=["BTCUSD", "ETHUSD"], data_source="questdb_binance",
+                 data_binance_symbols={"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"})
+    src = qb.QdbBinanceSource.from_settings(s, names={BTC: "BTCUSD", 7: "ETHUSD"})
+    assert src.by_id == {BTC: "BTCUSDT", 7: "ETHUSDT"}
+    one = qb.QdbBinanceSource.from_settings(Settings(symbols=["BTCUSD"], data_source="questdb_binance",
+                                                     data_binance_symbol="BTCUSDT"), names={BTC: "BTCUSD"})
+    assert one.by_id is None and one.symbol == "BTCUSDT"
+
+
 # ---- spread guard on the execution venue ----------------------------------------------------------
 
 def test_venue_spread_median_of_slot_medians():
@@ -226,6 +288,45 @@ def test_shipped_config_5m_bn(make_env):
 def test_config_errors(make_env, make_toml, toml, match):
     with pytest.raises(ConfigError, match=match):
         config.load(make_env(), make_toml(toml))
+
+
+_BN2 = 'symbols = ["BTCUSD", "ETHUSD"]\n[data]\nsource = "questdb_binance"\n'
+
+
+def test_config_binance_symbols_two_symbols(make_env, make_toml):
+    s = config.load(make_env(), make_toml(_BN2 + 'binance_symbols = {BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT"}\n'))
+    assert s.data_binance_symbols == {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"} and s.data_binance_symbol is None
+    assert s.binance_map() == {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
+
+
+def test_config_binance_symbol_single_back_compat(make_env, make_toml):
+    s = config.load(make_env(), make_toml('symbols = ["BTCUSD"]\n[data]\nsource = "questdb_binance"\n'
+                                          'binance_symbol = "BTCUSDT"\n'))
+    assert s.binance_map() == {"BTCUSD": "BTCUSDT"} and s.data_binance_symbols is None
+
+
+@pytest.mark.parametrize("toml,match", [
+    (_BN2 + 'binance_symbols = {BTCUSD = "BTCUSDT"}\n', "no entry for symbols entry 'ETHUSD'"),
+    (_BN2 + 'binance_symbols = {BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT", XAUUSD = "XAUUSDT"}\n', "not in symbols"),
+    (_BN2 + 'binance_symbol = "BTCUSDT"\nbinance_symbols = {BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT"}\n',
+     "mutually exclusive"),
+    (_BN2 + 'binance_symbols = {BTCUSD = "BTCUSDT", ETHUSD = "eth usdt"}\n', "binance_symbols"),
+    (_BN2 + 'binance_symbol = "BTCUSDT"\n', "exactly one"),
+    ('[data]\nsource = "kql"\nbinance_symbols = {BTCUSD = "BTCUSDT"}\n', "only used with"),
+])
+def test_config_binance_symbols_errors(make_env, make_toml, toml, match):
+    with pytest.raises(ConfigError, match=match):
+        config.load(make_env(), make_toml(toml))
+
+
+def test_datacheck_two_symbols_prints_one_block_each():
+    s = Settings(symbols=["BTCUSD", "ETHUSD"], data_source="questdb_binance",
+                 data_binance_symbols={"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"})
+    lines = []
+    datacheck.run(s, 1, out=lines.append, reader=PerSymbolQdb(BTCUSDT=FakeQdb(), ETHUSDT=FakeQdb()),
+                  now_ms=B0 + 60_000)
+    heads = [x for x in lines if x.startswith("---")]
+    assert heads == ["--- BTCUSD <- Binance BTCUSDT ---", "--- ETHUSD <- Binance ETHUSDT ---"]
 
 
 # ---- label ownership: ax5m and ax5m-bn on one account ---------------------------------------------

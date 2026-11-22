@@ -295,8 +295,9 @@ class QdbSource:
         self.calls = 0
 
     @classmethod
-    def from_settings(cls, settings, reactor=None) -> "QdbSource":
-        acct = settings.secrets.account_id if settings.secrets else None
+    def from_settings(cls, settings, reactor=None, account=None) -> "QdbSource":
+        """account: the collection account ([signal] venue = "ctrader"); default the .env (execution) account."""
+        acct = account if account is not None else (settings.secrets.account_id if settings.secrets else None)
         if acct is None:
             raise QdbError("no account id")
         return cls(str(acct), settings.data_qdb_url, timeout_s=settings.data_timeout_s, reactor=reactor)
@@ -424,9 +425,10 @@ class AutoSource:
         self.calls = 0
 
     @classmethod
-    def from_settings(cls, settings, reactor=None) -> "AutoSource":
+    def from_settings(cls, settings, reactor=None, account=None) -> "AutoSource":
         from .kql_source import KqlSource
-        return cls(QdbSource.from_settings(settings, reactor=reactor), KqlSource.from_settings(settings, reactor),
+        return cls(QdbSource.from_settings(settings, reactor=reactor, account=account),
+                   KqlSource.from_settings(settings, reactor, account=account),
                    settings.data_freshness_s, settings.data_gap_max_s, reactor=reactor)
 
     def _kql_blocking(self, ids, from_ms: int, to_ms: int) -> KqlFetch:
