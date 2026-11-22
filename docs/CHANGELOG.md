@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Access token timing recorded
+- Owner added `obtained_at_epoch=1793620496` (2026-11-02 11:54:56 UTC) beside `access_token_expires_in=2628000` in `ctrader_autotrade/.env` and both live collector env files. The access token is therefore expected to expire around 2026-12-02 21:54 UTC. The values are not recorded here.
+
 ### Access token expiry recorded
 - Owner added `access_token_expires_in=2628000` (seconds, about 30.4 days) to `ctrader_autotrade/.env` and to both live collector env files. Stored only; no code reads it yet. Use it to schedule a refresh before the token expires.
 
