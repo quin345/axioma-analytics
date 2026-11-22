@@ -128,6 +128,21 @@ Run the second bot:
     .venv/bin/autotrade --config config.1m.toml run --mode dry-run --hours 2     # optional
     systemctl start ctrader-autotrade-1m                                        # demo orders (Deployment)
 
+### `ax1m-bn`: Binance signal data, 1-minute
+
+`config.1m-bn.toml`, unit `ctrader-autotrade-1m-bn`, label `ax1m-bn`, state `state/ax1m-bn/`, logs `logs/ax1m-bn/`.
+It is ax1m's strategy (1-minute bars, `poc_reversion_1h`, z over 60 bars, |z| > 1, taker, `stop_k` 4) on
+**BTCUSD only**, with the bars computed from **Binance USD-M BTCUSDT**. Orders, quotes, stops and P&L stay on
+cTrader BTCUSD on the same hedged demo account. `max_positions` is 1 and `max_trades_day` is 500. The 1-minute
+decision budget is tight: the slot fetch is about 0.05 s and the deadline is slot end + 6 s.
+
+    .venv/bin/autotrade --config config.1m-bn.toml probe
+    .venv/bin/autotrade --config config.1m-bn.toml data-check --minutes 60 --verify
+    systemctl enable --now ctrader-autotrade-1m-bn                              # demo orders (Deployment)
+
+It can trade once its 60 min VAP window and 15 bars of `z_poc` lie after the oldest Binance row (about 1.5 h
+after the collector started, see `data-check`).
+
 ### `ax5m-bn`: Binance signal data
 
 `config.5m-bn.toml`, unit `ctrader-autotrade-5m-bn`, label `ax5m-bn`, state `state/ax5m-bn/`, logs `logs/ax5m-bn/`.
