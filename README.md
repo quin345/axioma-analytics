@@ -53,8 +53,7 @@ requests redirect to `/login?next=<path>`; `/api/*` answers 401.
 | `/terminal/*` | Terminal bundle, images and icons (built with `base: '/terminal/'`) |
 | `/research/` | Published research report (`research/site/`, built by `research/studies/build_report.py`) |
 | `/unavailable` | Holding page preview |
-| `/status` | System status page: collectors, autotraders, KQL, cron jobs, app units (read-only, auto-refresh 15 s) |
-| `/api/status` | The status as JSON (see [System status](#system-status)) |
+| `/api/status` | The status as JSON (see [System status](#system-status)); login required, or the admin app's localhost proxy call |
 | `/analytics/` | Trade analytics page: a card per autotrader instance, day history with a cumulative P&L chart, one day's full report (read-only, linkable with `#i=<instance>&d=<YYYY-MM-DD>`) |
 | `/api/analytics` | Instances found under the reports dir, each with its `index.json` (empty list when there is none) |
 | `/api/analytics/<instance>/<YYYY-MM-DD>` | One day report (JSON schema in `ctrader_autotrade/README.md`, "Daily trades report"); 400 for a malformed name or date, 404 when absent |
@@ -102,10 +101,12 @@ next to the cTrader order-book feed. `webapp/binance_source.py` serves them.
 
 ## System status
 
-`/status` (page) and `/api/status` (JSON) show, live and read-only, whether the
-data pipeline is healthy. Both are behind the login wall (signed out: `/status`
-redirects to `/login?next=%2Fstatus`, `/api/status` answers 401). The page polls
-the API every 15 s; the server collects at most once per 10 s per gunicorn
+The admin app's `/admin/status` page (admin.axiomanalytics.info, admin login) and
+`/api/status` (JSON) show, live and read-only, whether the data pipeline is
+healthy. `/api/status` is behind the login wall (signed out: 401) except for the
+admin app's proxy call: from 127.0.0.1, no `X-Forwarded-For`, header
+`X-Status-Proxy` equal to the secret in `/etc/axioma/status_proxy.key`. The page
+polls `/admin/api/status` (which proxies it) every 15 s; the server collects at most once per 10 s per gunicorn
 worker and never answers 500 (a failing check becomes `unknown`). The
 collection is `webapp/status.py`; permissions and operations are in
 `docs/system-status.md`. There are no start/stop buttons.
