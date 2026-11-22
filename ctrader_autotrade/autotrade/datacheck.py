@@ -89,15 +89,59 @@ def compare(fa, fb, tf, entry_z: float) -> dict:
 def run(settings, minutes: float, verify_minutes: float = 0, compare_hours: float = 0,
         kql_symbol_id: Optional[int] = None, symbol_id: Optional[int] = None, out=print, reader=None,
         now_ms: Optional[int] = None) -> int:
+    """Every symbol of the instance in turn (data.binance_symbols: one block of lines per cTrader symbol);
+    the exit code is the worst of them. --compare-kql needs a one-symbol instance."""
+    pairs = list(settings.binance_map().items())
+    if len(pairs) > 1 and compare_hours:
+        out("--compare-kql compares one cTrader symbol: not supported for an instance with several symbols")
+        return 1
+    ct_pairs = list(settings.signal_ctrader().items())
+    if ct_pairs and compare_hours:
+        out("--compare-kql is not supported for an instance with a [signal] table")
+        return 1
+    code = 0
+    acct = settings.secrets.account_id if settings.secrets else "?"
+    for ct_sym, e in ct_pairs:
+        code = max(code, _run_ctrader(settings, ct_sym, e, acct, minutes, out, reader, now_ms))
+    for i, (ct_sym, sym) in enumerate(pairs):
+        if len(pairs) + len(ct_pairs) > 1:
+            out(f"--- {ct_sym} <- Binance {sym} ---")
+        sid = symbol_id if symbol_id is not None else (kql_symbol_id or 0)      # only labels the buckets
+        code = max(code, _run_symbol(settings, ct_sym, sym, minutes, verify_minutes, compare_hours, kql_symbol_id,
+                                     sid + i, out, reader, now_ms))
+    return code
+
+
+def _run_ctrader(st, ct_sym: str, e: dict, exec_acct, minutes: float, out, reader, now_ms: Optional[int]) -> int:
+    """[signal] venue = "ctrader": the collected account's ct_depth rows in QuestDB (read-only), per symbol."""
+    from . import qdb_source as qs
+    reader = reader or qb.QuestDBReader(st.data_qdb_url, st.data_timeout_s)
+    now = now_ms if now_ms is not None else int(time.time() * 1000)
+    out(f"--- {ct_sym}: trade {exec_acct} {ct_sym}, signal {e['account']} symbolId {e['symbol_id']} "
+        f"(cTrader, data.source = {st.data_source}) ---")
+    to_ms = now // 10_000 * 10_000
+    req = qs.CtRequest(e["account"], (int(e["symbol_id"]),), to_ms - int(minutes * 60_000), to_ms)
+    try:
+        res = qs.fetch_blocking(reader, req)
+    except Exception as exc:
+        out(f"QuestDB ct_depth read failed: {type(exc).__name__}: {str(exc)[:300]}")
+        return 1
+    sid = int(e["symbol_id"])
+    bks, wm = res.buckets[sid], res.watermark[sid]
+    lag = "n/a" if wm is None else f"{(now - wm) / 1000:.1f}s"
+    out(f"last {minutes:g} min: {len(bks)} of {(to_ms - req.from_ms) // 10_000} buckets from QuestDB ct_depth, "
+        f"watermark lag {lag}")
+    return 0 if bks and wm is not None and now - wm < st.data_freshness_s * 1000 else 1
+
+
+def _run_symbol(settings, ct_sym: str, sym: str, minutes: float, verify_minutes: float, compare_hours: float,
+                kql_symbol_id: Optional[int], symbol_id: int, out, reader, now_ms: Optional[int]) -> int:
     from . import timeframe
     tf = timeframe.of(settings)
     st = settings
-    if symbol_id is None:
-        symbol_id = kql_symbol_id or 0      # only labels the buckets
-    sym = st.data_binance_symbol
     reader = reader or qb.QuestDBReader(st.data_qdb_url, st.data_timeout_s)
     now = now_ms if now_ms is not None else int(time.time() * 1000)
-    out(f"instance {st.instance_name}: {tf.key} bars from QuestDB {qb.TABLE} {sym} (-> cTrader {st.symbols[0]}), "
+    out(f"instance {st.instance_name}: {tf.key} bars from QuestDB {qb.TABLE} {sym} (-> cTrader {ct_sym}), "
         f"VAP window {tf.vap_minutes} min; gates: freshness {st.data_freshness_s:g}s, gap > {st.data_gap_max_s:g}s; "
         f"first query slot_end + {st.data_grace_s:g}s, retry every {st.data_retry_s:g}s x{st.data_retries}, "
         f"deadline slot_end + {st.data_deadline_s:g}s")
@@ -145,11 +189,11 @@ def run(settings, minutes: float, verify_minutes: float = 0, compare_hours: floa
         out(f"verify last {verify_minutes:g} min: {a} buckets from QuestDB vs {b} recomputed from raw rows: {diff} differ")
         code = code or (1 if diff else 0)
     if compare_hours:
-        code = max(code, _compare(st, tf, reader, sym, symbol_id, kql_symbol_id, now, compare_hours, out))
+        code = max(code, _compare(st, tf, reader, sym, symbol_id, kql_symbol_id, now, compare_hours, out, ct_sym))
     return code
 
 
-def _compare(st, tf, reader, sym, sid, kql_sid, now, hours, out) -> int:
+def _compare(st, tf, reader, sym, sid, kql_sid, now, hours, out, ct_sym) -> int:
     from . import kql_source as kq
     if kql_sid is None:
         out("--compare-kql needs --kql-symbol-id (the cTrader symbolId of the traded symbol)")
@@ -175,7 +219,7 @@ def _compare(st, tf, reader, sym, sid, kql_sid, now, hours, out) -> int:
 
     def f(v):
         return "n/a" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{v:+.3f}"
-    out(f"compare last {hours:g} h ({c['slots']} common slots, cTrader {st.symbols[0]} via KQL vs Binance {sym}):")
+    out(f"compare last {hours:g} h ({c['slots']} common slots, cTrader {ct_sym} via KQL vs Binance {sym}):")
     for k in ("z_poc", tf.poc_col, "realised_vol_pct", "events_z"):
         out(f"  corr {k:<18} {f(c[k][0])}  (n={c[k][1]})")
     out(f"  entry signal (|z_poc| > {st.entry_z:g}, sign): agree on {f(c['signal_agree'])} of {c['signal_slots']} "

@@ -534,9 +534,9 @@ def cmd_qdb_check(args) -> int:
 def cmd_data_check(args) -> int:
     """Read-only check of the instance's [data] source: questdb_binance here (kql: `kql-check`)."""
     settings = _load(args)
-    if settings.data_source == "kql":
+    if settings.data_source == "kql" and settings.signal is None:
         return cmd_kql_check(args)
-    if settings.data_source != "questdb_binance":
+    if settings.signal is None and settings.data_source != "questdb_binance":
         print(f"data-check: data.source = {settings.data_source!r} has no pull source to check")
         return 1
     from . import datacheck

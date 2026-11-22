@@ -151,6 +151,9 @@ It is ax5m's strategy (5-minute bars, `poc_reversion_4h`, z over 48 bars, |z| > 
 quotes, stops and P&L stay on cTrader BTCUSD on the same hedged demo account. The kill switch is the same
 (`max_loss` 500, daily limits 0). `max_positions` is 1 and `max_trades_day` is 100 (one symbol). See
 "Data source", `questdb_binance`.
+To trade more symbols (for example `ETHUSD` from Binance ETHUSDT) set `symbols = ["BTCUSD", "ETHUSD"]`, add the
+`binance_symbols` table (see `source = "questdb_binance"`), an `aliases` entry for `ETHUSD`, `max_positions = 2`
+and `max_trades_day = 200`.
 
     .venv/bin/autotrade --config config.5m-bn.toml probe
     .venv/bin/autotrade --config config.5m-bn.toml data-check --minutes 60 --verify
@@ -217,11 +220,24 @@ Switch back with `source = "ctrader"` and a restart. DESIGN.md section 4 has the
 
 ### `source = "questdb_binance"` (ax5m-bn)
 
-    symbols = ["BTCUSD"]             # exactly one cTrader symbol: the one the Binance symbol stands for
+    symbols = ["BTCUSD"]             # with binance_symbol: exactly one cTrader symbol, the one the Binance symbol stands for
     [data]
     source = "questdb_binance"
     binance_symbol = "BTCUSDT"       # rows of bn_book_ticker (binance-collector@BTCUSDT) in local QuestDB
     qdb_url = "http://127.0.0.1:9000"
+
+Several symbols, each signal from its own Binance symbol (`binance_symbol` and `binance_symbols` are
+mutually exclusive; every entry of `symbols` needs a `binance_symbols` entry and no other keys are allowed;
+Binance symbols match `^[A-Z0-9]{2,20}$`):
+
+    symbols = ["BTCUSD", "ETHUSD"]
+    [data]
+    source = "questdb_binance"
+    binance_symbols = { BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT" }
+
+Each traded symbol then gets its own query set (run in parallel worker threads) and its own watermark, so the
+freshness and gap gates apply per symbol. Add an `aliases` entry for every extra cTrader symbol and raise
+`max_positions` / `max_trades_day` to the number of symbols.
 
 `autotrade/qdb_binance_source.py` builds the same 10 s buckets the KQL path delivers, from Binance's
 top-of-book updates. The slot timer, retries, deadline, repair and gates work as with `kql`. The gates are
@@ -246,6 +262,36 @@ named `qdb_error`, `qdb_stale` and `qdb_gap`.
   about 0.02 bp against about 0.85 bp on cTrader, so a guard based on the bars would block every entry. The
   stop distance and the shadows already use the cTrader quote. Volatility (`realised_vol_pct`) is relative, so
   the Binance value applies to the cTrader price.
+
+### `[signal]`: signal data independent of the execution account
+
+Data collection is independent of execution. `symbols` are the cTrader symbols the instance **trades**: they are
+resolved by name on the `.env` account's broker, and orders, quotes, stops and P&L always go there. The optional
+`[signal]` table says where each traded symbol's signal bars come from, one entry per entry of `symbols`:
+
+    symbols = ["BTCUSD", "XAUUSD"]
+    [data]
+    source = "kql"                     # the store read for venue = "ctrader" entries: "kql", "questdb" or "auto"
+    [signal]
+    BTCUSD = { venue = "binance", symbol = "BTCUSDT" }                       # bn_book_ticker in local QuestDB
+    XAUUSD = { venue = "ctrader", account = "48664595", symbol_id = 41 }     # a collected cTrader account
+
+- `venue = "binance"`: `symbol` is the Binance USD-M symbol (`^[A-Z0-9]{2,20}$`). With only Binance entries
+  `data.source` must be `"questdb_binance"`.
+- `venue = "ctrader"`: `account` (digits) and `symbol_id` (positive integer) are the **collection** account and
+  the symbol's id on that account. They are explicit config and never read from `.env`, so the collected account
+  may differ from the trading account. The bars are rewritten to the traded symbolId, so the strategy sees the
+  traded symbol. The entries of one account share one query.
+- Validation: every traded symbol needs an entry, no extra entries, no unknown keys, `venue` is `"binance"` or
+  `"ctrader"`; `[signal]` cannot be combined with `data.binance_symbol(s)` or `data.shadow`.
+- Without a `[signal]` table nothing changes: the signal account is the `.env` account and the symbol ids are
+  the traded ones (every existing config).
+- The log prints `trade <exec account> <symbol>, signal <venue/account> <symbol>` at each warm-up. The day report
+  and index carry `data_symbols` and `signal_accounts` (collection account, or `"binance"`, per symbol).
+- `data-check` reads each Binance symbol (one block per symbol) and, for `ctrader` entries, the collected
+  account's `ct_depth` rows in QuestDB. `--compare-kql` is not available with `[signal]`.
+- Spread guard: symbols with a Binance signal use the cTrader quotes' own spread history (as `questdb_binance`);
+  symbols with a cTrader signal use their bars' spread as before.
 
 ### `source = "questdb"` / `"auto"` and `shadow = "questdb"` (P6)
 

@@ -51,6 +51,7 @@ from . import killswitch
 from .config import CT_QDB_SOURCES, PULL_SOURCES
 from .kql_source import KqlFetch, KqlSource, stream_state, window_gaps
 from .qdb_binance_source import QdbBinanceSource
+from .signal_source import SignalSource
 from . import qdb_source
 from .qdb_source import AutoSource, QdbSource
 from .resetday import day_start_ms, next_reset_ms
@@ -131,7 +132,8 @@ class Bot:
         # historical name; data_tag prefixes the gates and error events ("kql_stale" / "qdb_stale", ...).
         # "questdb" / "auto": the cTrader buckets from local QuestDB ct_depth (qdb_source.py; auto falls back to KQL).
         self.kql_mode = self.settings.data_source in PULL_SOURCES
-        self.bn_mode = self.settings.data_source == "questdb_binance"
+        self.bn_mode = self.settings.has_binance_signal()     # any symbol with a Binance signal (not exec venue)
+        self.bn_sids: set = set()                 # their symbolIds (set when the symbols are resolved)
         self.ct_qdb_mode = self.settings.data_source in CT_QDB_SOURCES
         self.data_tag = "qdb" if self.bn_mode or self.ct_qdb_mode else "kql"
         self.kql = kql
@@ -335,6 +337,9 @@ class Bot:
             return
         now = self.clock.now_ms()
         self.specs = dict(specs)
+        sig = self.settings.signal or {}
+        self.bn_sids = {sid for sid, sp in self.specs.items()
+                        if (sig[sp.name]["venue"] == "binance" if sp.name in sig else self.bn_mode)}
         self._ready_ms = now
         if self._down_since is not None:
             self._pending_outage_s = (now - self._down_since) / 1000
@@ -483,9 +488,14 @@ class Bot:
 
     def _kql_source(self):
         if self.kql is None:
+            names = {sid: sp.name for sid, sp in self.specs.items()}
+            if self.settings.signal is not None:      # per-symbol signal venues / collection accounts
+                self.kql = SignalSource.from_settings(self.settings, names, reactor=self.clock.reactor)
+                return self.kql
             src = {"questdb_binance": QdbBinanceSource, "questdb": QdbSource,
                    "auto": AutoSource}.get(self.settings.data_source, KqlSource)
-            self.kql = src.from_settings(self.settings, reactor=self.clock.reactor)
+            kw = {"names": names} if src is QdbBinanceSource else {}
+            self.kql = src.from_settings(self.settings, reactor=self.clock.reactor, **kw)
         return self.kql
 
     def _source_table(self) -> str:
@@ -506,9 +516,27 @@ class Bot:
     def _warmup_kql(self, now: int):
         """One query for the whole history window (history_slots bars + their VAP windows)."""
         start = now - int(self.warmup_hours() * 3600_000)
+        self._log_signal_map()
         res = yield self._kql_source().fetch(sorted(self.specs), start, now)
         self._install_kql(res, history=True)
         self._warm_start_ms = self._history_start(res)
+
+    def _is_bn(self, sid: int) -> bool:
+        """The symbol's signal bars are Binance's (not its execution venue's)."""
+        return self.bn_mode if self.settings.signal is None else sid in self.bn_sids
+
+    def _log_signal_map(self) -> None:
+        """One line per traded symbol: the execution account and symbol next to the signal's."""
+        sig = self.settings.signal
+        if sig is None:
+            return
+        acct = self.settings.secrets.account_id if self.settings.secrets else "?"
+        for sid, sp in sorted(self.specs.items()):
+            e = sig.get(sp.name)
+            if e is None:
+                continue
+            where = f"binance {e['symbol']}" if e["venue"] == "binance" else f"ctrader {e['account']} id {e['symbol_id']}"
+            log.info("trade %s %s, signal %s", acct, sp.name, where)
 
     def _install_kql(self, res: KqlFetch, history: bool) -> None:
         for sid, bks in res.buckets.items():
@@ -520,7 +548,8 @@ class Bot:
                 log.info("warm-up %s: %d KQL buckets", self.specs[sid].name, len(bks))
                 if not bks:
                     log.error("warm-up %s: %s has no rows for %s symbolId %s since %s: is its collector unit "
-                              "running?", self.specs[sid].name, self._source_table(), res.request.account, sid,
+                              "running?", self.specs[sid].name, self._source_table(),
+                              getattr(res, "accounts", {}).get(sid, res.request.account), sid,
                               _utc(res.request.from_ms).isoformat())
             self.bucketiser.load(bks)
         self._note_used(res)
@@ -740,7 +769,7 @@ class Bot:
     def _spot_ref_ms(self, sid: int) -> Optional[int]:
         """The bot's latest spot timestamp, only while its own feed is up (stream_state's quiet-market rule).
         Never with questdb_binance: the cTrader spot clock says nothing about the Binance stream."""
-        if self.bn_mode or not self.trading_ready or self._down_since is not None:
+        if self._is_bn(sid) or not self.trading_ready or self._down_since is not None:
             return None
         return self.stamper.last_spot_ms(sid)
 
@@ -1005,7 +1034,8 @@ class Bot:
         sd = self.settings.state_path()
         # the guard compares the cTrader quote with a cTrader spread median; with questdb_binance the bars are
         # Binance's, so the median comes from the cTrader quotes themselves (venue_spread.py)
-        med = self.venue_spread.median_48(sid) if self.venue_spread is not None else self.engine.spread_median_48(sid)
+        med = (self.venue_spread.median_48(sid) if self.venue_spread is not None and self._is_bn(sid)
+               else self.engine.spread_median_48(sid))
         return RiskContext(
             now_ms=now, quote=q, spread_median_48=None if not _finite(med) else med,
             last_data_ms=self.last_data_ms.get(sid), session_open=cal.is_open(now),
