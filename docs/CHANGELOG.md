@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Instance controls installed (admin page)
+- Installed with owner approval: `/usr/local/sbin/autotrade-ctl` (root copy of `ctrader_autotrade/ops/autotrade_ctl.py`), `/etc/sudoers.d/axioma-autotrade-ctl` (one line, user axioma may run only that helper), `/root/axioma-archive` (0700), `axioma-admin.service` (NoNewPrivileges removed for sudo; ReadWritePaths for the helper; gunicorn timeout 90 s), nginx `proxy_read_timeout 90s`. Smoke test `delete-check ax1h` refused as expected (running).
+- Restarted flat bots onto the stop-mode code: ax1m 07:27:45, ax30m 07:28:14, ax1h 07:28:41 UTC (journals showed IDLE for every symbol). ax5m, ax15m, ax5m-bn and ax1m-bn had open positions: a watcher (`restart_when_flat.sh`) restarts each one once flat, up to 48 h.
+- Decision left open: a stopped bot stays enabled and starts again at reboot (current behaviour kept).
+- The XAUUSD warm-up error at weekend open is the known market-closed behaviour, not a fault.
+
 ### cTrader collector moved into this repo
 - The collector no longer runs from `/root/data-mining-project`. Its code is in `ctrader_collector/` (`collector/`, the vendored `ctrader_open_api` package, 2 tests that need no broker). `deploy/ctrader-collector@.service` now points at it. Live units switched at 05:49 to 05:51 UTC, one at a time: demo XAUUSD, demo BTCUSD, live BTCUSD, live XAUUSD. Each re-subscribed; data flowing for both accounts.
 - The autotrade venv now imports `ctrader_open_api` from `ctrader_collector/collector` (previously a `.pth` file pointing at the data-mining repo; the copy is byte-identical). Running bots keep the library they loaded and pick up the copy on their next restart.
