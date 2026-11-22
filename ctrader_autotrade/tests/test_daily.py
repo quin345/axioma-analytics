@@ -390,3 +390,28 @@ def test_missing_journal_is_an_error(tmp_path, make_env, make_toml, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["--env", str(make_env()), "--config", str(toml), "trades-report", "--last-day"])
     assert e.value.code == 1 and "no journal" in capsys.readouterr().out
+
+
+def test_symbols_in_day_report_and_index(tmp_path):
+    a = Jr(tmp_path, "ax5m", "5m")
+    a.run(RunMode.DEMO, D0, D0 + DAY)
+    r = day(a)
+    assert r["meta"]["symbols"] == ["XAUUSD", "BTCUSD"] and "data_symbols" not in r["meta"]
+    out = tmp_path / "reports"
+    daily.write_day(out, r)
+    idx = daily.write_index(out, a.settings, NOW, None)
+    assert idx["symbols"] == ["XAUUSD", "BTCUSD"] and "data_symbols" not in idx
+    a.j.close()
+
+
+def test_binance_instance_reports_its_data_venue(tmp_path):
+    a = Jr(tmp_path, "ax5m-bn", "5m")
+    a.settings.symbols = ["BTCUSD"]
+    a.settings.data_source = "questdb_binance"
+    a.settings.data_binance_symbol = "BTCUSDT"
+    a.run(RunMode.DEMO, D0, D0 + DAY)
+    r = day(a)
+    assert r["meta"]["symbols"] == ["BTCUSD"] and r["meta"]["data_symbols"] == {"BTCUSD": "BTCUSDT (Binance)"}
+    idx = daily.write_index(tmp_path / "rep", a.settings, NOW, None)
+    assert idx["symbols"] == ["BTCUSD"] and idx["data_symbols"] == {"BTCUSD": "BTCUSDT (Binance)"}
+    a.j.close()

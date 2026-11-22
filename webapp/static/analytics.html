@@ -171,6 +171,18 @@ function lastDay(idx) {
   var done = (idx.days || []).filter(function (d) { return !d.partial; });
   return done.length ? done[done.length - 1] : null;
 }
+// "Trades: XAUUSD · BTCUSD" (+ the data venue of a Binance-signal instance); null when unknown
+function tradesLine(it, idx) {
+  var syms = it.symbols || (idx && idx.symbols);
+  if (!syms || !syms.length) return null;
+  var line = "Trades: " + syms.join(" · ");
+  var ds = idx && idx.data_symbols;
+  if (ds) {
+    var from = syms.filter(function (x) { return ds[x]; }).map(function (x) { return x + " from " + ds[x]; });
+    if (from.length) line += " (data: " + from.join(", ") + ")";
+  }
+  return line;
+}
 function renderCards() {
   var box = $("cards");
   box.textContent = "";
@@ -183,6 +195,8 @@ function renderCards() {
     t.appendChild(el("span", it.name));
     t.appendChild(el("span", idx ? idx.timeframe : "n/a", "pill"));
     a.appendChild(t);
+    var tr = tradesLine(it, idx);
+    if (tr) a.appendChild(el("div", tr, "sub"));
     if (!idx) { a.appendChild(el("div", it.error || "no index", "sub")); box.appendChild(a); return; }
     a.appendChild(el("div", idx.strategy + " · labels " + (idx.labels || []).join(", "), "sub"));
     var ld = lastDay(idx), rows = [];
@@ -292,7 +306,10 @@ function breakdown(title, obj) {
 function renderDay(r) {
   var box = $("day"), m = r.meta, s = r.summary;
   box.textContent = "";
-  $("day-h").textContent = "Day · " + m.instance + " · " + m.date + " UTC" + (m.partial ? " (PARTIAL: until " + m.as_of + ")" : "");
+  var inst = instByName(m.instance);   // day files written before the symbols field: the instance's own list
+  var daySyms = m.symbols || (inst && inst.symbols) || [];
+  $("day-h").textContent = "Day · " + m.instance + " · " + m.date + " UTC" + (m.partial ? " (PARTIAL: until " + m.as_of + ")" : "") +
+    (daySyms.length ? " · trades " + daySyms.join(", ") : "");
   var runs = m.runs;
   box.appendChild(el("p", "Runs: " + runs.count + " (" + (runs.modes || []).join("/") + "), restarts " + runs.restarts +
     ". Excluded dry_run trades: " + s.excluded_dry_run_trades + ". Generated " + m.generated_at + ".", "note"));

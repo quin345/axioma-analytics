@@ -3148,6 +3148,62 @@ def test_webapp_reads_questdb_only_when_switched_on_and_in_range():
             assert len(fake.calls) == 4
 
 
+# --- symbols of an instance in /api/analytics ---------------------------------------
+
+def _bot_dir(files):
+    d = pathlib.Path(tempfile.mkdtemp(prefix="axioma-bot-"))
+    for name, text in files.items():
+        (d / name).write_text(text)
+    return str(d)
+
+
+def test_analytics_symbols_fallback_from_bot_config():
+    import trade_reports as tr
+    base = _reports_dir(instances=("ax5m", "ax1m", "ax5m-bn", "ax9m"))
+    bot = _bot_dir({
+        "config.toml": 'symbols = ["XAUUSD", "BTCUSD"]\n[instance]\nname = "ax5m"\n',
+        "config.1m.toml": 'symbols = ["XAUUSD"]\n[instance]\nname = "ax1m"\n',
+        "config.5m-bn.toml": 'symbols = ["BTCUSD"]\n[instance]\nname = "ax5m-bn"\n',
+    })
+    inst = {i["name"]: i for i in tr.overview(str(base), bot)["instances"]}
+    assert (inst["ax5m"]["symbols"], inst["ax5m"]["symbols_source"]) == (["XAUUSD", "BTCUSD"], "config")
+    assert inst["ax1m"]["symbols"] == ["XAUUSD"] and inst["ax5m-bn"]["symbols"] == ["BTCUSD"]
+    assert (inst["ax9m"]["symbols"], inst["ax9m"]["symbols_source"]) == (None, None)     # no config for it
+
+
+def test_analytics_symbols_default_instance_name_and_index_wins():
+    import trade_reports as tr
+    base = _reports_dir(instances=("ax5m", "ax1m"))
+    (base / "ax1m" / "index.json").write_text(_json.dumps({"schema_version": 1, "instance": "ax1m", "days": [],
+                                                           "symbols": ["ETHUSD"]}))
+    bot = _bot_dir({"config.toml": 'symbols = ["XAUUSD", "BTCUSD"]\n',                  # no [instance]: ax5m
+                    "config.1m.toml": 'symbols = ["XAUUSD"]\n[instance]\nname = "ax1m"\n'})
+    inst = {i["name"]: i for i in tr.overview(str(base), bot)["instances"]}
+    assert (inst["ax5m"]["symbols"], inst["ax5m"]["symbols_source"]) == (["XAUUSD", "BTCUSD"], "config")
+    assert (inst["ax1m"]["symbols"], inst["ax1m"]["symbols_source"]) == (["ETHUSD"], "report")
+
+
+def test_analytics_symbols_tolerate_missing_and_invalid_config():
+    import trade_reports as tr
+    base = _reports_dir(instances=("ax5m",))
+    for bot in (str(base.parent / "no-such-dir"), _bot_dir({}), _bot_dir({"config.toml": "symbols = [[[ not toml"}),
+                _bot_dir({"config.toml": 'symbols = "XAUUSD"\n'}), _bot_dir({"config.toml": "symbols = [1, 2]\n"}),
+                _bot_dir({"config.toml": 'instance = 3\nsymbols = ["A"]\n'}), _bot_dir({"config.toml": "\xff\xfe"})):
+        (i,) = tr.overview(str(base), bot)["instances"]
+        if i["symbols_source"] != "config":
+            assert i["symbols"] is None and i["symbols_source"] is None
+    (i,) = tr.overview(str(base), _bot_dir({"config.toml": "symbols = [[[ not toml"}))["instances"]
+    assert i["symbols"] is None
+
+
+def test_analytics_api_includes_symbols():
+    base = _reports_dir(instances=("ax5m",))
+    with mock.patch.object(app_module, "cfg", _with_reports(app_module.cfg, base)):
+        client = app_module.app.test_client()
+        r = client.get("/api/analytics")
+        assert r.status_code == 200 and "symbols" in r.json["instances"][0] and "symbols_source" in r.json["instances"][0]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
