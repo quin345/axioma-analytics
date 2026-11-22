@@ -90,6 +90,7 @@ All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (informat
 | ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
 | ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
 | **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance BTCUSDT** data; trades BTCUSD only on the same demo account | 100 | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | running since 2026-11-21 09:13 (unit `ctrader-autotrade-5m-bn`); tradable from ~13:35 UTC (warm-up), full z-window 16:35 |
+| **ax1m-bn** | 1m | `poc_reversion_1h` (= ax1m) on **Binance BTCUSDT** data; trades BTCUSD only on the same demo account | 500 | does a Binance-sourced 1-minute signal beat the CFD-sourced ax1m (BTCUSD)? | running since 2026-11-22 04:52 (unit `ctrader-autotrade-1m-bn`); cron trades-report lines NOT yet installed (owner step) |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
@@ -145,6 +146,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
+| **Install the ax1m-bn report cron lines** | `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report` and `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` (the session guard declined them; adds the ax1m-bn daily and 2-minute report jobs) | owner | any time |
 | **Install the live trades-report cron** | run `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` and the same for `axioma-trades-live.logrotate` into `/etc/logrotate.d/axioma-trades-live` (the session guard declined it); until then the analytics page is current only to the nightly run | owner | any time |
 | **Production migration** | plan in `docs/MIGRATION_PLAN.md`; needs M1 to M6 (target, region, demo or live, secrets, access, order vs Eventhouse retirement) | owner | before phase 0 |
 | **Fabric capacity is a trial** (`FTL64`, Southeast Asia) | buy an F SKU and move workspace `prod_axioma` to it before the trial ends (likely ~2027-01-16; check Fabric → Account manager); check CU headroom in the Capacity Metrics app | owner | before 2027-01-08 |
