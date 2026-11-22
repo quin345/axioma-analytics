@@ -38,6 +38,22 @@ class FakeHttp:
         return FakeResp(self.data)
 
 
+class FakeLister:
+    """Stands in for ctrader_accounts.OpenApiAccountLister: no network."""
+
+    def __init__(self, accounts=None, exc=None):
+        self.accounts = accounts if accounts is not None else [
+            {"account_id": 111, "is_live": False, "broker": None, "trader_login": 9001},
+            {"account_id": 222, "is_live": True, "broker": None, "trader_login": 9002}]
+        self.exc, self.calls = exc, []
+
+    def list_accounts(self, host, creds, access_token):
+        self.calls.append((host, access_token))
+        if self.exc:
+            raise self.exc
+        return [dict(a) for a in self.accounts]
+
+
 def sample(obtained=None, expires_in=2592000, consumer="collector"):
     return {"accessToken": "old-access", "refreshToken": "old-refresh", "expiresIn": expires_in,
             "obtained_at_epoch": int(obtained if obtained is not None else time.time()),
@@ -58,6 +74,7 @@ class Base(unittest.TestCase):
             json.dump({"admin": auth.make_record(PASSWORD)}, f)
         self.now = [1_700_000_000.0]
         self.http = FakeHttp()
+        self.lister = FakeLister()
 
 
 class StoreTests(Base):
@@ -179,7 +196,8 @@ class AppTests(Base):
     def setUp(self):
         super().setUp()
         self.app = create_app({"secret_key": "test-key", "token_dir": self.dir, "users_path": self.users,
-                               "creds_path": self.creds, "http": self.http, "clock": lambda: self.now[0]})
+                               "creds_path": self.creds, "http": self.http, "account_lister": self.lister,
+                               "clock": lambda: self.now[0]})
         self.c = self.app.test_client()
 
     def get(self, url, **kw):
@@ -247,15 +265,19 @@ class AppTests(Base):
         r = self.get(f"{path}/callback?state={state}&code=CODE1")
         return r, state
 
-    def test_callback_success_writes_only_that_store(self):
+    def test_callback_success_writes_account_files_only(self):
         self.login()
         r, _ = self.callback_ok("/auto-trade", "autotrade")
         self.assertEqual(r.status_code, 200)
-        self.assertTrue(os.path.exists(token_store.store_path("autotrade", self.dir)))
+        self.assertFalse(os.path.exists(token_store.store_path("autotrade", self.dir)))
         self.assertFalse(os.path.exists(token_store.store_path("collector", self.dir)))
+        self.assertEqual([os.path.basename(p) for p in token_store.list_account_paths(self.dir)],
+                         ["111.json", "222.json"])
         self.assertEqual(self.http.calls[0][1]["redirect_uri"], ctrader_oauth.REDIRECT_URIS["autotrade"])
+        self.assertEqual(self.lister.calls, [("demo", ACCESS)])
         body = r.get_data(as_text=True)
-        self.assertIn("autotrade.json", body)
+        self.assertIn("accounts/111.json", body)
+        self.assertIn("accounts/222.json", body)
         self.assertNotIn(ACCESS, body)
         self.assertNotIn(REFRESH, body)
 
@@ -336,7 +358,7 @@ class AppTests(Base):
             bad, _ = self.callback_ok("/auto-trade", "autotrade")
         self.assertEqual(dash.status_code, 200)
         dash_body = dash.get_data(as_text=True)
-        self.assertIn("present", dash_body)
+        self.assertIn("111", dash_body)
         self.assertIn("missing", dash_body)
         everything = dash_body + r.get_data(as_text=True) + bad.get_data(as_text=True) + "\n".join(logs.output)
         for s in (ACCESS, REFRESH, "csecret456", "code=CODE1"):
