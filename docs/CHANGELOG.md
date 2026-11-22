@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Terminal lists only icmarketssc for cTrader
+- Owner: filter the webapp symbols to the icmarketssc broker. `/api/symbols` and `/api/asset-classes` now list only the `icmarketssc` cTrader rows (the other brokers stay in the collector and the catalogue). The Binance venue is unchanged. Merged; `axioma` restarted. Four pre-existing test failures are unchanged.
+
 ### Usage-window health check (04:30 UTC)
 - All units active: 6 bots, 4 Binance collectors (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT and PAXGUSDT stopped by owner), 2 cTrader collectors, nats, questdb, writer, shipper, retention timer, axioma. No refusals or errors in the last 24 h for retention or the shipper; the shipper's last_seq is advancing about 70k messages a minute.
 - Visibility: writer p99 255 ms over 30 min (gate 500). check_p5 (cTrader ct_depth vs agg_dom, 1 h): PASS, counts and keys OK, 0 bad minutes.
