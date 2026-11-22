@@ -259,6 +259,17 @@ class AppTests(Base):
         self.assertNotIn(ACCESS, body)
         self.assertNotIn(REFRESH, body)
 
+    def test_callback_without_state_accepted_once_for_the_pending_flow(self):
+        # cTrader's redirect may return only `code`: the pending flow of this admin session is the binding.
+        self.login()
+        self.start("/data-collector")
+        self.assertEqual(self.get("/data-collector/callback?code=CODE1").status_code, 200)
+        self.assertEqual(self.get("/data-collector/callback?code=CODE2").status_code, 400)
+
+    def test_callback_without_state_and_without_pending_flow_rejected(self):
+        self.login()
+        self.assertEqual(self.get("/data-collector/callback?code=CODE1").status_code, 400)
+
     def test_state_mismatch_rejected(self):
         self.login()
         self.start("/data-collector")
