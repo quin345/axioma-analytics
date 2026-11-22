@@ -497,7 +497,8 @@ def compute_day(conn, settings, day: date, now_ms: Optional[int] = None, kill: O
         "schema_version": SCHEMA_VERSION,
         "meta": {
             "instance": settings.instance_name, "timeframe": tf.key, "strategy": tf.poc_key,
-            "labels": sorted(settings.own_labels), "date": day.isoformat(), "generated_at": _iso(now_ms),
+            "labels": sorted(settings.own_labels), **_symbol_fields(settings),
+            "date": day.isoformat(), "generated_at": _iso(now_ms),
             "day_start": _iso(d0), "day_end": _iso(d1), "partial": partial,
             "as_of": _iso(upto - 1) if partial else None,
             "runs": {"count": len(runs), "modes": sorted({r["mode"] for r in runs}),
@@ -530,6 +531,14 @@ def compute_day(conn, settings, day: date, now_ms: Optional[int] = None, kill: O
 
 
 # ---- files ----
+
+def _symbol_fields(settings) -> dict:
+    """The symbols this instance trades; for a Binance-signal instance also where each one's data comes from."""
+    out = {"symbols": list(settings.symbols)}
+    if settings.data_source == "questdb_binance" and settings.data_binance_symbol:
+        out["data_symbols"] = {s: f"{settings.data_binance_symbol} (Binance)" for s in settings.symbols}
+    return out
+
 
 def _atomic_write(path: Path, data: dict) -> None:
     """Temp file in the same directory, chmod 0644, rename over the target (readers never see half a file)."""
@@ -590,7 +599,8 @@ def write_index(out_dir: Path, settings, now_ms: int, kill: Optional[dict]) -> d
     tf = _tf.of(settings)
     ref = RESEARCH_REFS.get(tf.key, {})
     index = {"schema_version": SCHEMA_VERSION, "instance": settings.instance_name, "timeframe": tf.key,
-             "strategy": tf.poc_key, "labels": sorted(settings.own_labels), "generated_at": _iso(now_ms),
+             "strategy": tf.poc_key, "labels": sorted(settings.own_labels), **_symbol_fields(settings),
+             "generated_at": _iso(now_ms),
              "research_taker_net_bp": ref.get("taker_net_bps"),
              "first_day": days[0]["date"] if days else None, "latest": newest["meta"]["date"] if newest else None,
              "kill_switch": kill if kill is not None else _KILL_NA, "days": days}
