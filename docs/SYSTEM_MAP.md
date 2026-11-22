@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-22 05:30 UTC
+Last updated: 2026-11-22 05:35 UTC
 
 ---
 
@@ -146,7 +146,7 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
-| **Live collector refresh token** | the live units (`ctrader-collector@icmarketssc-48449283-*`) run on the access token only; the collector code has no refresh-token support, so the token will expire. Owner to supply the refresh token (written into the env files, not in chat) and approve a collector change | owner | before the access token expires |
+| **Live collector refresh token** | the refresh token is in `ctrader_autotrade/.env` (key `refresh_token`) and both live collector env files, but the collector code does not read it yet, so the live units run on the access token. Token timing is stored as `access_token_expires_in=2628000` and `obtained_at_epoch=1793620496`: the access token is expected to expire about 2026-12-02 21:54 UTC. Needs a collector change to refresh before then (owner approval) | owner | before 2026-12-02 21:54 UTC |
 | **Install the ax1m-bn report cron lines** | `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report` and `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` (the session guard declined them; adds the ax1m-bn daily and 2-minute report jobs) | owner | any time |
 | **Install the live trades-report cron** | run `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` and the same for `axioma-trades-live.logrotate` into `/etc/logrotate.d/axioma-trades-live` (the session guard declined it); until then the analytics page is current only to the nightly run | owner | any time |
 | **Production migration** | plan in `docs/MIGRATION_PLAN.md`; needs M1 to M6 (target, region, demo or live, secrets, access, order vs Eventhouse retirement) | owner | before phase 0 |
