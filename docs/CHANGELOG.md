@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Terminal selectors are real dropdowns
+- Owner: "fix the selector". The instrument and asset-class controls were click-to-cycle boxes with a chevron; with 10 instruments and same-named BTCUSD/XAUUSD rows on different brokers they were unusable. Now listbox dropdowns (`terminal/src/sections/Dropdown.tsx`): grouped cTrader / Binance USD-M, broker · account shown, stale (> 7 d) and historical entries dimmed, keyboard support (arrows, Home/End, Enter, Escape, type-ahead). `MarketActions` has `selectSymbol`/`selectAssetClass` instead of `cycle*`. Verified with a headless browser against mocked data (open, pick, keyboard, Escape, class filter); `tsc` and `pnpm build` clean. Limits: no search box; the popover closes on scroll or resize.
+
 ### QuestDB keeps 48 h; Binance venue in the webapp
 - **Owner: "Increase the holding duration of QuestDB to 48 hours… if everything is all set, you can retire eventhouse."** At 23:55 UTC the 20 hot tables were set to `TTL 47 HOURS` and the backstop timer paused; `feat/qdb-48h` (one source of truth `dataplane/p9.py` `QDB_RETENTION_HOURS = 48`; backstop keep 47 h; `check_p9` < 48 h; trade_warehouse QuestDB horizon 48 h; webapp horizon 47 h; research `AUTO_FABRIC_AGE` 44 h; bot `questdb` source accepts warm-ups ≤ 46 h, so ax1h's 34 h fits) merged at 00:07, writer and webapp restarted, timer re-enabled; bots restart when flat. QuestDB had already evicted hours older than 23 h; they are in Fabric, and QuestDB refills to 48 h by ≈ 2026-11-23.
 - Eventhouse retirement added to the 2026-11-24 gate review as a checklist; the irreversible deletion of the Fabric items waits for an owner OK.
