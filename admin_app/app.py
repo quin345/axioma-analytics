@@ -138,9 +138,15 @@ def create_app(config: dict | None = None) -> Flask:
         def callback():
             saved = session.pop(key, None)  # single use, before anything else
             got = request.args.get("state", "")
-            ok_state = (isinstance(saved, dict) and bool(got)
-                        and hmac.compare_digest(str(saved.get("state", "")), got)
-                        and 0 <= clock() - float(saved.get("t", 0)) <= STATE_MAX_AGE_S)
+            # cTrader's redirect may return only `code`. When `state` is echoed it must match; when it is
+            # missing, the pending flow itself (this admin session, started within STATE_MAX_AGE_S, single use)
+            # is the binding.
+            fresh = (isinstance(saved, dict)
+                     and 0 <= clock() - float(saved.get("t", 0)) <= STATE_MAX_AGE_S)
+            if got:
+                ok_state = fresh and hmac.compare_digest(str(saved.get("state", "")), got)
+            else:
+                ok_state = fresh
             code = request.args.get("code", "")
             if not ok_state or "error" in request.args or not code:
                 log.warning("oauth callback consumer=%s outcome=rejected", consumer)
