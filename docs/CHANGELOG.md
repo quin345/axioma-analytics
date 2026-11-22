@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Trades analytics shows the broker
+- Owner asked for the broker/exchange of the traded instrument per instance. Reports now carry `venue` ("cTrader demo") and `broker` (from the newest real run's journalled broker, currently `icmarketssc`); the cards and day header show "Trades: XAUUSD · BTCUSD @ icmarketssc (cTrader demo)". ax5m-bn has no connected run yet, so it shows the venue only until its first trade run; its signal data venue (Binance) is the existing `data_symbols` note. Reports regenerated for all six instances; branch `feat/analytics-broker`.
+
 ### Trades analytics shows each instance's symbols
 - Owner asked which symbols each auto-trade instance trades. Instance cards and the day-view header now list them (ax5m-bn also notes its BTCUSD signal data comes from Binance BTCUSDT). `autotrade trades-report` writes `symbols` (and `data_symbols`) into the index and day reports; `/api/analytics` falls back to reading `ctrader_autotrade/config*.toml` for reports written earlier (`symbols_source` = `report` or `config`). Merged 4f8b261; `axioma` restarted. Not yet viewed in a browser (no working Chromium libs in the worker); API output checked.
 
