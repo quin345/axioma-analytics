@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Status page shows traded symbols and signal sources
+- Each autotrader card on `/status` now lists the traded symbols and each symbol's signal source (for example `BTCUSD <- Binance BTCUSDT; ETHUSD <- Binance ETHUSDT`), read from the instance config. `ax5m-bn` and `ax1m-bn` show both symbols. Merged; `axioma` restarted.
+- Not added: a token-expiry check. The web app runs as user `axioma` and cannot read the root-only env files that hold the token timing; it needs a readable, non-secret timing file first.
+
 ### ETHUSD on the Binance-signal bots; signal and execution decoupled
 - Merged `feat/bn-multi-symbol` (multi-symbol Binance signals and the `[signal]` table, so signal data is independent of the trading account). Full suite: 505 passed, 1 skipped.
 - `ax5m-bn` and `ax1m-bn` now trade BTCUSD and ETHUSD on the `.env` demo account. Signals: BTCUSDT and ETHUSDT from QuestDB. Probe: ETHUSD resolves (id 10029). Data check: 180 of 180 buckets per symbol, no gaps. ETHUSD spread is about 17.9 bp against 0.85 bp for BTCUSD, so the spread guard will matter.
