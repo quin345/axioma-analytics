@@ -5,6 +5,14 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Usage-window health check (04:30 UTC)
+- All units active: 6 bots, 4 Binance collectors (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT and PAXGUSDT stopped by owner), 2 cTrader collectors, nats, questdb, writer, shipper, retention timer, axioma. No refusals or errors in the last 24 h for retention or the shipper; the shipper's last_seq is advancing about 70k messages a minute.
+- Visibility: writer p99 255 ms over 30 min (gate 500). check_p5 (cTrader ct_depth vs agg_dom, 1 h): PASS, counts and keys OK, 0 bad minutes.
+- ax5m-bn: running since 2026-11-21 09:13 UTC, 17 trades, all closed; the only entry_blocked events are warmup_after_open at the Sunday open (22:50 to 23:00 UTC).
+- P6 parity: the `data_parity` rows live in each bot's journal, not in QuestDB. Totals: 0 differ across all instances (equal and empty only); the last rows are from before each bot moved to QuestDB, which is expected because shadow mode ended at the switch.
+- Finding: the retention unit's description in `deploy/` reads 47-48 h, but the description on the host is stale and mentions 23-24 h. Harmless; re-install the unit file to align it.
+- ax1h transition time recorded in `docs/DATA_SOURCE_TRANSITIONS.md` (04:20:28 UTC). All five cTrader bots now read QuestDB.
+
 ### Binance 5-minute hypothesis screen built (not yet runnable)
 - Owner asked for a 5-minute research screen on the collected Binance data. Built `research/binance5m/` (bars from QuestDB and Fabric, real-trade features, 21 pre-registered hypotheses committed first in cbd391f) and `research/run_screen_binance5m.py`, reusing `pipeline/screen.py`. Power rule: 10 full UTC days per symbol; today BTCUSDT and ETHUSDT have 0, so a real run refuses and writes only `UNDERPOWERED.md`; earliest valid run 2026-12-02 00:00 UTC. `--smoke` proves the pipeline on current data (not evidence). Costs: Binance taker 4.5 bp each way; ax5m-bn CFD 0.91 bp round trip (indicative, basis about +14 bp). Tests: 17 new, existing research suites unchanged. Known limits: thin holdout at 10 days, BTC/ETH and XAU/XAUT are two streams not four, no L5 before 2026-11-21 13:15. Stub `docs/findings-bn5m-screen.md`.
 
