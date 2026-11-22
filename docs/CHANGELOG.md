@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### cTrader collector moved into this repo
+- The collector no longer runs from `/root/data-mining-project`. Its code is in `ctrader_collector/` (`collector/`, the vendored `ctrader_open_api` package, 2 tests that need no broker). `deploy/ctrader-collector@.service` now points at it. Live units switched at 05:49 to 05:51 UTC, one at a time: demo XAUUSD, demo BTCUSD, live BTCUSD, live XAUUSD. Each re-subscribed; data flowing for both accounts.
+- The autotrade venv now imports `ctrader_open_api` from `ctrader_collector/collector` (previously a `.pth` file pointing at the data-mining repo; the copy is byte-identical). Running bots keep the library they loaded and pick up the copy on their next restart.
+- Still referencing the data-mining repo: `tools/ctrader_backfill/_vendor.py` (VENDOR_SRC default) and several docs. The data-mining repo is no longer needed to run the collectors.
+
 ### Status page shows traded symbols and signal sources
 - Each autotrader card on `/status` now lists the traded symbols and each symbol's signal source (for example `BTCUSD <- Binance BTCUSDT; ETHUSD <- Binance ETHUSDT`), read from the instance config. `ax5m-bn` and `ax1m-bn` show both symbols. Merged; `axioma` restarted.
 - Not added: a token-expiry check. The web app runs as user `axioma` and cannot read the root-only env files that hold the token timing; it needs a readable, non-secret timing file first.
