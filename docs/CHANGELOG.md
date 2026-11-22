@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### ax1m-bn deployed (1-minute, Binance BTCUSDT signal)
+- Owner asked for the 1-minute Binance-signal instance. `config.1m-bn.toml` (strategy and risk as ax1m, BTCUSD only, `source = questdb_binance`, `binance_symbol = BTCUSDT`), unit `ctrader-autotrade-1m-bn` (installed to `/etc/systemd/system`, enabled, started 2026-11-22 04:52:26 UTC; handshake, exposure check and warm-up OK). `data-check`: 180/180 buckets, 0 gaps, 20 h history. `probe` OK. Label and clientOrderId `ax1m-bn`; state `state/ax1m-bn`. Merged; `deploy/` updated with the report-cron lines for `ax1m-bn`.
+- NOT done: the two `/etc/cron.d` installs (`axioma-trades-report`, `axioma-trades-live`) were blocked by the session permission guard, so the instance's daily report and live analytics are missing until the owner runs the install commands (SYSTEM_MAP section 8). Its warm-up log says "KQL buckets" (a generic label; the data is QuestDB).
+- Expected P&L is negative per the ax1m research holdout (taker net -0.84 bp/trade). It is a forward test.
+
 ### Terminal lists only icmarketssc for cTrader
 - Owner: filter the webapp symbols to the icmarketssc broker. `/api/symbols` and `/api/asset-classes` now list only the `icmarketssc` cTrader rows (the other brokers stay in the collector and the catalogue). The Binance venue is unchanged. Merged; `axioma` restarted. Four pre-existing test failures are unchanged.
 
