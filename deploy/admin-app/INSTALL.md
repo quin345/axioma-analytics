@@ -38,3 +38,28 @@ certbot --nginx -d admin.axiomanalytics.info
 Then log in at https://admin.axiomanalytics.info/admin/ and press "Connect collector" / "Connect autotrade".
 Note: setpass runs as root, so the users file is owned by root; step 4 sets the group.
 The /root/axioma-analytics tree must be traversable by user axioma (or deploy a copy), otherwise the units fail.
+
+## Phase 1: per-account token files (after feat/account-tokens is merged; none of this has been run)
+
+Layout: /etc/axioma/tokens/accounts/<ctidTraderAccountId>.json (0600 axioma), plus <id>.json.prev,
+<id>.json.lock and <id>.status.json (no secrets). The callback now writes these files only.
+
+```bash
+cd /root/axioma-analytics
+# 1. the running admin app must load the new code (it writes account files from now on)
+systemctl restart axioma-admin.service
+# 2. one-shot migration of collector.json / autotrade.json (lists the accounts with each stored
+#    access token; never deletes or edits the old files; writes <consumer>.migrated.json markers)
+sudo -u axioma venv/bin/python -m token_refresh --migrate --host demo
+ls -l /etc/axioma/tokens/accounts/        # one <id>.json per account; do not cat the files
+# 3. new refresh timer; the legacy timers then only log outcome=migrated for migrated stores
+cp deploy/token-refresh-accounts.service deploy/token-refresh-accounts.timer /etc/systemd/system/
+systemctl daemon-reload
+sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped (it refreshes only pairs with less than 24 h left)
+systemctl enable --now token-refresh-accounts.timer
+# 4. once both stores report migrated, the legacy timers can be disabled
+systemctl disable --now token-refresh-collector.timer token-refresh-autotrade.timer
+```
+
+If step 2 reports outcome=list_failed for a store, nothing was written for it and its legacy refresh
+continues unchanged; reconnect that login from the dashboard instead.
