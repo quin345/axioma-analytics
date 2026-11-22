@@ -32,6 +32,13 @@ class ConfigError(Exception):
     """Invalid or missing configuration."""
 
 
+# [execution] account on a live account: the bot cannot trade it (the handshake requires isLive == false,
+# session.py _handshake_once; DemoBroker asserts verified_demo before every send, execution.py; load() refuses any
+# host but DEMO_HOST). Kept in one place so the admin deploy page and the config agree on the wording.
+LIVE_UNSUPPORTED = ("live trading is not supported by the bot yet (demo-only handshake: the account must be "
+                    "listed with isLive == false; DemoBroker sends only on a verified demo account)")
+
+
 def parse_env(text: str) -> dict[str, str]:
     """Parse simple KEY=VALUE lines; '#' comments and blank lines skipped, matching quotes stripped."""
     out: dict[str, str] = {}
@@ -183,6 +190,18 @@ class Settings:
     #   XAUUSD = { venue = "ctrader", account = "48664595", symbol_id = 41 }     (collected cTrader account)
     # None = no [signal] table: the signal account is the .env account and the symbol ids are the traded ones.
     signal: Optional[dict] = None
+    # [execution] (keys get an execution_ prefix): the account the instance trades, from the per-account token
+    # store <token_dir>/accounts/<account>.json (account id and token pair; the app's clientID/clientSecret stay
+    # in .env). None = today's behaviour: account and tokens from .env.
+    execution_account: Optional[str] = None
+    execution_token_dir: str = "/etc/axioma/tokens"
+
+    def account_store(self):
+        """The AccountStore of [execution] account, or None without the key."""
+        if self.execution_account is None:
+            return None
+        from .account_store import AccountStore
+        return AccountStore(self.execution_token_dir, self.execution_account)
 
     def has_binance_signal(self) -> bool:
         """Any symbol whose signal bars come from Binance (data.source questdb_binance or a [signal] entry)."""
@@ -248,10 +267,10 @@ class Settings:
 
 def _flatten(d: Mapping[str, Any]) -> dict[str, Any]:
     """Flatten one level of toml tables ([risk] etc.); 'aliases' stays a dict; [kill], [data] and [instance]
-    keys get a kill_ / data_ / instance_ prefix."""
+    keys get a kill_ / data_ / instance_ / execution_ prefix."""
     out: dict[str, Any] = {}
     for k, v in d.items():
-        if isinstance(v, dict) and k in ("kill", "data", "instance"):
+        if isinstance(v, dict) and k in ("kill", "data", "instance", "execution"):
             out.update({f"{k}_{kk}": vv for kk, vv in v.items()})
         elif isinstance(v, dict) and k not in ("aliases", "signal"):
             out.update(v)
@@ -461,6 +480,34 @@ def validate(s: Settings) -> None:
         raise ConfigError(f"limit_ttl_s must be below two {slot_s} s slots, got {s.limit_ttl_s!r}")
 
 
+def _load_execution_secrets(env: Mapping[str, str], data: dict) -> Secrets:
+    """[execution] account: the account id and token pair from the account file; clientID / clientSecret (the
+    application's credentials, not the account's) from .env as before. A live account is refused."""
+    from .account_store import AccountStore, AccountStoreError
+    missing = [k for k in ("clientID", "clientSecret") if not env.get(k)]
+    if missing:
+        raise ConfigError("missing required .env names: " + ", ".join(missing))
+    if "execution_account" not in data:
+        raise ConfigError("[execution] needs account = \"<ctidTraderAccountId>\"")
+    unknown = sorted(k for k in data if k.startswith("execution_")
+                     and k not in ("execution_account", "execution_token_dir"))
+    if unknown:
+        raise ConfigError("unknown [execution] keys: " + ", ".join(k[len("execution_"):] for k in unknown))
+    token_dir = data.get("execution_token_dir", Settings.execution_token_dir)
+    if not isinstance(token_dir, str) or not Path(token_dir).is_absolute():
+        raise ConfigError(f"execution.token_dir must be an absolute path, got {token_dir!r}")
+    try:
+        store = AccountStore(token_dir, data["execution_account"])
+        rec = store.read()
+    except AccountStoreError as exc:
+        raise ConfigError(str(exc)) from None
+    data["execution_account"] = store.account
+    if rec["is_live"]:
+        raise ConfigError(f"execution account {store.account} is a LIVE account: {LIVE_UNSUPPORTED}")
+    return Secrets(env["clientID"], env["clientSecret"], rec["accessToken"], int(store.account),
+                   rec["refreshToken"])
+
+
 def load(env_path=None, toml_path=None, overrides: Optional[Mapping[str, Any]] = None,
          allow_live_host: bool = False) -> Settings:
     """Load secrets and settings.
@@ -473,13 +520,18 @@ def load(env_path=None, toml_path=None, overrides: Optional[Mapping[str, Any]] =
     toml_path = Path(toml_path) if toml_path else ROOT / "config.toml"
     if not env_path.is_file():
         raise ConfigError(f"env file not found: {env_path.name}")
-    secrets = _load_secrets(parse_env(env_path.read_text()))
+    env = parse_env(env_path.read_text())
 
     data: dict[str, Any] = {}
     if toml_path.is_file():
         with open(toml_path, "rb") as fh:
             data = _flatten(tomllib.load(fh))
     data.update(_flatten(dict(overrides or {})))
+    if any(k.startswith("execution_") for k in data):
+        # [execution]: account and tokens from the account store (host: demo, the only one the bot trades)
+        secrets = _load_execution_secrets(env, data)
+    else:
+        secrets = _load_secrets(env)
     if "label" in data:
         raise ConfigError("'label' is replaced by [instance] name (the order label; the default instance "
                           f"{DEFAULT_INSTANCE!r} still owns its pre-instance label {PRE_INSTANCE_LABEL!r})")
