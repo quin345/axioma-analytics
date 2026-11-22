@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Near-real-time trades analytics
+- Owner asked for real-time or near-real-time analytics that is simple and cheap. `autotrade trades-report --today` already writes the current UTC day as a partial report from the journal (read-only, about 1 s of CPU, no credentials), so the change is a cron every 2 minutes per instance (`deploy/axioma-trades-live.cron`, flock-guarded, one log with weekly rotation) and the analytics page re-reading `/api/analytics` every minute while visible. The nightly job still writes the final day. The install into `/etc/cron.d` was declined by the session guard, so it is an owner step (open item in SYSTEM_MAP section 8). Merged branch `feat/trades-live`.
+
 ### Trades analytics shows the broker
 - Owner asked for the broker/exchange of the traded instrument per instance. Reports now carry `venue` ("cTrader demo") and `broker` (from the newest real run's journalled broker, currently `icmarketssc`); the cards and day header show "Trades: XAUUSD · BTCUSD @ icmarketssc (cTrader demo)". ax5m-bn has no connected run yet, so it shows the venue only until its first trade run; its signal data venue (Binance) is the existing `data_symbols` note. Reports regenerated for all six instances; branch `feat/analytics-broker`.
 
