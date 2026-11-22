@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Binance large-trade impact uses real trades
+- Owner asked to convert it. For Binance, a burst is now a 10 s bucket in the top 5% by traded quantity (`bn_agg_trade`), signed by net aggressor side; the impact curve (mid before the bucket vs 10 s..N later) is unchanged. cTrader keeps the event-count proxy. Live check on BTCUSDT 4 h: 73 bursts, mean impact +4.0 bp at 10 s, +2.8 bp at 60 s, +0.7 bp at 180 s. The threshold ranks only buckets that had trades (idle buckets excluded). Branch `feat/binance-trade-impact`.
+
 ### Binance order-flow imbalance uses real data everywhere
 - Owner: Binance's more complete data should not use the proxy. Review: the order-flow card already used aggTrade aggressor-signed quantity for Binance; the headline `flow` tile still used the client tick rule and the book imbalance was top-of-book only. Now the tile shows the trades-basis imbalance on Binance (cTrader keeps the tick rule, labelled as proxy), and `book_imbalance` is the 5-level depth imbalance from `bn_book_l5` (one bounded QuestDB query, 90 buckets, fallback to top-of-book with `book_levels` 1; QuestDB part of the window only). Open: the large-trade-impact card still defines bursts from book-ticker event counts; aggTrade quantity could replace that. Branch `feat/binance-ofi-real`.
 
