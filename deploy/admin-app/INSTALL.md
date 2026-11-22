@@ -118,3 +118,50 @@ Notes:
   the removal (git rm), otherwise a later checkout restores the file and the page lists the instance again
   as "not installed".
 - Daily reports under ctrader_autotrade/reports/<name>/ and the journald log stay where they are.
+
+## Strategy catalog and deploy (after feat/catalog-deploy is merged; none of this has been run)
+
+/admin/catalog lists the strategy templates (deploy/catalog/*.toml); /admin/deploy?strategy=<id> builds an instance
+(name, execution account, symbols, a signal source per symbol), POST /admin/deploy/preview shows the exact TOML,
+and POST /admin/deploy/confirm stages it as ctrader_autotrade/staging/<name>.toml and runs
+`sudo -n /usr/local/sbin/autotrade-ctl deploy <name>`. The helper validates the staged file (structure, then
+`autotrade --config <root-owned copy> check`), writes ctrader_autotrade/config.<name>.toml and
+/etc/systemd/system/ctrader-autotrade-<name>.service (from deploy/ctrader-autotrade-template.service),
+daemon-reload, `autotrade probe --require-symbols` (read-only; a failure removes config and unit again), then
+`systemctl enable --now`. Deployed instances use `[execution] account = "<id>"`: the bot reads that account's
+token pair from /etc/axioma/tokens/accounts/<id>.json (clientID/clientSecret still from ctrader_autotrade/.env).
+Live accounts are refused: the bot is demo-only (see the README of ctrader_autotrade, "[execution]").
+
+```bash
+cd /root/axioma-analytics
+# 1. the bot's code (new: autotrade check, probe --require-symbols, [execution]); no running bot needs a restart
+#    for this: the existing configs have no [execution] table and behave as before
+ctrader_autotrade/.venv/bin/autotrade --config ctrader_autotrade/config.5m-bn.toml check   # expect "config ok"
+
+# 2. the helper changed (new action "deploy"): re-install the root-owned copy
+install -o root -g root -m 0755 ctrader_autotrade/ops/autotrade_ctl.py /usr/local/sbin/autotrade-ctl
+/usr/local/sbin/autotrade-ctl deploy nothing-here; echo "exit $?"    # expect one "refused: ..." line, exit 1
+
+# 3. the staging directory: written by the admin app (user axioma), read by the helper (root)
+install -d -o axioma -g axioma -m 0750 ctrader_autotrade/staging
+
+# 4. the admin app loads the new pages (sudoers is unchanged: still exactly /usr/local/sbin/autotrade-ctl)
+systemctl restart axioma-admin.service
+
+# 5. nginx: deploy waits up to 85 s for the helper (check + probe + start). proxy_read_timeout 90s from the
+#    instance-controls step covers it; nothing to change if that line is in place.
+```
+
+Notes:
+- The unit template allows a deployed bot to write /etc/axioma/tokens/accounts (ReadWritePaths): when the
+  broker rejects its token and the daily refresh has not rotated the pair, the bot refreshes over its own
+  connection and writes the new pair back to its own account file under <id>.json.lock (keeping .prev, mode
+  0600, owner axioma). A pair shared by several account files is never refreshed by a bot (SAFE instead).
+- Signal sources offered are only those with data in the last 24 h (QuestDB bn_book_ticker / ct_depth); stream
+  names come from deploy/ctrader_streams.toml (add a line when a new collector starts). On weekends XAUUSD has
+  no rows, so XAUUSD streams are not offered then.
+- Instance names: 3-16 characters of a-z 0-9 - (16 = the bot's order-label limit), unique against every
+  config's instance name and legacy labels and every ctrader-autotrade-*.service.
+- A deploy log line goes to /var/log/axioma/autotrade-ctl.log (action=deploy instance=<name> outcome=...).
+- After a deploy the main checkout has an untracked ctrader_autotrade/config.<name>.toml: commit it (git add) so
+  the instance's config is versioned like the others.

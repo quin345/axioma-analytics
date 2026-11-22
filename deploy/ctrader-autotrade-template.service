@@ -1,0 +1,51 @@
+# Template of the unit the admin deploy page installs for a catalog instance (ctrader_autotrade/ops/autotrade_ctl.py
+# "deploy <name>"). The helper replaces @NAME@ (validated: lowercase letters, digits and "-", 3 to 16 characters)
+# and @CT_DIR@ (the repo's ctrader_autotrade directory) and writes
+# /etc/systemd/system/ctrader-autotrade-@NAME@.service. Modelled on ctrader-autotrade-5m-bn.service.
+# Do not install this file by hand.
+#
+# Same restart policy as the other units: restarts after a crash or lost connection (non-zero exit), but NOT
+# after a clean stop, its KILL file (exit 0), a refusal (exit 2) or SAFE mode such as an expired token (exit 3).
+#
+# Isolation: its own config (config.@NAME@.toml), state dir (state/@NAME@) and log dir (logs/@NAME@); the sandbox
+# lets it write ONLY those two and the per-account token dir (the bot writes a refreshed token pair back to its
+# own account file, under the file's lock, when the daily refresh has not already done it). It reads QuestDB over
+# HTTP on 127.0.0.1:9000 and, for cTrader signals, KQL (data.env_file).
+
+[Unit]
+Description=cTrader demo autotrader, catalog instance @NAME@
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=@CT_DIR@
+# "+": runs outside the sandbox, so the two writable dirs exist before ReadWritePaths binds them
+ExecStartPre=+/usr/bin/mkdir -p @CT_DIR@/state/@NAME@ @CT_DIR@/logs/@NAME@
+ExecStart=@CT_DIR@/.venv/bin/autotrade --config @CT_DIR@/config.@NAME@.toml run --mode demo --exec taker
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=2 3
+KillSignal=SIGTERM
+TimeoutStopSec=45
+
+# Resource caps: this host also serves the production webapp.
+Nice=10
+MemoryMax=512M
+CPUQuota=50%
+
+# Sandboxing (in place of a dedicated user).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=-@CT_DIR@/state/@NAME@ -@CT_DIR@/logs/@NAME@ -/etc/axioma/tokens/accounts
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

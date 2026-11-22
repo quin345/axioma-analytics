@@ -1,0 +1,513 @@
+"""Strategy catalog and deploy: templates, rendering (accepted by the bot's own loader), the admin pages and the
+root helper's "deploy" action. Fakes only: no sudo, no systemctl, no network, temp dirs."""
+import json
+import os
+import re
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from admin_app import auth, deploy, instances
+from admin_app.app import create_app
+from admin_app.tests.test_instances import CONFIG_BN, CONFIG_DEFAULT, FakeRun, Result, ctl
+
+HOST = "https://admin.axiomanalytics.info"
+PASSWORD = "correct horse battery"
+REPO = Path(__file__).resolve().parents[2]
+dc = deploy.dc()
+DEMO, LIVE = "48664595", "48449283"
+STREAMS = dict([((DEMO, 41), "XAUUSD"), ((DEMO, 10026), "BTCUSD"), ((LIVE, 41), "XAUUSD"), ((LIVE, 114), "BTCUSD")])
+
+
+def fake_qdb(bn=("BTCUSDT", "ETHUSDT", "XAUUSDT"), ct=((DEMO, "10026"), (LIVE, "114"), (DEMO, "41"))):
+    calls = []
+
+    def q(sql):
+        calls.append(sql)
+        assert sql.lstrip().upper().startswith("SELECT")
+        return [[b] for b in bn] if "bn_book_ticker" in sql else [list(x) for x in ct]
+    q.calls = calls
+    return q
+
+
+def write_account(token_dir, account, is_live):
+    d = Path(token_dir) / "accounts"
+    d.mkdir(parents=True, exist_ok=True)
+    rec = dict(accessToken="acc-SECRET-1", refreshToken="ref-SECRET-2", expiresIn=2628000,
+               obtained_at_epoch=1_795_000_000, account_id=int(account), is_live=is_live, broker="IC Markets",
+               trader_login=1)
+    (d / f"{account}.json").write_text(json.dumps(rec))
+
+
+def load_with_bot(toml_text, tmp):
+    """The bot's own loader on the rendered text (account file from a temp token dir)."""
+    sys.path.insert(0, str(REPO / "ctrader_autotrade"))
+    try:
+        from autotrade import config
+    finally:
+        sys.path.pop(0)
+    tmp = Path(tmp)
+    (tmp / ".env").write_text('clientID="cid"\nclientSecret="csec"\n')
+    (tmp / "cfg.toml").write_text(toml_text)
+    return config.load(tmp / ".env", tmp / "cfg.toml", overrides=dict(execution=dict(token_dir=str(tmp / "tok"))))
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        write_account(Path(self.tmp.name) / "tok", DEMO, False)
+
+    def test_shipped_templates(self):
+        ts = dc.list_templates()
+        self.assertEqual([t.id for t in ts], ["poc_reversion_1h-1m", "poc_reversion_4h-5m", "poc_reversion_4h-15m",
+                                              "poc_reversion_4h-30m", "poc_reversion_4h-1h"])
+        by = dict((t.id, t) for t in ts)
+        # scaled as the existing configs with two symbols: 1000, 200, 200, 100, 50 trades a day
+        self.assertEqual([by[i].risk_scaled(2)["max_trades_day"] for i in by],
+                         [1000, 200, 200, 100, 50])
+        self.assertEqual(by["poc_reversion_4h-1h"].risk_scaled(3), dict(max_positions=3, max_trades_day=75))
+        self.assertEqual(by["poc_reversion_1h-1m"].sections["strategy"]["limit_ttl_s"], 45)
+        for f in (REPO / "deploy" / "catalog").glob("*.toml"):
+            text = f.read_text().lower()
+            for word in ("account", "token", "secret", "symbols ="):
+                self.assertNotIn(word, text.split("[strategy]")[1], f.name)
+
+    def test_template_with_forbidden_keys_is_rejected(self):
+        src = (REPO / "deploy" / "catalog" / "poc_reversion_4h-5m.toml").read_text()
+        d = Path(self.tmp.name) / "cat"
+        d.mkdir()
+        for bad in (src.replace("[risk]\n", "[risk]\nmax_positions = 9\n"),
+                    src.replace("[data]", "[data]\nsource = \"kql\"\n#"),
+                    src + "\n[execution]\naccount = \"1\"\n",
+                    src.replace('id = "poc_reversion_4h-5m"', 'id = "other"')):
+            (d / "poc_reversion_4h-5m.toml").write_text(bad)
+            with self.assertRaises(dc.CatalogError):
+                dc.get_template("poc_reversion_4h-5m", d)
+        self.assertEqual(dc.list_templates(d), [])
+        with self.assertRaises(dc.CatalogError):
+            dc.get_template("../../etc/passwd")
+
+    def test_every_template_renders_a_config_the_bot_loader_and_the_helper_accept(self):
+        sigs = dict(BTCUSD=dc.binance_signal("BTCUSDT"), XAUUSD=dc.ctrader_signal(DEMO, 41))
+        for t in dc.list_templates():
+            for case in ("mixed", "binance", "ctrader"):
+                with self.subTest(t=t.id, case=case):
+                    if case == "binance":
+                        syms, s = ["BTCUSD"], dict(BTCUSD=sigs["BTCUSD"])
+                    elif case == "ctrader":
+                        syms, s = ["XAUUSD"], dict(XAUUSD=sigs["XAUUSD"])
+                    else:
+                        syms, s = ["BTCUSD", "XAUUSD"], sigs
+                    text = dc.render(t, "cat-test", DEMO, syms, s)
+                    st = load_with_bot(text, self.tmp.name)
+                    self.assertEqual((st.instance_name, st.instance_timeframe, st.symbols), ("cat-test", t.timeframe, syms))
+                    self.assertEqual((st.execution_account, st.secrets.account_id), (DEMO, int(DEMO)))
+                    self.assertEqual(st.max_positions, len(syms))
+                    self.assertEqual(st.max_trades_day, t.trades_per_symbol * len(syms))
+                    self.assertEqual(st.data_source, "questdb_binance" if case == "binance" else "auto")
+                    self.assertEqual(st.signal, s)
+                    ctl.check_staged(text, "cat-test")
+
+    def test_render_is_deterministic_and_maps_signals_to_the_signal_table(self):
+        t = dc.get_template("poc_reversion_4h-5m")
+        s = dict(BTCUSD=dc.binance_signal("BTCUSDT"), XAUUSD=dc.ctrader_signal(LIVE, 41))
+        a = dc.render(t, "cat-test", DEMO, ["BTCUSD", "XAUUSD"], s)
+        self.assertEqual(a, dc.render(t, "cat-test", DEMO, ["BTCUSD", "XAUUSD"], s))
+        data = tomllib.loads(a)
+        self.assertEqual(data["signal"], dict(BTCUSD=dict(venue="binance", symbol="BTCUSDT"),
+                                              XAUUSD=dict(venue="ctrader", account=LIVE, symbol_id=41)))
+        self.assertEqual(data["execution"], dict(account=DEMO))
+        self.assertEqual((data["state_dir"], data["log_dir"], data["host"]),
+                         ("state/cat-test", "logs/cat-test", "demo.ctraderapi.com"))
+
+
+
+class Tree(unittest.TestCase):
+    """ctrader_autotrade dir with ax5m and ax5m-bn, a unit dir, a staging dir, a token dir with a demo and a live
+    account, and the repo's unit template."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.ct, self.units, self.tok = root / "ct", root / "units", root / "tok"
+        self.ct.mkdir()
+        self.units.mkdir()
+        (self.ct / "staging").mkdir()
+        (self.ct / "config.toml").write_text(CONFIG_DEFAULT)
+        (self.ct / "config.5m-bn.toml").write_text(CONFIG_BN.replace('timeframe = "5m"',
+                                                                     'timeframe = "5m"\nlegacy_labels = ["old-bn"]'))
+        (self.units / "ctrader-autotrade-5m-bn.service").write_text(
+            "[Service]\nExecStart=/x/autotrade --config {} run\n".format(self.ct / "config.5m-bn.toml"))
+        (self.units / "ctrader-autotrade-1m.service").write_text("[Service]\nExecStart=/x/autotrade run\n")
+        write_account(self.tok, DEMO, False)
+        write_account(self.tok, LIVE, True)
+        self.template = REPO / "deploy" / "ctrader-autotrade-template.service"
+
+
+class NameAndSignalTests(Tree):
+    def test_taken_names(self):
+        taken = deploy.taken_names(self.ct, self.units)
+        for n in ("ax5m", "ax5m-bn", "old-bn", "5m-bn", "1m", "axq-poc4h-v1"):
+            self.assertIn(n, taken)
+
+    def test_name_validation_and_uniqueness(self):
+        taken = deploy.taken_names(self.ct, self.units)
+        self.assertEqual(dc.validate_name("bt-5m-demo", taken), "bt-5m-demo")
+        for bad in ("ab", "Ax5m", "-abc", "a_b_c", "a.bc", "../etc", "abc def", "x" * 17, "ax5m-bn", "old-bn",
+                    "ax5m", "1m", ""):
+            with self.subTest(bad=bad), self.assertRaises(dc.CatalogError):
+                dc.validate_name(bad, taken)
+        self.assertTrue(ctl.deploy_name_ok("bt-5m-demo"))
+        for bad in ("ab", "Ax5m", "a.bc", "x" * 17, "a_b"):
+            self.assertFalse(ctl.deploy_name_ok(bad), bad)
+
+    def test_signal_choices_and_mapping(self):
+        ch = deploy.signal_choices(fake_qdb(), STREAMS)
+        self.assertEqual(ch["binance"], ["BTCUSDT", "ETHUSDT", "XAUUSDT"])
+        self.assertEqual(ch["ctrader"], [(LIVE, 114, "BTCUSD"), (DEMO, 41, "XAUUSD"), (DEMO, 10026, "BTCUSD")])
+        r = deploy.resolve_choice
+        self.assertEqual(r("bn:ETHUSDT", "ETHUSD", DEMO, ch), dict(venue="binance", symbol="ETHUSDT"))
+        self.assertEqual(r("ct:" + LIVE + ":114", "BTCUSD", DEMO, ch), dict(venue="ctrader", account=LIVE, symbol_id=114))
+        self.assertEqual(r("same", "BTCUSD", DEMO, ch), dict(venue="ctrader", account=DEMO, symbol_id=10026))
+        for bad in (("bn:PAXGUSDT", "XAUUSD"), ("ct:" + DEMO + ":999", "XAUUSD"), ("same", "ETHUSD"), ("", "BTCUSD"),
+                    ("ct:x", "BTCUSD"), ("bn:../x", "BTCUSD")):
+            with self.subTest(bad=bad), self.assertRaises(dc.CatalogError):
+                r(bad[0], bad[1], DEMO, ch)
+        # the execution account LIVE: "same" for XAUUSD is not collected (only 114 BTCUSD is)
+        with self.assertRaises(dc.CatalogError):
+            r("same", "XAUUSD", LIVE, ch)
+
+    def test_questdb_down_gives_no_choices(self):
+        def down(sql):
+            raise OSError("refused")
+        ch = deploy.signal_choices(down, STREAMS)
+        self.assertEqual((ch["binance"], ch["ctrader"], ch["error"]), ([], [], "OSError"))
+
+    def test_accounts_show_live_as_not_tradable(self):
+        rows = dict((a["account_id"], a) for a in deploy.account_rows(str(self.tok)))
+        self.assertTrue(rows[DEMO]["tradable"] and not rows[DEMO]["is_live"])
+        self.assertFalse(rows[LIVE]["tradable"])
+        self.assertIn("not supported for trading yet", rows[LIVE]["note"])
+        self.assertNotIn("SECRET", json.dumps(rows))
+
+
+
+def rendered(name="bt-5m-demo", account=DEMO):
+    t = dc.get_template("poc_reversion_4h-5m")
+    return dc.render(t, name, account, ["BTCUSD"], dict(BTCUSD=dc.binance_signal("BTCUSDT")))
+
+
+class HelperDeployTests(Tree):
+    def ctl_do(self, argv, run):
+        c = ctl.Ctl(self.ct, self.units, Path(self.tmp.name) / "archive", run=run, now=lambda: 1_795_000_000.0,
+                    template=self.template)
+        return c.do(ctl.parse_args(argv))
+
+    def stage(self, name="bt-5m-demo", text=None):
+        (self.ct / "staging" / f"{name}.toml").write_text(text if text is not None else rendered(name))
+
+    def ok_run(self, probe=0, check=0):
+        return FakeRun(bot=dict(check=Result(check), probe=Result(probe)))
+
+    def test_deploy_installs_config_and_unit_then_probes_and_starts(self):
+        self.stage()
+        run = self.ok_run()
+        code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+        self.assertEqual(code, 0, out)
+        self.assertIn("deployed bt-5m-demo", out)
+        cfg = self.ct / "config.bt-5m-demo.toml"
+        self.assertEqual(cfg.read_text(), rendered())
+        unit = (self.units / "ctrader-autotrade-bt-5m-demo.service").read_text()
+        self.assertNotIn("@NAME@", unit)
+        self.assertNotIn("@CT_DIR@", unit)
+        self.assertIn(f"ExecStart={self.ct}/.venv/bin/autotrade --config {cfg} run --mode demo --exec taker", unit)
+        self.assertIn(f"ReadWritePaths=-{self.ct}/state/bt-5m-demo -{self.ct}/logs/bt-5m-demo", unit)
+        bot = run.bot_calls()
+        self.assertEqual([c[3:] for c in bot], [["check"], ["probe", "--require-symbols"]])
+        self.assertTrue(bot[0][2].endswith(".deploy-bt-5m-demo.toml"))     # the root-owned copy, not the staged file
+        self.assertEqual(bot[1][2], str(cfg))
+        self.assertEqual([c[1:] for c in run.calls if c[0] == ctl.SYSTEMCTL],
+                         [["daemon-reload"], ["enable", "--now", "ctrader-autotrade-bt-5m-demo.service"]])
+        self.assertFalse((self.ct / "staging" / "bt-5m-demo.toml").exists())
+        self.assertFalse(list(self.ct.glob(".deploy-*")))
+        # the new instance is discovered with its unit (it then appears on /admin/instances)
+        inst = ctl.discover(self.ct, self.units)["bt-5m-demo"]
+        self.assertEqual((inst.unit, inst.meta["account"]), ("ctrader-autotrade-bt-5m-demo.service", DEMO))
+
+    def test_probe_failure_rolls_back(self):
+        self.stage()
+        for probe in (1, 2, 3):
+            with self.subTest(probe=probe):
+                run = self.ok_run(probe=probe)
+                code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+                self.assertEqual(code, 1)
+                self.assertIn("failed: probe", out)
+                self.assertIn("rolled back", out)
+                self.assertFalse((self.ct / "config.bt-5m-demo.toml").exists())
+                self.assertFalse((self.units / "ctrader-autotrade-bt-5m-demo.service").exists())
+                self.assertEqual([c[1] for c in run.calls if c[0] == ctl.SYSTEMCTL], ["daemon-reload", "daemon-reload"])
+                self.assertTrue((self.ct / "staging" / "bt-5m-demo.toml").exists())
+
+    def test_invalid_staged_config_installs_nothing(self):
+        self.stage()
+        run = FakeRun(bot=dict(check=Result(1)))
+        code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+        self.assertEqual(code, 1)
+        self.assertIn("does not validate", out)
+        self.assertFalse((self.ct / "config.bt-5m-demo.toml").exists())
+        self.assertFalse(list(self.units.glob("*bt-5m-demo*")))
+        self.assertFalse([c for c in run.calls if c[0] == ctl.SYSTEMCTL])
+        self.assertEqual([c[3] for c in run.bot_calls()], ["check"])
+
+
+    def test_existing_name_config_unit_or_data_is_refused(self):
+        cases = [("ax5m-bn", None), ("bt-5m-demo", "config"), ("bt-5m-demo", "unit"), ("bt-5m-demo", "state")]
+        for name, pre in cases:
+            with self.subTest(name=name, pre=pre):
+                self.stage(name)
+                made = None
+                if pre == "config":
+                    made = self.ct / f"config.{name}.toml"
+                    made.write_text("# other\n")
+                elif pre == "unit":
+                    made = self.units / f"ctrader-autotrade-{name}.service"
+                    made.write_text("[Service]\n")
+                elif pre == "state":
+                    made = self.ct / "state" / name
+                    made.mkdir(parents=True)
+                run = self.ok_run()
+                code, out = self.ctl_do(["deploy", name], run)
+                self.assertEqual(code, 1)
+                self.assertIn("already exists", out)
+                self.assertEqual(run.calls, [])
+                if pre == "state":
+                    made.rmdir()
+                elif made is not None:
+                    made.unlink()
+
+    def test_nothing_staged_or_symlink_or_bad_structure_is_refused(self):
+        run = self.ok_run()
+        code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+        self.assertEqual((code, run.calls), (1, []))
+        self.assertIn("nothing staged", out)
+        target = Path(self.tmp.name) / "elsewhere.toml"
+        target.write_text(rendered())
+        os.symlink(target, self.ct / "staging" / "bt-5m-demo.toml")
+        code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+        self.assertEqual((code, run.calls), (1, []))
+        (self.ct / "staging" / "bt-5m-demo.toml").unlink()
+        good = rendered()
+        bad_texts = [
+            good.replace('state_dir = "state/bt-5m-demo"', 'state_dir = "/etc"'),
+            good.replace('host = "demo.ctraderapi.com"', 'host = "live.ctraderapi.com"'),
+            good.replace("[data]\n", '[data]\nenv_file = "/root/other.env"\n'),
+            good.replace('qdb_url = "http://127.0.0.1:9000"', 'qdb_url = "http://10.0.0.1:9000"'),
+            good.replace('name = "bt-5m-demo"', 'name = "ax5m"'),
+            good.replace('[execution]\naccount = "48664595"', '[execution]\naccount = "48664595"\ntoken_dir = "/tmp"'),
+            good + '\n[aliases]\nBTCUSD = ["X"]\n',
+            good.replace("[instance]\n", "[instance]\nclaim_unlabelled = true\n"),
+            "not toml [",
+        ]
+        for text in bad_texts:
+            with self.subTest(text=text[:40]):
+                self.stage(text=text)
+                code, out = self.ctl_do(["deploy", "bt-5m-demo"], run)
+                self.assertEqual(code, 1)
+                self.assertTrue(out.startswith("refused"), out)
+                self.assertEqual(run.calls, [])
+
+    def test_deploy_never_accepts_a_path(self):
+        import contextlib
+        import io
+        for bad in ("../x", "/etc/passwd", "staging/x", "x.toml"):
+            with self.subTest(bad=bad):
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        args = ctl.parse_args(["deploy", bad])
+                except SystemExit:
+                    continue
+                run = self.ok_run()
+                code, out = ctl.Ctl(self.ct, self.units, run=run, template=self.template).do(args)
+                self.assertEqual((code, run.calls), (1, []))
+        for argv in (["deploy", "bt-5m-demo", "--config", "/tmp/x"], ["deploy", "bt-5m-demo", "/tmp/x.toml"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                ctl.parse_args(argv)
+
+
+
+class RouteTests(Tree):
+    def setUp(self):
+        super().setUp()
+        users = Path(self.tmp.name) / "users.json"
+        users.write_text(json.dumps(dict(admin=auth.make_record(PASSWORD))))
+        self.helper = FakeRun()
+        self.qdb = fake_qdb()
+        self.app = create_app(dict(secret_key="test-key", token_dir=str(self.tok), users_path=str(users),
+                                   creds_path="/nonexistent", status_secret="x", instances_ct_dir=self.ct,
+                                   instances_unit_dir=self.units, systemctl_run=FakeRun(), helper_run=self.helper,
+                                   qdb_query=self.qdb, streams=STREAMS))
+        self.c = self.app.test_client()
+
+    def login(self):
+        r = self.c.post("/admin/login", data=dict(username="admin", password=PASSWORD), base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+
+    def csrf(self):
+        r = self.c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        return re.search(r'name="csrf" value="([^"]+)"', r.get_data(as_text=True)).group(1)
+
+    def form(self, **kw):
+        f = dict(strategy="poc_reversion_4h-5m", name="bt-5m-demo", account=DEMO, sym1="BTCUSD", sig1="bn:BTCUSDT",
+                 sym2="XAUUSD", sig2="same")
+        f.update(kw)
+        return f
+
+    def preview(self, csrf, **kw):
+        return self.c.post("/admin/deploy/preview", data=dict(self.form(**kw), csrf=csrf), base_url=HOST)
+
+    def token_of(self, r):
+        return re.search(r'name="token" value="([^"]+)"', r.get_data(as_text=True)).group(1)
+
+    def test_login_required_everywhere(self):
+        for url in ("/admin/catalog", "/admin/deploy?strategy=poc_reversion_4h-5m"):
+            r = self.c.get(url, base_url=HOST)
+            self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        for url in ("/admin/deploy/preview", "/admin/deploy/confirm"):
+            r = self.c.post(url, data=dict(self.form(), csrf="x", token="y"), base_url=HOST)
+            self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        self.assertEqual(self.helper.calls, [])
+
+    def test_catalog_and_form(self):
+        self.login()
+        page = self.c.get("/admin/catalog", base_url=HOST).get_data(as_text=True)
+        for tid in ("poc_reversion_4h-5m", "poc_reversion_4h-15m", "poc_reversion_4h-30m", "poc_reversion_4h-1h",
+                    "poc_reversion_1h-1m"):
+            self.assertIn(f"/admin/deploy?strategy={tid}", page)
+        page = self.c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
+        self.assertIn('value="bn:BTCUSDT"', page)
+        self.assertIn('value="ct:' + DEMO + ':10026"', page)
+        self.assertRegex(page, r'value="' + LIVE + r'" disabled')
+        self.assertIn("not supported for trading yet", page)
+        self.assertNotIn("SECRET", page)
+        self.assertEqual(self.c.get("/admin/deploy?strategy=nope", base_url=HOST).status_code, 404)
+        # GET never acts
+        self.assertEqual(self.c.get("/admin/deploy/confirm", base_url=HOST).status_code, 405)
+        self.assertEqual(self.c.get("/admin/deploy/preview", base_url=HOST).status_code, 405)
+
+    def test_preview_needs_csrf_and_renders_the_exact_toml(self):
+        self.login()
+        self.assertEqual(self.preview("wrong").status_code, 403)
+        r = self.preview(self.csrf())
+        self.assertEqual(r.status_code, 200)
+        page = r.get_data(as_text=True)
+        self.assertIn("demo.ctraderapi.com:5035", page)
+        self.assertIn("Binance BTCUSDT", page)
+        self.assertIn("cTrader account " + DEMO + " symbol id 41 (XAUUSD), the execution account", page)
+        self.assertIn("XAUUSD = { venue = &#34;ctrader&#34;, account = &#34;" + DEMO + "&#34;, symbol_id = 41 }", page)
+        self.assertEqual(self.helper.calls, [])
+        self.assertFalse(list((self.ct / "staging").iterdir()))       # preview stages nothing
+
+    def test_preview_errors_are_listed(self):
+        self.login()
+        csrf = self.csrf()
+        r = self.preview(csrf, name="ax5m-bn", sig2="bn:PAXGUSDT", sym3="eth/usd", sig3="bn:ETHUSDT")
+        self.assertEqual(r.status_code, 400)
+        page = r.get_data(as_text=True)
+        self.assertIn("already used", page)
+        self.assertIn("PAXGUSDT has no collected data", page)
+        self.assertIn("cTrader symbol names", page)
+        r = self.preview(csrf, account=LIVE, sig2="ct:" + DEMO + ":41")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("LIVE account: not supported for trading yet", r.get_data(as_text=True))
+
+
+    def test_confirm_without_a_preview_token_is_refused(self):
+        self.login()
+        csrf = self.csrf()
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token="made-up"), base_url=HOST)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("preview the config first", r.get_data(as_text=True))
+        tok = self.token_of(self.preview(csrf))
+        self.assertEqual(self.c.post("/admin/deploy/confirm", data=dict(csrf="bad", token=tok),
+                                     base_url=HOST).status_code, 403)
+        self.assertEqual(self.helper.calls, [])
+        self.assertFalse(list((self.ct / "staging").iterdir()))
+
+    def test_confirm_stages_the_previewed_toml_and_calls_the_helper_once(self):
+        self.login()
+        csrf = self.csrf()
+        r = self.preview(csrf)
+        tok = self.token_of(r)
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        staged = self.ct / "staging" / "bt-5m-demo.toml"
+        t = dc.get_template("poc_reversion_4h-5m")
+        want = dc.render(t, "bt-5m-demo", DEMO, ["BTCUSD", "XAUUSD"],
+                         dict(BTCUSD=dc.binance_signal("BTCUSDT"), XAUUSD=dc.ctrader_signal(DEMO, 41)))
+        self.assertEqual(staged.read_text(), want)
+        self.assertEqual(oct(staged.stat().st_mode & 0o777), "0o640")
+        self.assertEqual(self.helper.calls, [[instances.SUDO, "-n", instances.HELPER, "deploy", "bt-5m-demo"]])
+        self.assertEqual(self.helper.kwargs[0]["timeout"], deploy.DEPLOY_TIMEOUT_S)
+        self.assertFalse(self.helper.kwargs[0].get("shell"))
+        ctl.check_staged(staged.read_text(), "bt-5m-demo")
+        # single use
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(len(self.helper.calls), 1)
+
+    def test_confirm_refuses_when_the_choices_changed_since_the_preview(self):
+        self.login()
+        csrf = self.csrf()
+        tok = self.token_of(self.preview(csrf))
+        (self.ct / "config.bt.toml").write_text(CONFIG_BN.replace('name = "ax5m-bn"', 'name = "bt-5m-demo"'))
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.helper.calls, [])
+
+    def test_live_needs_the_typed_account_and_word_when_live_is_supported(self):
+        # live is NOT supported by the bot today: the gate is tested with the flag switched on
+        old = dc.LIVE_TRADING_SUPPORTED
+        dc.LIVE_TRADING_SUPPORTED = True
+        self.addCleanup(setattr, dc, "LIVE_TRADING_SUPPORTED", old)
+        self.login()
+        csrf = self.csrf()
+        form = dict(account=LIVE, sym1="BTCUSD", sig1="same", sym2="", sig2="")
+        r = self.preview(csrf, **form)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertIn('name="typed_account"', r.get_data(as_text=True))
+        for typed in (dict(), dict(typed_account=LIVE), dict(typed_account=LIVE, typed_word="live"),
+                      dict(typed_account=DEMO, typed_word="LIVE")):
+            with self.subTest(typed=typed):
+                tok = self.token_of(self.preview(csrf, **form))
+                r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok, **typed), base_url=HOST)
+                self.assertEqual(r.status_code, 400)
+                self.assertIn("type the account number and the word LIVE", r.get_data(as_text=True))
+        self.assertEqual(self.helper.calls, [])
+        tok = self.token_of(self.preview(csrf, **form))
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok, typed_account=LIVE, typed_word="LIVE"),
+                        base_url=HOST)
+        self.assertEqual(len(self.helper.calls), 1)
+
+    def test_live_is_refused_entirely_while_unsupported(self):
+        self.assertFalse(dc.LIVE_TRADING_SUPPORTED)
+        self.login()
+        csrf = self.csrf()
+        r = self.preview(csrf, account=LIVE, sym1="BTCUSD", sig1="same", sym2="", sig2="")
+        self.assertEqual(r.status_code, 400)
+        self.assertNotIn('name="token"', r.get_data(as_text=True))
+        self.assertEqual(self.helper.calls, [])
+
+    def test_questdb_is_only_read(self):
+        self.login()
+        self.preview(self.csrf())
+        self.assertTrue(self.qdb.calls)
+        self.assertTrue(all(q.startswith("SELECT DISTINCT") for q in self.qdb.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

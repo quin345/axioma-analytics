@@ -1,4 +1,6 @@
-"""`autotrade` command line: probe | run | flatten | open-count | parity | report | trades-report | kill-reset | kql-check | data-check | qdb-check (README.md has the rollout).
+"""`autotrade` command line: check | probe | run | flatten | open-count | parity | report | trades-report | kill-reset | kql-check | data-check | qdb-check (README.md has the rollout).
+
+`check` only loads and validates the configuration (and the [execution] account file); it connects to nothing.
 
 Only `probe`, `run`, `flatten` and `open-count` (read-only) connect to cTrader (demo host only). `report` and `parity` read
 the journal db read-only; `kql-check` only reads KQL (and the journal, read-only); `data-check` only reads
@@ -63,6 +65,34 @@ def _open_ro(settings) -> Optional[sqlite3.Connection]:
         print(f"no journal at {p} yet (run the bot first)")
         return None
     return sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+
+
+# ---- check (validate only) ----
+
+def cmd_check(args) -> int:
+    """Load and validate the config (the loader the bot uses, including the [execution] account file). Connects
+    to nothing, writes nothing. Prints no credential."""
+    settings = _load(args)
+    print(f"config ok:      {args.config or 'config.toml'}")
+    print(f"instance:       {settings.instance_name} ({settings.instance_timeframe})")
+    print(f"symbols:        {', '.join(settings.symbols)}")
+    if settings.execution_account is not None:
+        print(f"execution:      account {settings.execution_account} (account store, demo) on {settings.host}")
+    else:
+        print(f"execution:      .env account on {settings.host}")
+    print(f"data source:    {settings.data_source}")
+    for c in settings.symbols:
+        e = (settings.signal or {}).get(c)
+        if e is None:
+            sig = "own feed" if settings.signal is None and settings.data_source != "questdb_binance" else \
+                f"binance {settings.binance_map().get(c, '?')}"
+        elif e.get("venue") == "binance":
+            sig = f"binance {e['symbol']}"
+        else:
+            sig = f"ctrader account {e['account']} symbol_id {e['symbol_id']}"
+        print(f"signal {c}: {sig}")
+    print(f"state / logs:   {settings.state_path()} / {settings.log_path()}")
+    return 0
 
 
 # ---- probe ----
@@ -171,6 +201,11 @@ def cmd_probe(args) -> int:
                     else:
                         print(f"spot {spec.name}: none within {SPOT_WAIT_S} s (market closed?)")
                 yield session.request(oa.ProtoOAUnsubscribeSpotsReq(symbolId=ids))
+            if getattr(args, "require_symbols", False) and (session.unresolved or not specs):
+                print(f"probe failed: symbols not resolved on account {session.account_id}: "
+                      f"{', '.join(session.unresolved) or 'none resolved'}")
+                finish(1)
+                return
             finish(0)
         except Exception as exc:
             print(f"probe failed: {type(exc).__name__}: {exc}")
@@ -620,7 +655,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="path to config.toml (default: ctrader_autotrade/config.toml)")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("probe", help="connect, print account/symbol facts and current spreads, disconnect")
+    sub.add_parser("check", help="validate the config (and the [execution] account file) only; connects to nothing")
+    pr = sub.add_parser("probe", help="connect, print account/symbol facts and current spreads, disconnect")
+    pr.add_argument("--require-symbols", action="store_true",
+                    help="exit 1 unless every symbols entry resolves on the account (the deploy helper's check)")
     r = sub.add_parser("run", help="run the bot")
     r.add_argument("--mode", choices=("dry-run", "demo"), required=True)
     r.add_argument("--exec", choices=("taker", "maker"), help="entry style (default: config.toml)")
@@ -665,7 +703,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     from . import config
     try:
-        code = {"probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "open-count": cmd_open_count, "report": cmd_report,
+        code = {"check": cmd_check, "probe": cmd_probe, "run": cmd_run, "flatten": cmd_flatten, "open-count": cmd_open_count, "report": cmd_report,
                 "parity": cmd_parity, "trades-report": cmd_trades_report, "kill-reset": cmd_kill_reset, "kql-check": cmd_kql_check,
                 "data-check": cmd_data_check, "qdb-check": cmd_qdb_check}[args.cmd](args)
     except config.ConfigError as exc:

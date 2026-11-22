@@ -6,6 +6,12 @@ The runner then reconciles and warms up and calls subscribe() (spots with timest
 depth). After a reconnect the whole handshake repeats and, once on_ready's work is done, the
 session re-subscribes by itself (it remembers that subscribe() was called).
 
+Tokens: from .env (+ state/token.json after a refresh) by default. With [execution] account the pair lives in the
+per-account store (account_store.py): every handshake re-reads the account file (a pair refreshed by the daily timer
+is picked up), and a rejected token is handled under the account file's flock: a pair that changed since the bot
+loaded it is used without a refresh call; otherwise the bot refreshes over this connection and writes the new
+pair back to its own account file (never .env, never another account's file).
+
 Token values are never logged.
 """
 from __future__ import annotations
@@ -36,6 +42,8 @@ HANDSHAKE_RETRY_S = 5
 HANDSHAKE_RETRIES = 3
 
 TOKEN_ERROR_CODES = {"OA_AUTH_TOKEN_EXPIRED", "CH_ACCESS_TOKEN_INVALID"}
+STORE_LOCK_RETRY_S = 0.5     # account-file lock held by another writer (daily timer): retry this often ...
+STORE_LOCK_TRIES = 120       # ... for at most 60 s, then SAFE
 
 # Broker errors during the handshake (DESIGN.md section 3a). PERMANENT ends the process with exit 2
 # (systemd does not restart it); everything else, unknown codes included, is TRANSIENT: reconnect with
@@ -131,6 +139,10 @@ class Session:
         self.rng = random.Random()
         self._hb: Optional[task.LoopingCall] = None
         self._token_file = Path(settings.state_path()) / "token.json"
+        # [execution] account: the account file is the token source (account_store.py); None = .env
+        self._store = settings.account_store() if hasattr(settings, "account_store") else None
+        self._pair = (self._secrets.access_token, self._secrets.refresh_token)   # the pair the bot uses
+        self._file_pair = self._pair       # the account file's pair when last read or written by the bot
 
         transport.on_connected(self._on_link_up)
         transport.on_disconnected(self._on_link_down)
@@ -501,6 +513,8 @@ class Session:
         return data
 
     def _tokens(self) -> tuple[str, Optional[str]]:
+        if self._store is not None:
+            return self._store_tokens()
         st = self._stored_token()
         if st:
             return st["accessToken"], st.get("refreshToken") or self._secrets.refresh_token
@@ -518,9 +532,103 @@ class Session:
         os.chmod(tmp, 0o600)
         os.replace(tmp, self._token_file)
 
+    # ---- tokens from the account store ([execution] account) ----
+
+    def _store_tokens(self) -> tuple[str, Optional[str]]:
+        """The account file's current pair (a pair refreshed by another process is adopted); the pair in memory
+        when the file cannot be read."""
+        from .account_store import AccountStoreError
+        try:
+            pair = self._store.pair(self._store.read())
+        except AccountStoreError as exc:
+            log.warning("account file unreadable, using the token pair in memory: %s", exc)
+            return self._pair
+        if pair != self._file_pair:          # written by another process (daily timer, admin) since the last read
+            log.info("account %s: the account file holds a newer token pair; using it", self._store.account)
+            self._file_pair = self._pair = pair
+        return self._pair
+
+    @inlineCallbacks
+    def _store_lock(self):
+        """The account file's flock without blocking the reactor: retry every STORE_LOCK_RETRY_S. fd or None."""
+        from .account_store import LockBusy
+        for _ in range(STORE_LOCK_TRIES):
+            try:
+                fd = self._store.acquire(blocking=False)
+            except LockBusy:
+                d = defer.Deferred()
+                self._clock.call_later(STORE_LOCK_RETRY_S, d.callback, None)
+                yield d
+                continue
+            returnValue(fd)
+        returnValue(None)
+
+    @inlineCallbacks
+    def _refresh_from_store(self, gen: int):
+        """Under the account lock: re-read the file; a pair that changed since the bot loaded it is used without
+        a refresh call; otherwise refresh over this connection and write the new pair back (keeping .prev)."""
+        from .account_store import AccountStoreError
+        if self._refreshed_on_conn:
+            self._enter_safe("access token rejected again right after a refresh")
+            returnValue(False)
+        self._refreshed_on_conn = True
+        try:
+            fd = yield self._store_lock()
+        except OSError as exc:
+            self._enter_safe(f"account token lock unusable ({type(exc).__name__})")
+            returnValue(False)
+        if fd is None:
+            self._enter_safe(f"account token lock busy for {STORE_LOCK_TRIES * STORE_LOCK_RETRY_S:g} s")
+            returnValue(False)
+        try:
+            try:
+                rec = self._store.read()
+            except AccountStoreError as exc:
+                self._enter_safe(f"token rejected and the account file is unusable: {exc}")
+                returnValue(False)
+            pair = self._store.pair(rec)
+            if pair != self._file_pair and pair != self._pair:
+                log.info("access token rejected; account %s file holds a newer pair (refreshed elsewhere): using "
+                         "it without a refresh call", self._store.account)
+                self._file_pair = self._pair = pair
+                returnValue(True)
+            shared = self._store.shared_with()
+            if shared:
+                # one OAuth login's pair in several account files: refreshing here would spend the refresh token
+                # of the other files, which this bot must never write; the daily job refreshes the whole group
+                self._enter_safe(f"access token rejected; account {self._store.account} shares its token pair with "
+                                 f"account(s) {', '.join(shared)}: the bot does not refresh a shared pair, run the "
+                                 f"account refresh (python -m token_refresh --accounts --force)")
+                returnValue(False)
+            log.info("access token rejected; refreshing account %s over the connection", self._store.account)
+            try:
+                res = yield self._tx.send(oa.ProtoOARefreshTokenReq(refreshToken=self._pair[1]))
+                if isinstance(res, _ERROR_TYPES):
+                    raise ApiError("ProtoOARefreshTokenReq", res.errorCode, res.description)
+            except Exception as exc:
+                if gen == self._gen:
+                    self._enter_safe(f"token refresh failed: {exc}")
+                returnValue(False)
+            self._pair = (res.accessToken, res.refreshToken)
+            new = dict(rec, accessToken=res.accessToken, refreshToken=res.refreshToken, expiresIn=res.expiresIn,
+                       obtained_at_epoch=int(self._clock.now_ms() // 1000))
+            try:
+                self._store.write_locked(new)
+                self._file_pair = self._pair
+            except Exception as exc:
+                log.error("account %s: the refreshed pair could NOT be written to the account file (%s); the bot "
+                          "keeps it in memory, but the file now holds a spent refresh token: reconnect the account "
+                          "on the admin page", self._store.account, type(exc).__name__)
+            returnValue(True)
+        finally:
+            self._store.release(fd)
+
     @inlineCallbacks
     def _refresh_token(self, gen: int):
         """Refresh once per connection; returns True if a new token is stored, else enters SAFE."""
+        if self._store is not None:
+            ok = yield self._refresh_from_store(gen)
+            returnValue(ok)
         _, refresh = self._tokens()
         if not refresh:
             self._enter_safe("access token rejected and no refresh_token configured")

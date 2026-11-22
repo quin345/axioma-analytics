@@ -39,6 +39,8 @@ Run from this directory (`state/` and `logs/` are relative to it, see `config.to
 | Command | What it does |
 |---|---|
 | `autotrade probe` | Connects to the demo host, handshakes and prints (never any secret) the instance, the account id, isLive, broker, account type (HEDGED = hedging / NETTED = netting, with what it means for two instances), leverage, money digits, balance, each resolved symbol (digits, lot/min/step/max volume, slDistance and distanceSetIn, schedule summary, timezone), the open positions/orders with their label and owner (this instance / other), the account's orders of the last 24 h by label, and one spot per symbol with its spread and the notional/margin of one and of two instances' orders. Read-only requests only (Reconcile, OrderList); subscribes spots, never depth. Places no orders. Disconnects. |
+| `autotrade check` | Loads and validates the config with the bot's loader (including the `[execution]` account file) and prints instance, symbols, execution account, data source and the signal per symbol. Connects to nothing, writes nothing. The admin deploy helper runs it on every staged config. |
+| `autotrade probe --require-symbols` | As `probe`, but exits 1 unless every `symbols` entry resolves on the account (the deploy helper's check before it starts a new instance). |
 | `autotrade run --mode dry-run` | Full bot with the simulated broker: nothing is ever sent to the order API. Journals bars, signals, shadows and simulated trades. |
 | `autotrade run --mode demo [--exec taker\|maker]` | Same, with real orders on the demo account (taker by default, as in DESIGN.md). Refuses to start trading unless the session is a verified demo account. |
 | `autotrade run ... --hours N` | Stop after N hours (flattens, flushes, exits 0). For bounded test runs. |
@@ -301,6 +303,31 @@ resolved by name on the `.env` account's broker, and orders, quotes, stops and P
   account's `ct_depth` rows in QuestDB. `--compare-kql` is not available with `[signal]`.
 - Spread guard: symbols with a Binance signal use the cTrader quotes' own spread history (as `questdb_binance`);
   symbols with a cTrader signal use their bars' spread as before.
+
+### `[execution]`: the execution account from the account store
+
+    [execution]
+    account = "48664595"                 # ctidTraderAccountId; digits
+    # token_dir = "/etc/axioma/tokens"   # default; the file is <token_dir>/accounts/<account>.json
+
+- With the table, the account id and the token pair come from the per-account token file written by the admin app
+  (fields accessToken, refreshToken, expiresIn, obtained_at_epoch, account_id, is_live, ...). `clientID` and
+  `clientSecret` (the application's credentials) still come from `.env`; `.env`'s account id and tokens are not
+  used. Without the table nothing changes (every config in the repo today).
+- **Live accounts are refused** (`is_live: true` in the file): the bot is demo-only. The handshake refuses an
+  account listed with `isLive == true` (`autotrade/session.py`, `_handshake_once`), `DemoBroker` refuses every send
+  unless `verified_demo` (`autotrade/execution.py`), and `config.load` refuses any host but `demo.ctraderapi.com`.
+  The host is therefore always the demo host.
+- Tokens: every handshake re-reads the account file, so a pair rotated by the daily refresh
+  (`token-refresh-accounts.timer`, `admin_app/account_tokens.py`) is used at the next connect. When the broker
+  rejects the token, the bot takes the file's flock (`<id>.json.lock`, non-blocking retries for up to 60 s),
+  re-reads the file and: uses a pair that changed since it loaded it (no refresh call); otherwise refreshes over
+  its connection (`ProtoOARefreshTokenReq`) and writes the new pair back atomically (temp file, fsync, rename,
+  `<id>.json.prev`, mode 0600, owner kept). It never writes `.env`, `state/token.json` or another account's
+  file; when another account file holds the same refresh token (one OAuth login for several accounts) it does
+  not refresh at all and enters SAFE (run `python -m token_refresh --accounts --force`).
+- The unit needs write access to `/etc/axioma/tokens/accounts` for that write-back
+  (`deploy/ctrader-autotrade-template.service`).
 
 ### `source = "questdb"` / `"auto"` and `shadow = "questdb"` (P6)
 

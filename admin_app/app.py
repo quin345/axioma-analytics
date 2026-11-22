@@ -21,7 +21,7 @@ from functools import wraps
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
 
-from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, instances, token_store
+from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, token_store
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -55,7 +55,8 @@ DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrade
 {% for c, s, migrated in stores %}<tr><td>{{ c }}</td>
 {% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
 {% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
-<p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a></p>
+<p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a> |
+<a href="/admin/catalog">Strategy catalog (deploy)</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
 <table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
@@ -93,7 +94,7 @@ Pause: no new entries, open positions still exit on schedule.</p>
 {% else %}<a href="/admin/instances/{{ i.name }}/delete"><button>Delete</button></a>{% endif %}
 </td></tr>{% endfor %}</table>
 {% if not rows %}<p>No instances found.</p>{% endif %}
-<p><a href="/admin/">Back to the dashboard</a></p>""")
+<p><a href="/admin/catalog">Deploy a new instance from the strategy catalog</a> | <a href="/admin/">Back to the dashboard</a></p>""")
 DELETE_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Delete instance {{ i.name }}</h1>
 <p>This disables {{ i.unit }} and moves its unit file, {{ i.config }}, its state dir (journal) and its log dir
 into /root/axioma-archive/{{ i.name }}-&lt;UTC time&gt;/. Nothing is destroyed. The helper refuses while the bot runs or
@@ -126,6 +127,9 @@ def create_app(config: dict | None = None) -> Flask:
         "instances_unit_dir": None,   # default: /etc/systemd/system
         "systemctl_run": None,        # subprocess.run stand-in for systemctl show (tests)
         "helper_run": None,           # subprocess.run stand-in for the sudo helper (tests)
+        "qdb_query": None,            # deploy.qdb_query stand-in (tests): sql -> rows
+        "catalog_dir": None,          # default: deploy/catalog of the repo
+        "streams": None,              # default: deploy/ctrader_streams.toml
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -361,6 +365,95 @@ def create_app(config: dict | None = None) -> Flask:
         ok, outcome = instances.run_helper(argv, cfg["helper_run"] or subprocess.run)
         log.info("instance action=%s instance=%s ok=%s", action, name, ok)
         return render_template_string(ACTION_HTML, action=action, name=name, ok=ok, outcome=outcome)
+
+    # ---- strategy catalog and deploy (deploy.py; installs through the root helper's "deploy") ----
+
+    def deploy_inputs():
+        accounts = deploy.account_rows(cfg["token_dir"])
+        streams = cfg["streams"] if cfg["streams"] is not None else deploy.dc().load_streams()
+        choices = deploy.signal_choices(cfg["qdb_query"] or deploy.qdb_query, streams)
+        taken = deploy.taken_names(cfg["instances_ct_dir"], cfg["instances_unit_dir"])
+        return accounts, choices, taken, streams
+
+    def deploy_result(name, ok, outcome, status=200):
+        return render_template_string(deploy_pages.RESULT_HTML, name=name, ok=ok, outcome=outcome), status
+
+    def deploy_form(form, errors, status=200):
+        d = deploy.dc()
+        try:
+            t = d.get_template(form.get("strategy", ""), cfg["catalog_dir"])
+        except d.CatalogError:
+            abort(404)
+        accounts, choices, _, _ = deploy_inputs()
+        return render_template_string(deploy_pages.DEPLOY_HTML, t=t, form=form, errors=errors, accounts=accounts,
+                                      choices=choices, rows=range(1, deploy.FORM_ROWS + 1),
+                                      csrf=csrf_token()), status
+
+    @app.get("/admin/catalog")
+    @login_required
+    def catalog_page():
+        return render_template_string(deploy_pages.CATALOG_HTML,
+                                      templates=deploy.dc().list_templates(cfg["catalog_dir"]))
+
+    @app.get("/admin/deploy")
+    @login_required
+    def deploy_page():
+        return deploy_form(dict(strategy=request.args.get("strategy", "")), [])
+
+    @app.post("/admin/deploy/preview")
+    @login_required
+    def deploy_preview():
+        if not csrf_ok():
+            log.warning("deploy preview rejected: bad csrf")
+            abort(403)
+        accounts, choices, taken, streams = deploy_inputs()
+        res, errors = deploy.build(request.form, accounts, choices, taken, cfg["catalog_dir"], streams)
+        if errors:
+            return deploy_form(request.form.to_dict(), errors, 400)
+        token = secrets.token_urlsafe(32)
+        session["deploy_preview"] = dict(token=token, t=clock(), params=res["params"], sha=res["sha"])
+        return render_template_string(deploy_pages.PREVIEW_HTML, s=res["summary"], toml=res["toml"], sha=res["sha"],
+                                      token=token, csrf=csrf_token(), strategy=res["params"]["strategy"])
+
+    @app.post("/admin/deploy/confirm")
+    @login_required
+    def deploy_confirm():
+        if not csrf_ok():
+            log.warning("deploy confirm rejected: bad csrf")
+            abort(403)
+        saved = session.pop("deploy_preview", None)          # single use, before anything else
+        got = request.form.get("token", "")
+        fresh = isinstance(saved, dict) and 0 <= clock() - float(saved.get("t", 0)) <= deploy.PREVIEW_MAX_AGE_S
+        if not (fresh and got and hmac.compare_digest(str(saved.get("token", "")), got)):
+            log.warning("deploy confirm rejected: no valid preview token")
+            return deploy_result("-", False, "not confirmed: preview the config first (a preview is valid once, "
+                                             "for 10 minutes)", 400)
+        accounts, choices, taken, streams = deploy_inputs()
+        res, errors = deploy.build(deploy.form_from_params(saved.get("params") or dict()), accounts, choices,
+                                   taken, cfg["catalog_dir"], streams)
+        name = str((saved.get("params") or dict()).get("name", "-"))
+        if errors or res["sha"] != saved.get("sha"):
+            why = "; ".join(errors) if errors else "the config would differ from the preview"
+            return deploy_result(name, False, f"not deployed: {why}. Preview again.", 409)
+        d = deploy.dc()
+        acct = res["account"]
+        if acct["is_live"]:
+            if not d.LIVE_TRADING_SUPPORTED:
+                return deploy_result(name, False, "not deployed: live accounts are not supported for trading yet", 400)
+            if not d.live_confirmed(acct["account_id"], request.form.get("typed_account", ""),
+                                    request.form.get("typed_word", "")):
+                log.warning("deploy confirm rejected: live confirmation not typed")
+                return deploy_result(name, False, "not confirmed: type the account number and the word LIVE", 400)
+        try:
+            deploy.stage(cfg["instances_ct_dir"], name, res["toml"])
+        except (OSError, ValueError) as exc:
+            log.error("deploy staging failed instance=%s class=%s", name, type(exc).__name__)
+            return deploy_result(name, False, f"not deployed: staging failed ({type(exc).__name__}); see INSTALL.md "
+                                              f"(ctrader_autotrade/staging)", 500)
+        ok, outcome = instances.run_helper(deploy.deploy_argv(name), cfg["helper_run"] or subprocess.run,
+                                           timeout=deploy.DEPLOY_TIMEOUT_S)
+        log.info("deploy instance=%s account=%s ok=%s", name, acct["account_id"], ok)
+        return deploy_result(name, ok, outcome)
 
     @app.get("/")
     def root():

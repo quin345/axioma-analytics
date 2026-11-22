@@ -14,3 +14,7 @@ state/
 
 # generated daily trade reports (real trading data)
 reports/
+
+# admin deploy page: configs staged for the root helper (autotrade-ctl deploy), and its temp copies
+staging/
+.deploy-*.toml
