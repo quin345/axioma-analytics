@@ -769,6 +769,32 @@ def _short_gate(kind, detail):
     return kind
 
 
+def _trade_and_signal(conf):
+    """What an autotrader trades and where each symbol's signal comes from, from its config (no secrets)."""
+    symbols = conf.get("symbols") if isinstance(conf.get("symbols"), list) else []
+    data = conf.get("data") if isinstance(conf.get("data"), dict) else {}
+    signal = conf.get("signal") if isinstance(conf.get("signal"), dict) else None
+    per_symbol = {}
+    if signal is not None:
+        for sym in symbols:
+            entry = signal.get(sym) if isinstance(signal.get(sym), dict) else {}
+            if entry.get("venue") == "binance":
+                per_symbol[sym] = f"Binance {entry.get('symbol')}"
+            elif entry.get("venue") == "ctrader":
+                per_symbol[sym] = f"cTrader account {entry.get('account')} id {entry.get('symbol_id')}"
+            else:
+                per_symbol[sym] = "unknown"
+    elif isinstance(data.get("binance_symbols"), dict):
+        for sym in symbols:
+            per_symbol[sym] = f"Binance {data['binance_symbols'].get(sym)}"
+    elif data.get("binance_symbol"):
+        per_symbol = {sym: f"Binance {data['binance_symbol']}" for sym in symbols}
+    else:
+        per_symbol = {sym: "cTrader (own account)" for sym in symbols}
+    return {"symbols": ", ".join(str(x) for x in symbols) or None,
+            "signal": "; ".join(f"{k} <- {v}" for k, v in per_symbol.items()) or None}
+
+
 def autotrader_item(sources, unit, props, now):
     u = unit_item(unit, props, now)
     fields = {k: u[k] for k in ("ActiveState", "SubState", "UnitFileState", "since", "uptime_s",
@@ -793,6 +819,7 @@ def autotrader_item(sources, unit, props, now):
         instance = conf.get("instance") if isinstance(conf.get("instance"), dict) else {}
         fields["instance"] = instance.get("name")
         fields["timeframe"] = instance.get("timeframe")
+        fields.update(_trade_and_signal(conf))
         match = re.fullmatch(r"(\d+)m", str(instance.get("timeframe") or ""))
         configured_slot = int(match.group(1)) * 60 if match else None
     except Exception as exc:  # noqa: BLE001 - defaults stay
