@@ -11,6 +11,17 @@ instance name, the account and the symbols are chosen at deploy). Written next t
 """
 from . import registry as R
 
+# Deploy status is separate from the research verdict: every strategy the factory emits is DEPLOYABLE for a forward
+# test or discretionary use (the owner decides); the verdict (card.json "verdict", unchanged) is the research outcome.
+DEPLOY_STATUS = "DEPLOYABLE"
+DEPLOY_PURPOSE = "forward test / discretionary"
+
+
+def verdict_label(grade):
+    """The card's grade as a research-verdict wording ("NOT DEPLOYABLE" would read as a deploy status)."""
+    g = str(grade or "")
+    return "no edge after costs" if g.upper().startswith("NOT") else g.lower() or "-"
+
 # Hypotheses the bot computes live on its 1-minute bars (roles.SIGNALS kind "bars"): code -> bars of lookback.
 BOT_BARS = dict(C01=2, C02=16, C03=61, C04=60, C13=241)
 # The rest cannot be computed live; they can be journalled as null only (roles.SIGNALS kind "unavailable").
@@ -187,7 +198,8 @@ def artifact(card):
          "run_id = " + _q(card["run_id"]), "created = " + _q(card["created_utc"]),
          "prereg_sha256 = " + _q(card["prereg"]["sha256"]),
          "card = " + _q("research/strategy_catalog/" + card["name"] + "/card.json"),
-         "research_grade = " + _q(v["grade"]), "research_reason = " + _q("; ".join(v["reasons"])),
+         "deploy_status = " + _q(DEPLOY_STATUS), "deploy_purpose = " + _q(DEPLOY_PURPOSE),
+         "research_grade = " + _q(verdict_label(v["grade"])), "research_reason = " + _q("; ".join(v["reasons"])),
          "# data windows: discovery " + " .. ".join(str(x) for x in seg["discovery"]) + ", validation "
          + " .. ".join(str(x) for x in seg["validation"]) + ", test " + " .. ".join(str(x) for x in seg["test"]),
          "signal_feed = " + _q(feed), "suggested_symbol = " + _q(hint),

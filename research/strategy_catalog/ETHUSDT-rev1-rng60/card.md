@@ -1,6 +1,6 @@
 # ETHUSDT-rev1-rng60
 
-**Verdict: NOT DEPLOYABLE** - test net -8.11 bp/trade on binance (1295 trades), 90% lower bound -8.86, validation net -10.18; test net <= 0 after costs
+**Deploy status: DEPLOYABLE** (forward test / discretionary). Research verdict: no edge after costs - test net -8.11 bp/trade on binance (1295 trades), 90% lower bound -8.86, validation net -10.18; test net <= 0 after costs
 
 Run `ETHUSDT-20261122T184943Z` (2026-11-22T18:49:43Z), pre-registration sf1m-v1.1 sha256 `83e3f7e2e91b` (lock ok: True), commit `22fe127`.
 

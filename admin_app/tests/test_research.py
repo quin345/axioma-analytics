@@ -78,13 +78,19 @@ class ResearchTests(unittest.TestCase):
         (self.cat / "BTCUSDT-evil").symlink_to(out)
         self.assertEqual(self.get("/admin/research/BTCUSDT-evil").status_code, 404)
 
-    def test_grade_colours(self):
-        self.assertIn("#b00", research_pages.grade_style("NOT DEPLOYABLE"))
-        self.assertIn("#1a7f37", research_pages.grade_style("DEPLOYABLE (demo forward test)"))
-        self.assertIn("#f0ad00", research_pages.grade_style("FORWARD-TEST CANDIDATE"))
-        self.assertIn("#777", research_pages.grade_style("weird"))
+    def test_deploy_status_is_green_and_the_research_verdict_neutral(self):
+        for g in ("NOT DEPLOYABLE", "DEPLOYABLE (demo forward test)", "FORWARD-TEST CANDIDATE", "weird"):
+            self.assertEqual(research_pages.grade_style(g), research_pages.VERDICT_STYLE)   # never red or green
+        self.assertEqual(research_pages.verdict_label("NOT DEPLOYABLE"), "no edge after costs")
         self.login()
-        for g, col in (("DEPLOYABLE", "#1a7f37"), ("FORWARD-TEST CANDIDATE", "#f0ad00")):
+        for u in ("/admin/research", "/admin/research/" + NAMES[0]):
+            t = self.get(u).get_data(as_text=True)
+            self.assertIn("DEPLOYABLE</b>", t)
+            self.assertIn("background:#1a7f37", t)
+            self.assertNotIn("background:#b00", t)
+            self.assertNotIn("NOT DEPLOYABLE", t)
+            self.assertIn("no edge after costs", t)
+        for g, col in (("DEPLOYABLE", "#1a7f37"), ("FORWARD-TEST CANDIDATE", "#1a7f37")):
             p = self.cat / NAMES[0] / "card.json"
             card = json.loads(p.read_text())
             card["verdict"]["grade"] = g

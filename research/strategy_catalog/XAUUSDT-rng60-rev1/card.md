@@ -1,6 +1,6 @@
 # XAUUSDT-rng60-rev1
 
-**Verdict: NOT DEPLOYABLE** - test net -1.16 bp/trade on cfd (3161 trades), 90% lower bound -1.43, validation net -1.03; test net <= 0 after costs
+**Deploy status: DEPLOYABLE** (forward test / discretionary). Research verdict: no edge after costs - test net -1.16 bp/trade on cfd (3161 trades), 90% lower bound -1.43, validation net -1.03; test net <= 0 after costs
 
 Run `XAUUSDT-20261122T184007Z` (2026-11-22T18:40:07Z), pre-registration sf1m-v1.1 sha256 `83e3f7e2e91b` (lock ok: True), commit `22fe127`.
 
