@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
         self.tokens.mkdir()
         self.app_env, self.local, self.repo_streams = t / "app.env", t / "local.toml", t / "repo.toml"
         self.refs = (t / "run_all.sh", t / "cron")
-        self.app_env.write_text(f"ctrader_client_id={CLIENT_ID}\nctrader_client_secret={CLIENT_SECRET}\n")
+        self.app_env.write_text(f'CTRADER_APP_CLIENT_ID="{CLIENT_ID}"\nCTRADER_APP_CLIENT_SECRET="{CLIENT_SECRET}"\n')
         self.repo_streams.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 41\nname = "XAUUSD"\n')
         self.refs[0].write_text("for b in icmarketssc-48449283; do echo $b-XAUUSD.env; done\n")
         self.token_file(ACCOUNT, False)
@@ -208,9 +208,9 @@ class CreateTests(Base):
         (self.tokens / "5.json").symlink_to(self.tokens / f"{ACCOUNT}.json")
         refused("no readable token file", "create", "5", "demo", "icmarketssc", "A:1")
         for bad in ("a b", "x;y", "", "a'b"):
-            self.app_env.write_text(f"ctrader_client_id={CLIENT_ID}\nctrader_client_secret={bad}\n")
+            self.app_env.write_text(f"CTRADER_APP_CLIENT_ID={CLIENT_ID}\nCTRADER_APP_CLIENT_SECRET={bad}\n")
             refused("app credentials", "create", ACCOUNT, "demo", "icmarketssc", "A:1")
-        self.app_env.write_text(f"ctrader_client_id={CLIENT_ID}\n")
+        self.app_env.write_text(f"CTRADER_APP_CLIENT_ID={CLIENT_ID}\n")
         refused("app credentials", "create", ACCOUNT, "demo", "icmarketssc", "A:1")
 
     def test_refuse_existing_instance_before_writing_anything(self):

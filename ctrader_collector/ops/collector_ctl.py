@@ -47,6 +47,7 @@ from typing import Callable, Optional
 REPO = Path("/root/axioma-analytics")
 ENV_DIR = Path("/etc/ctrader-collector")
 APP_ENV = Path("/etc/axioma/ctrader-app.env")
+APP_ENV_KEYS = ("CTRADER_APP_CLIENT_ID", "CTRADER_APP_CLIENT_SECRET")
 TOKEN_ACCOUNTS = Path("/etc/axioma/tokens/accounts")
 STREAMS_LOCAL = Path("/etc/axioma/ctrader_streams.local.toml")
 STREAMS_REPO = REPO / "deploy" / "ctrader_streams.toml"
@@ -375,10 +376,11 @@ class Ctl:
     # -- credentials (never printed) --
     def _app_creds(self) -> tuple:
         try:
-            env = parse_env(_read_nofollow(self.app_env), ("ctrader_client_id", "ctrader_client_secret"))
+            # Same file and keys as admin_app/ctrader_oauth.load_app_creds (values may be quoted).
+            env = parse_env(_read_nofollow(self.app_env), APP_ENV_KEYS)
         except OSError:
             raise Refused("refused: cannot read the app credentials file")
-        cid, sec = env.get("ctrader_client_id", ""), env.get("ctrader_client_secret", "")
+        cid, sec = env.get(APP_ENV_KEYS[0], ""), env.get(APP_ENV_KEYS[1], "")
         if not APP_VALUE_RE.fullmatch(cid) or not APP_VALUE_RE.fullmatch(sec):
             raise Refused("refused: app credentials missing or contain characters that are not allowed")
         return cid, sec

@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### collector-ctl read the wrong app-credential keys
+- First real "Make collector" (EURUSD on 48449283 and on 48935994) was refused with "app credentials missing": the helper looked for `ctrader_client_id`/`ctrader_client_secret`, but `/etc/axioma/ctrader-app.env` uses `CTRADER_APP_CLIENT_ID`/`CTRADER_APP_CLIENT_SECRET` (quoted). Fixed (`APP_ENV_KEYS`, same keys as `admin_app/ctrader_oauth.load_app_creds`); tests now use the real format. Nothing was written by the refused attempts. Needs a re-install of `/usr/local/sbin/collector-ctl`.
+
 ### Unified cTrader ID login (branch `feat/ctid-login`, not merged)
 - Owner request: one login per cTrader ID (id.ctrader.com, or Google via `id.ctrader.com/connect/google?keepAuth=1`), every account of the ID added automatically with demo/live and broker, one shared access/refresh pair, several IDs, delete an ID, any account usable as a collector or for autotrade.
 - Finding: `openapi.ctrader.com/apps/auth` already redirects through `openapi.ctrader.com/sso/login` to `id.ctrader.com/api/login`; only the Open API code exchange yields tokens. The Google link signs in to cTrader ID but never returns to us, so the admin page opens it in a popup and then continues to the authorize step (which reuses the cTrader ID session). The owner's four `/auto-trade/start` attempts 09:32-09:34 UTC never reached the callback.
