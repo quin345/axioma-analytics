@@ -4,12 +4,15 @@ from twisted.internet import reactor
 from twisted.internet.task import LoopingCall
 
 from ctrader_open_api import Client, EndPoints, Protobuf, TcpProtocol
-from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoHeartbeatEvent
+from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoErrorRes, ProtoHeartbeatEvent
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountAuthReq,
     ProtoOAAccountAuthRes,
+    ProtoOAAccountDisconnectEvent,
+    ProtoOAAccountsTokenInvalidatedEvent,
     ProtoOAApplicationAuthReq,
     ProtoOAApplicationAuthRes,
+    ProtoOAClientDisconnectEvent,
     ProtoOADepthEvent,
     ProtoOAErrorRes,
     ProtoOASpotEvent,
@@ -19,24 +22,29 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOASymbolsListRes,
 )
 
+from token_source import TOKEN_ERROR_CODES
+
 log = logging.getLogger(__name__)
 
 HEARTBEAT_SECONDS = 10
 
 
 class CTraderSession:
-    def __init__(self, config, on_depth, on_spot, on_fatal):
+    def __init__(self, config, on_depth, on_spot, on_fatal, on_token_error=None):
         """
         config:   a Config object from config.py
         on_depth: function(event, symbol_name) called for every depth event
         on_spot:  function(event, symbol_name) called for every spot event
         on_fatal: function(reason) called once something unrecoverable happens
                   (disconnect, error response, bad symbol, callback exception)
+        on_token_error: function(reason) for a rejected or invalidated access token (defaults to
+                  on_fatal): the process must exit so the restart reads the token again
         """
         self._cfg = config
         self._on_depth = on_depth
         self._on_spot = on_spot
         self._on_fatal = on_fatal
+        self._on_token_error = on_token_error or on_fatal
         self._heartbeat = None
         self._symbol_ids = {}
         self._symbol_names = {}
@@ -114,8 +122,29 @@ class CTraderSession:
                 return
             self._on_spot(payload, name)
 
-        elif isinstance(payload, ProtoOAErrorRes):
-            self._on_fatal(f"cTrader error {payload.errorCode}: {payload.description}")
+        elif isinstance(payload, (ProtoOAErrorRes, ProtoErrorRes)):
+            reason = f"cTrader error {payload.errorCode}: {payload.description}"
+            if payload.errorCode in TOKEN_ERROR_CODES:
+                self._on_token_error(f"access token {self._cfg.token_fp} rejected, {reason}")
+            else:
+                self._on_fatal(reason)
+
+        elif isinstance(payload, ProtoOAAccountsTokenInvalidatedEvent):
+            # Sent when the token is refreshed or revoked elsewhere (e.g. by the daily account refresh).
+            ids = list(payload.ctidTraderAccountIds)
+            if not ids or self._cfg.ctid_trader_account_id in ids:
+                self._on_token_error(f"access token {self._cfg.token_fp} invalidated by cTrader "
+                                     f"(reason: {payload.reason or 'none given'})")
+            else:
+                log.info("Token invalidated for other accounts %s, not ours", ids)
+
+        elif isinstance(payload, ProtoOAAccountDisconnectEvent):
+            # The account session was dropped server side; it needs a new account auth (a restart).
+            if payload.ctidTraderAccountId == self._cfg.ctid_trader_account_id:
+                self._on_token_error("cTrader dropped the account session (ProtoOAAccountDisconnectEvent)")
+
+        elif isinstance(payload, ProtoOAClientDisconnectEvent):
+            self._on_fatal(f"cTrader is closing the connection: {payload.reason or 'no reason given'}")
 
     # ---- request steps ----
 

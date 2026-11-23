@@ -75,8 +75,8 @@ name must equal `<broker>-<account>-<symbols joined by +>` (it is also the bus p
 collector from `/root/axioma-analytics/ctrader_collector/` (vendored; `/root/data-mining-project/collector/` is the
 identical original).
 
-1. **Create its env file** from the sibling of the same account (it holds the account token and Event Hub
-   settings, so copy it, do not print it):
+1. **Create its env file** from the sibling of the same account (it holds the app credentials and settings, so
+   copy it, do not print it; the access token itself comes from the account store, section 6):
    `cp /etc/ctrader-collector/icmarketssc-48449283-BTCUSD.env /etc/ctrader-collector/icmarketssc-48449283-EURUSD.env`
 2. **Set the symbol name.** Edit only the `symbols=` line, using the symbol name exactly as the cTrader account
    spells it (the collector stops with `Symbol 'X' not found on this account` otherwise):
@@ -219,3 +219,42 @@ The steps the 48664595 retirement used; the same for any collected account.
    asyncio.run(m())"
    ```
 
+---
+
+## 6. cTrader access tokens (collectors and bots)
+
+**Flow.** One token pair per account lives in `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json`
+(axioma:axioma 0600; fields `accessToken`, `refreshToken`, `expiresIn`, `obtained_at_epoch`, `account_id`,
+`is_live`, `broker`, `trader_login`). The admin page writes it (OAuth callback); `token-refresh-accounts.timer`
+(daily 00:00 + up to 1 h random delay, user axioma, `python -m token_refresh --accounts`) refreshes every pair with
+less than **72 h** left (`admin_app/account_tokens.py` `THRESHOLD_S`; two runs can be 25 h apart, so 72 h gives at
+least two attempts before expiry) and writes the new pair under an exclusive flock on `<id>.json.lock`.
+
+- **Collectors** (`ctrader-collector@`) read the access token from that file at every start (shared flock, read
+  only, never refresh; `ctrader_collector/README.md` "Access token"). The env `access_token` is used only when the
+  account has no store file, or when the env file sets `TOKEN_SOURCE=env`. A rejected or invalidated token
+  (including the invalidation cTrader sends after a refresh) makes the collector exit 1; systemd restarts it 10 s
+  later on the store's token (about 10-20 s of missing data). Every 10 min it also checks the store and, if its own
+  token expires within 1 h and the store already holds a newer one, exits 0 to switch before expiry.
+- **Bots** with `[execution] account` read the same file at every handshake and refresh over their own connection
+  only when the broker rejects the token and the file still holds the pair they used
+  (`ctrader_autotrade/autotrade/account_store.py`).
+
+**Check** (no token values; fingerprints only):
+
+```bash
+systemctl list-timers token-refresh-accounts.timer --no-pager
+cat /etc/axioma/tokens/accounts/48449283.status.json            # last_attempt, ok, error_class
+journalctl -u 'ctrader-collector@*' --since today --no-pager | grep -E 'access token|RESTART|FATAL'
+```
+
+The collector's start line reads `access token from account store /etc/axioma/tokens/accounts/<id>.json fingerprint
+<fp>, expires <UTC>`; the admin page shows the store's expiry.
+
+**Stale store** (journal: `the account store still holds the rejected token` or `holds no newer token`): refresh the
+account by hand, `cd /root/axioma-analytics && sudo -u axioma venv/bin/python -m token_refresh --accounts --force`
+(or reconnect the account on the admin page). The collector picks the new token up at its next restart (within 10 s
+when it is in the reject loop).
+
+**Force the old env token** (rollback lever, root): add `TOKEN_SOURCE=env` to
+`/etc/ctrader-collector/<instance>.env` and restart the instance; remove the line to return to the store.

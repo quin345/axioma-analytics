@@ -6,7 +6,9 @@
 # Instance name = <broker>-<ctidTraderAccountId>-<SYMBOL>; its settings live in
 # /etc/ctrader-collector/<instance>.env (mode 0600, never committed). Variable names are
 # the ones collector/config.py reads (lowercase except CTRADER_HOST and AZURE_*):
-#   ctrader_client_id ctrader_client_secret access_token ctidTraderAccountId
+#   ctrader_client_id ctrader_client_secret ctidTraderAccountId access_token (fallback only: the access token
+#   is read from /etc/axioma/tokens/accounts/<ctidTraderAccountId>.json when that file exists, see
+#   ctrader_collector/README.md "Access token"; optional TOKEN_DIR, TOKEN_SOURCE=env)
 #   CTRADER_HOST (demo|live) broker symbols (cTrader symbol NAME, e.g. XAUUSD or XAUUSD.pro)
 #   eventhub_namespace eventhub_endpoint AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
 #
