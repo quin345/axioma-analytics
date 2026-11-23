@@ -22,7 +22,11 @@ import time
 from . import ctrader_oauth, token_store
 
 log = logging.getLogger("account_tokens")
-THRESHOLD_S = 86400
+# Refresh when less than this is left. The timer is OnCalendar=daily + RandomizedDelaySec=1h (re-drawn per run), so
+# two runs can be up to 25 h apart: with 24 h a pair holding 24-25 h at one run expired before the next one (and a
+# single failed run meant expiry). 72 h gives every pair at least two attempts (>= 47 h and >= 22 h left) before it
+# expires; the cost is one rotation about two days earlier per ~30-day token life.
+THRESHOLD_S = 3 * 86400
 
 
 def needs_refresh(store: dict | None, now: float, threshold: float = THRESHOLD_S) -> bool:

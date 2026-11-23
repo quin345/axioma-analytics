@@ -4,7 +4,8 @@
     python -m token_refresh --consumer collector|autotrade [--force]   # legacy per-consumer stores
     python -m token_refresh --migrate [--host demo|live]   # one-shot: legacy stores -> account files
 
-Refresh takes the store lock, reloads the store, refreshes only when less than 24 h remain (or --force),
+Refresh takes the store lock, reloads the store, refreshes only when less than 72 h remain
+(account_tokens.THRESHOLD_S; or --force),
 writes the new store atomically (keeping <store>.prev). On failure the old store is kept and a status
 file gets {last_attempt, ok, error_class} - no secrets anywhere.
 

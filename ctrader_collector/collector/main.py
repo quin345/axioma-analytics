@@ -8,6 +8,7 @@ from twisted.internet.task import LoopingCall
 from aggregate import build_aggregate
 from bus_sink import iso_us
 from config import load_config
+import token_source
 from ctrader_session import CTraderSession
 from order_book import OrderBook
 
@@ -23,7 +24,8 @@ def _wall_us():
 class Collector:
     """
     Turns cTrader events into Event Hub records and/or bus events and owns the exit code:
-    0 only after a clean shutdown (SIGTERM), 1 for any fatal condition.
+    0 only after a clean shutdown (SIGTERM) or a planned restart (restart(): onto a refreshed access token),
+    1 for any fatal condition (a rejected or invalidated access token included).
 
     sink: the EventHubSink (None with SINK=bus). bus: a bus_sink.BusSink (None with SINK=eventhub).
     With a bus, every record gains ts_recv (decision D5: local receipt time, ISO-8601 UTC in us,
@@ -128,6 +130,20 @@ class Collector:
         self.begin_shutdown()
         self._stop()
 
+    def restart(self, reason):
+        """Planned restart (e.g. onto a refreshed access token): flush, exit 0, systemd (Restart=always) restarts
+        the process 10 s later."""
+        if self._shutting_down:
+            log.info("Ignoring during shutdown: %s", reason)
+            return
+        log.warning("RESTART, exiting with code 0: %s", reason)
+        self.begin_shutdown()
+        self._stop()
+
+    @property
+    def shutting_down(self):
+        return self._shutting_down
+
     def begin_shutdown(self):
         """The event loop is stopping (SIGTERM or after a fatal error)."""
         self._shutting_down = True
@@ -164,6 +180,29 @@ def make_sinks(cfg):
     return sink, bus
 
 
+def token_handlers(cfg, collector):
+    """(TokenWatch or None, on_token_error) for this process (token_source.py).
+
+    The watch re-reads the account store every CHECK_SECONDS and calls collector.restart (exit 0) to move onto a
+    refreshed token before the one in use expires. on_token_error (a rejected or invalidated token) logs what the
+    restart will use, then collector.fatal: flush and exit 1, systemd restarts 10 s later with the store token.
+    """
+    watch = None
+    if cfg.token_store_path:
+        in_use = token_source.AccessToken(value=cfg.access_token, source=cfg.token_source,
+                                          fingerprint=cfg.token_fp, expires_at=cfg.token_expires_at,
+                                          path=cfg.token_store_path)
+        watch = token_source.TokenWatch(in_use, cfg.ctid_trader_account_id, cfg.token_store_path,
+                                        collector.restart)
+
+    def on_token_error(reason):
+        if watch is not None and not collector.shutting_down:
+            watch.explain_rejection()
+        collector.fatal(reason)
+
+    return watch, on_token_error
+
+
 def main():
     logging.basicConfig(
         level=logging.INFO,
@@ -173,7 +212,7 @@ def main():
 
     cfg = load_config()
     sink, bus = make_sinks(cfg)
-    log.info("starting %s sink=%s", cfg.instance, cfg.sink)
+    log.info("starting %s sink=%s token=%s:%s", cfg.instance, cfg.sink, cfg.token_source, cfg.token_fp)
 
     def stop():
         if reactor.running:
@@ -188,12 +227,16 @@ def main():
             lambda failure: collector.fatal(f"{func.__name__} failed: {failure.getErrorMessage()}")
         )
 
-    session = CTraderSession(cfg, collector.on_depth, collector.on_spot, collector.fatal)
+    watch, on_token_error = token_handlers(cfg, collector)
+    session = CTraderSession(cfg, collector.on_depth, collector.on_spot, collector.fatal,
+                             on_token_error=on_token_error)
     # Twisted turns SIGTERM into a reactor stop; mark it as a clean shutdown.
     reactor.addSystemEventTrigger("before", "shutdown", collector.begin_shutdown)
     run_timer(collector.flush, FLUSH_SECONDS)
     if cfg.stall_seconds:
         run_timer(collector.check_stall, min(10, cfg.stall_seconds))
+    if watch is not None:
+        run_timer(watch.check, token_source.CHECK_SECONDS)
     try:
         session.start()
     finally:

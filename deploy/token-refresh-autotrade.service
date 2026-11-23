@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh the cTrader autotrade token store (only when < 24 h remain)
+Description=Refresh the cTrader autotrade token store (only when < 72 h remain)
 
 [Service]
 Type=oneshot

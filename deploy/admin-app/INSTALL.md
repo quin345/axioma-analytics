@@ -61,7 +61,7 @@ ls -l /etc/axioma/tokens/accounts/        # one <id>.json per account; do not ca
 # 3. new refresh timer; the legacy timers then only log outcome=migrated for migrated stores
 cp deploy/token-refresh-accounts.service deploy/token-refresh-accounts.timer /etc/systemd/system/
 systemctl daemon-reload
-sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped (it refreshes only pairs with less than 24 h left)
+sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped (it refreshes only pairs with less than 72 h left)
 systemctl enable --now token-refresh-accounts.timer
 # 4. once both stores report migrated, the legacy timers can be disabled
 systemctl disable --now token-refresh-collector.timer token-refresh-autotrade.timer

@@ -1,5 +1,8 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional
+
+import token_source
 
 SINKS = ("eventhub", "both", "bus")
 
@@ -9,8 +12,8 @@ class Config:
     eventhub_namespace: str
     eventhub_name: str
     ctrader_client_id: str
-    ctrader_client_secret: str
-    access_token: str
+    ctrader_client_secret: str = field(repr=False)
+    access_token: str = field(repr=False)   # the token this process uses (token_source.py)
     ctid_trader_account_id: int
     symbols: list
     broker: str
@@ -25,6 +28,12 @@ class Config:
     bus_buffer_msgs: int = 100_000
     bus_buffer_mb: int = 48
     bus_fatal_seconds: int = 0  # SINK=bus: a bus outage longer than this is fatal (0 = never; it buffers)
+    # Where access_token came from (token_source.py; logged by fingerprint only). token_store_path: the account
+    # store file TokenWatch re-reads while running (None with TOKEN_SOURCE=env: no store involved).
+    token_source: str = "env"
+    token_fp: str = ""
+    token_expires_at: Optional[float] = None
+    token_store_path: Optional[str] = None
 
     @property
     def uses_eventhub(self):
@@ -65,6 +74,14 @@ def load_config():
         raise RuntimeError("CTRADER_HOST must be 'live' or 'demo'")
 
     symbols = [s.strip() for s in _require("symbols").split(",") if s.strip()]
+    account = int(_require("ctidTraderAccountId"))
+    # The account store file when it exists, else the env access_token (token_source.py); read at every start.
+    try:
+        token = token_source.load_access_token(account, host)
+        store = (None if token_source.token_mode() == "env"
+                 else str(token_source.store_path(token_source.token_dir(), account)))
+    except token_source.TokenSourceError as exc:
+        raise RuntimeError(str(exc)) from None
 
     stall_seconds = int(os.environ.get("stall_seconds", "").strip() or 300)
     if stall_seconds < 0:
@@ -81,8 +98,8 @@ def load_config():
         eventhub_name=eh("eventhub_endpoint"),
         ctrader_client_id=_require("ctrader_client_id"),
         ctrader_client_secret=_require("ctrader_client_secret"),
-        access_token=_require("access_token"),
-        ctid_trader_account_id=int(_require("ctidTraderAccountId")),
+        access_token=token.value,
+        ctid_trader_account_id=account,
         symbols=symbols,
         broker=_require("broker"),
         ctrader_host=host,
@@ -92,4 +109,8 @@ def load_config():
         bus_buffer_msgs=_int("BUS_BUFFER_MSGS", 100_000, 1),
         bus_buffer_mb=_int("BUS_BUFFER_MB", 48, 1),
         bus_fatal_seconds=_int("BUS_FATAL_SECONDS", 0, 0),
+        token_source=token.source,
+        token_fp=token.fingerprint,
+        token_expires_at=token.expires_at,
+        token_store_path=store,
     )

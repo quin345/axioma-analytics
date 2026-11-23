@@ -153,10 +153,21 @@ class RefreshTests(Base):
     def test_threshold_boundary(self):
         now = self.now[0]
         # remaining = obtained + expiresIn - now
-        under = {"obtained_at_epoch": now, "expiresIn": 86400 - 1}
-        over = {"obtained_at_epoch": now, "expiresIn": 86400 + 1}
+        under = {"obtained_at_epoch": now, "expiresIn": token_refresh.THRESHOLD_S - 1}
+        over = {"obtained_at_epoch": now, "expiresIn": token_refresh.THRESHOLD_S + 1}
         self.assertTrue(token_refresh.needs_refresh(under, now))
         self.assertFalse(token_refresh.needs_refresh(over, now))
+
+    def test_threshold_covers_two_daily_timer_runs(self):
+        # The timers run OnCalendar=daily with RandomizedDelaySec=1h: consecutive runs are up to 25 h apart.
+        # A pair must get at least two refresh attempts before it expires, so the threshold must exceed 2 x 25 h.
+        import re
+        from pathlib import Path
+        timer_file = Path(token_refresh.__file__).resolve().parent / "deploy" / "token-refresh-accounts.timer"
+        timer = timer_file.read_text()
+        self.assertIn("OnCalendar=daily", timer)
+        delay_h = int(re.search("RandomizedDelaySec=([0-9]+)h", timer).group(1))
+        self.assertGreater(token_refresh.THRESHOLD_S, 2 * (24 + delay_h) * 3600)
 
     def test_refreshes_when_close(self):
         out, path = self.run_refresh(sample(obtained=self.now[0], expires_in=3600))

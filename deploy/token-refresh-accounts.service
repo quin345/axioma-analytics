@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh the per-account cTrader token files (only pairs with < 24 h left, once per shared pair)
+Description=Refresh the per-account cTrader token files (only pairs with < 72 h left, once per shared pair)
 
 [Service]
 Type=oneshot
