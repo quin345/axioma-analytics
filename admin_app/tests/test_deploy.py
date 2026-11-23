@@ -340,8 +340,8 @@ class NameAndSignalTests(Tree):
         self.assertEqual(dc.load_streams()[(DEMO, 41)], "XAUUSD")     # label kept for history
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "s.toml"
-            f.write_text('[[stream]]\naccount = "1"\nsymbol_id = 2\nname = "X"\nretired = "2026-01-01"\n'
-                         '[[stream]]\naccount = "3"\nsymbol_id = 4\nname = "Y"\n')
+            f.write_text('[[stream]]\naccount = "1"\nsymbol_id = 2\nname = "XX"\nretired = "2026-01-01"\n'
+                         '[[stream]]\naccount = "3"\nsymbol_id = 4\nname = "YY"\n')
             self.assertEqual(dc.retired_streams(f), {("1", 2)})
             self.assertEqual(dc.retired_streams(Path(d) / "missing.toml"), set())
 
