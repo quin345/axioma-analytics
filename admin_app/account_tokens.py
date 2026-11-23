@@ -63,19 +63,51 @@ def _group_by_refresh_token(paths: list[str], now: float, outcomes: dict) -> dic
     return groups
 
 
+def _lock_group(stack: contextlib.ExitStack, rt: str, paths: list[str], base_dir) -> list[str]:
+    """Lock `paths` (sorted) and make sure no unlocked file holds `rt`.
+
+    Grouping reads the files without locks, so a concurrent login may since have written this pair to
+    files outside the group; refreshing only part of it would split the pair. If such files exist the
+    locks are released and the whole set is locked again (always in ascending order)."""
+    paths = list(paths)
+    for attempt in range(5):
+        for p in sorted(paths):
+            stack.enter_context(token_store.locked(p))
+        extra = []
+        for p in token_store.list_account_paths(base_dir):
+            if p in paths:
+                continue
+            try:
+                s = token_store.read_store(p)
+            except (OSError, ValueError):
+                continue
+            if isinstance(s, dict) and s.get("refreshToken") == rt:
+                extra.append(p)
+        if not extra or attempt == 4:
+            return paths
+        stack.close()
+        paths = sorted(set(paths) | set(extra))
+
+
 def refresh_accounts(base_dir: str | None = None, force: bool = False, *, creds_path: str | None = None,
-                     http=None, now: float | None = None) -> dict[str, str]:
+                     http=None, now: float | None = None, only_ids: set[int] | None = None) -> dict[str, str]:
     """Refresh every account token pair that needs it. Returns {"<id>.json": outcome} with outcome in
-    refreshed / skipped / failed. Token values never appear in the result, logs or status files."""
+    refreshed / skipped / failed. Token values never appear in the result, logs or status files.
+    only_ids limits the run to the token groups that contain one of those accounts; a group is still
+    refreshed as a whole, so a file sharing the pair is never left holding a spent refresh token."""
     now = time.time() if now is None else now
     outcomes: dict[str, str] = {}
     groups = _group_by_refresh_token(token_store.list_account_paths(base_dir), now, outcomes)
+    if only_ids is not None:
+        def wanted(p):
+            return int(os.path.basename(p)[:-len(".json")]) in only_ids
+        groups = {rt: ps for rt, ps in groups.items() if any(wanted(p) for p in ps)}
+        outcomes = {n: o for n, o in outcomes.items() if int(n[:-len(".json")]) in only_ids}
     creds = None
     for rt, paths in groups.items():
         names = [os.path.basename(p) for p in paths]
         with contextlib.ExitStack() as stack:
-            for p in sorted(paths):
-                stack.enter_context(token_store.locked(p))
+            paths = _lock_group(stack, rt, paths, base_dir)
             # Re-read under the locks: a concurrent callback may have replaced a file's pair.
             members = []
             for p in paths:
