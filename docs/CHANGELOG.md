@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Status page: EURUSD and GBPUSD collectors showed "unknown"
+- `ctrader-collector@icmarketssc-48449283-EURUSD` (symbol id 1) and `@icmarketssc-21643149-GBPUSD` (symbol id 2), made from the admin page with collector-ctl, were running and publishing, but the status page rated their data "unknown: symbol not in the catalogue": it names a collector's stream from the SQLite symbol catalogue, which had no rows for these (account, symbol id) pairs. Added both to `webapp/symbols_manual.csv` (FX) and loaded them into `symbol_manual` in the live DB (`load_symbols.py`); no restart needed. Both now show ok / live. Each new collector still needs a catalogue row until the status page also reads the streams overlay (open item).
+
 ### collector-ctl refused an empty streams overlay
 - "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
 
