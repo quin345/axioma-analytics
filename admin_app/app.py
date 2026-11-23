@@ -179,7 +179,7 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/")
     @login_required
     def dashboard():
-        v = ctid_store.view(cfg["token_dir"], clock(), bots_by_account(), collectors_by_account())
+        v = ctid_store.view(cfg["token_dir"], clock(), bots_by_account() or {}, collectors_by_account())
         return render_template_string(ctid_pages.DASH_HTML, ctids=v["ctids"], unassigned=v["unassigned"],
                                       csrf=csrf_token(), live_ok=deploy.dc().LIVE_TRADING_SUPPORTED)
 
@@ -309,17 +309,26 @@ def create_app(config: dict | None = None) -> Flask:
     def find_row(name: str):
         return next((r for r in instance_rows() if r["name"] == name), None)
 
-    def bots_by_account() -> dict:
-        """{"<account id>": [instance names]} over every discovered instance, running or not."""
+    def bots_by_account():
+        """{"<account id>": [instance names]} over every discovered instance, running or not; None when discovery
+        fails (delete and forget then fail closed)."""
         out: dict = {}
         try:
             rows = instance_rows()
         except Exception as e:
             log.warning("instance discovery failed class=%s", type(e).__name__)
-            return out
+            return None
         for r in rows:
             if r.get("account_id") is not None:
                 out.setdefault(str(r["account_id"]), []).append(r["name"])
+        return out
+
+    def guarded_blockers(ids: list) -> list:
+        """delete_blockers, failing closed when the bot list cannot be read."""
+        bots = bots_by_account()
+        out = ctid_store.delete_blockers(ids, bots or {}, collectors_by_account())
+        if bots is None and ids:
+            out.append("bot list unavailable: cannot verify")
         return out
 
     def collectors_by_account():
@@ -400,7 +409,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     def delete_context(u: int):
         ids = ctid_store.member_account_ids(cfg["token_dir"], u)
-        return ids, ctid_store.delete_blockers(ids, bots_by_account(), collectors_by_account())
+        return ids, guarded_blockers(ids)
 
     @app.get("/admin/ctid/<uid>/delete")
     @login_required
@@ -436,7 +445,7 @@ def create_app(config: dict | None = None) -> Flask:
         u = uid_or_404(uid)
         if not collectors.ACCOUNT_RE.fullmatch(aid):
             abort(404)
-        blockers = ctid_store.delete_blockers([int(aid)], bots_by_account(), collectors_by_account())
+        blockers = guarded_blockers([int(aid)])
         if blockers:
             return action_page("Forget account", False, blockers, 409)
         try:

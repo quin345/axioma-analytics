@@ -299,6 +299,17 @@ class DeleteTests(Base):
         self.assertEqual(self.post("/admin/ctid/777/delete", {"confirm_id": "777"}).status_code, 409)
         self.assertEqual(len(token_store.list_account_paths(self.dir)), 2)
 
+    def test_fails_closed_when_bot_discovery_fails(self):
+        self.login_ctid()
+        from unittest import mock
+        with mock.patch("admin_app.instances.list_instances", side_effect=RuntimeError("boom")):
+            r = self.get("/admin/ctid/777/delete")
+            self.assertEqual(r.status_code, 409)
+            self.assertIn("bot list unavailable", r.get_data(as_text=True))
+            self.assertEqual(self.post("/admin/ctid/777/delete", {"confirm_id": "777"}).status_code, 409)
+            self.assertEqual(self.get("/admin/").status_code, 200)
+        self.assertEqual(len(token_store.list_account_paths(self.dir)), 2)
+
     def test_wrong_typed_id_400_then_delete(self):
         self.login_ctid()
         r = self.get("/admin/ctid/777/delete")
