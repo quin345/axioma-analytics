@@ -5,8 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Status page reads the collector streams overlay
+- `webapp/status.py` now reads `/etc/axioma/ctrader_streams.local.toml` after `deploy/ctrader_streams.toml` (an overlay entry replaces the repo entry for the same account + symbol id; a missing or malformed file only loses its own entries). Retired marks include the overlay, so a collector stopped from the admin page shows n/a instead of stale/down. Stream-file names fill the gaps where the symbol catalogue has no row, so a collector made from the admin page gets its symbolId and a real data status instead of "symbol not in the catalogue". Merged and deployed (`axioma` restarted 2026-11-23); live status confirms the EURUSD and GBPUSD collectors ok.
+
 ### Status page: EURUSD and GBPUSD collectors showed "unknown"
-- `ctrader-collector@icmarketssc-48449283-EURUSD` (symbol id 1) and `@icmarketssc-21643149-GBPUSD` (symbol id 2), made from the admin page with collector-ctl, were running and publishing, but the status page rated their data "unknown: symbol not in the catalogue": it names a collector's stream from the SQLite symbol catalogue, which had no rows for these (account, symbol id) pairs. Added both to `webapp/symbols_manual.csv` (FX) and loaded them into `symbol_manual` in the live DB (`load_symbols.py`); no restart needed. Both now show ok / live. Each new collector still needs a catalogue row until the status page also reads the streams overlay (open item).
+- `ctrader-collector@icmarketssc-48449283-EURUSD` (symbol id 1) and `@icmarketssc-21643149-GBPUSD` (symbol id 2), made from the admin page with collector-ctl, were running and publishing, but the status page rated their data "unknown: symbol not in the catalogue": it names a collector's stream from the SQLite symbol catalogue, which had no rows for these (account, symbol id) pairs. Added both to `webapp/symbols_manual.csv` (FX) and loaded them into `symbol_manual` in the live DB (`load_symbols.py`); no restart needed. Both now show ok / live. The status page now also reads the streams overlay (entry above), so later admin-made collectors need no catalogue row.
 
 ### collector-ctl refused an empty streams overlay
 - "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
