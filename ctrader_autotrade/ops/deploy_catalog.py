@@ -25,6 +25,7 @@ from typing import Optional
 REPO = Path(__file__).resolve().parents[2]
 CATALOG_DIR = REPO / "research" / "strategy_catalog"   # every artifact: <name>/strategy.toml
 STREAMS_FILE = REPO / "deploy" / "ctrader_streams.toml"
+STREAMS_LOCAL = Path("/etc/axioma/ctrader_streams.local.toml")   # overlay written by collector-ctl, outside git
 DEMO_HOST, DEMO_PORT = "demo.ctraderapi.com", 5035
 QDB_URL = "http://127.0.0.1:9000"
 # The bot trades demo accounts only (autotrade/config.py LIVE_UNSUPPORTED). While False, live accounts are shown
@@ -198,35 +199,44 @@ def get_template(tid: str, catalog_dir=None) -> Template:
 
 # ---- deploy choices ----
 
-def load_streams(path=None) -> dict:
-    """(account str, symbol_id int) -> symbol name, from deploy/ctrader_streams.toml (labels only)."""
+def _stream_entries(path) -> list:
+    """Valid [[stream]] entries of one file as (account str, symbol_id int, name, retired bool); unreadable = none."""
     try:
-        data = tomllib.loads(Path(path or STREAMS_FILE).read_text())
+        data = tomllib.loads(Path(path).read_text())
     except (OSError, tomllib.TOMLDecodeError):
-        return dict()
-    out = dict()
+        return []
+    out = []
     for e in data.get("stream") or ():
         if not isinstance(e, dict):
             continue
         a, sid, n = str(e.get("account", "")), e.get("symbol_id"), e.get("name")
         if ACCOUNT_RE.match(a) and isinstance(sid, int) and not isinstance(sid, bool) and sid > 0 \
                 and isinstance(n, str) and SYMBOL_RE.match(n):
-            out[(a, sid)] = n
+            out.append((a, sid, n, isinstance(e.get("retired"), str) and bool(e["retired"])))
     return out
 
 
-def retired_streams(path=None) -> set:
-    """{(account str, symbol_id int)} of the streams marked `retired = "<date>"` in deploy/ctrader_streams.toml:
-    their collectors are stopped, so the deploy page never offers them as a signal source (their label stays)."""
-    try:
-        data = tomllib.loads(Path(path or STREAMS_FILE).read_text())
-    except (OSError, tomllib.TOMLDecodeError):
-        return set()
-    out = set()
-    for e in data.get("stream") or ():
-        if isinstance(e, dict) and e.get("retired") and isinstance(e.get("symbol_id"), int):
-            out.add((str(e.get("account", "")), e["symbol_id"]))
+def _merged_streams(path, local) -> dict:
+    """(account, symbol_id) -> (name, retired): the repo file, then the local overlay (a local entry replaces
+    the repo entry for the same key; a missing overlay is fine)."""
+    out = dict()
+    for f in (path or STREAMS_FILE, local):
+        if f is None:
+            continue
+        for a, sid, n, r in _stream_entries(f):
+            out[(a, sid)] = (n, r)
     return out
+
+
+def load_streams(path=None, local=STREAMS_LOCAL) -> dict:
+    """(account str, symbol_id int) -> symbol name, from deploy/ctrader_streams.toml plus the local overlay
+    /etc/axioma/ctrader_streams.local.toml (labels only; a retired stream keeps its label: its history stays)."""
+    return {k: n for k, (n, _) in _merged_streams(path, local).items()}
+
+
+def retired_streams(path=None, local=STREAMS_LOCAL) -> set:
+    """(account str, symbol_id int) of the streams whose collector was stopped on purpose (retired = "<date>")."""
+    return {k for k, (_, r) in _merged_streams(path, local).items() if r}
 
 
 def validate_name(name, taken=()) -> str:
