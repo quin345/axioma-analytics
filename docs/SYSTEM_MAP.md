@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 09:15 UTC
+Last updated: 2026-11-23 (feat/delete-default-instance: default instance deletable, tests on fixtures)
 
 ---
 
@@ -87,7 +87,7 @@ Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; n
 
 All: one DEMO account (icmarketssc 48664595, hedged; orders, quotes, stops and the spread guard's quote); the five CFD-sourced bots take their **signal from account 48449283** (`[signal]`, `[data] source = "questdb"`, no KQL; since the 2026-11-23 cutover, docs/DATA_SOURCE_TRANSITIONS.md), **daily loss limits off** (information discovery; still on: cumulative kill 500 ccy per instance, 15-loss pause, reject breaker, trade cap, spread guard), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
 
-**2026-11-23 08:26–08:38 UTC: the owner flattened, stopped and deleted the timeframe-experiment bots from the admin page** (`autotrade-ctl delete`: each moved to `/root/axioma-archive/<name>-<UTC>/` with its config, logs, state (journal) and unit; nothing destroyed). Deleted: ax1m, ax15m, ax30m, ax1h, ax5m-bn, ax15m-bn, ax1m-bn (and earlier btcusd-testboi, 05:14). Their tracked `config.*.toml` files are still in git (the 08:49 merge of `chore/token-store-only` restored them in the checkout; tests and the deploy page's taken-name check read them); no unit runs them. ax5m is stopped, not deleted.
+**2026-11-23 08:26–08:38 UTC: the owner flattened, stopped and deleted the timeframe-experiment bots from the admin page** (`autotrade-ctl delete`: each moved to `/root/axioma-archive/<name>-<UTC>/` with its config, logs, state (journal) and unit; nothing destroyed). Deleted: ax1m, ax15m, ax30m, ax1h, ax5m-bn, ax15m-bn, ax1m-bn (and earlier btcusd-testboi, 05:14). Their tracked `config.*.toml` files are removed on `feat/delete-default-instance` (pending merge; until then the checkout still has them, no unit runs them); tests read copies in `ctrader_autotrade/tests/fixtures/shipped/`. ax5m is stopped, not deleted; on that branch the helper can delete it (only `config.toml`, the unit and the top-level files of `state/`, `logs/`; names `ax5m` and `axq-poc4h-v1` stay reserved), after merge: re-install `/usr/local/sbin/autotrade-ctl` and restart the admin app.
 
 | Instance | Timeframe | Signal | Trades | Purpose | State |
 |---|---|---|---|---|---|

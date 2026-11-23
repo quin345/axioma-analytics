@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from autotrade import config, strategy, timeframe
+from shipped import SHIPPED_DIR
 from autotrade._research import clean, features, screen
 from autotrade.config import Settings
 from autotrade.features import FeatureEngine
@@ -130,12 +131,12 @@ def test_config_accepts_the_timeframe(tf):
 @pytest.mark.parametrize("tf", NEW, ids=lambda t: t.key)
 def test_shipped_config_and_unit(tf, make_env):
     k = tf.key
-    s = config.load(make_env(), ROOT / f"config.{k}.toml")
+    s = config.load(make_env(), SHIPPED_DIR / f"config.{k}.toml")
     assert (s.instance_name, s.instance_timeframe, s.warmup_hours) == (f"ax{k}", k, EXPECT[k][3])
     assert s.state_path() == ROOT / "state" / f"ax{k}" and s.log_path() == ROOT / "logs" / f"ax{k}"
     assert s.own_labels == {f"ax{k}"}
     # the experiment differs from ax5m / ax1m only by timeframe (and the limits scaled to the slot count)
-    base = config.load(make_env(), ROOT / "config.toml")
+    base = config.load(make_env(), SHIPPED_DIR / "config.toml")
     for f in ("entry_z", "exec", "exit_mode", "stop_k", "grace_s", "vol_shrink_z", "confirm_range", "symbols",
               "kill_max_loss", "kill_profit_target", "kill_daily_max_loss", "kill_profit_action",
               "data_freshness_s", "data_gap_max_s", "data_grace_s", "data_deadline_s", "data_source"):
@@ -149,7 +150,7 @@ def test_shipped_config_and_unit(tf, make_env):
     assert "RestartPreventExitStatus=2 3" in unit and "MemoryMax=512M" in unit
     cron = (ROOT.parent / "deploy" / "axioma-trades-report.cron").read_text()
     assert f"--config config.{k}.toml trades-report --last-day >> /var/log/axioma/trades-report-ax{k}.log" in cron
-    assert tomllib.loads((ROOT / f"config.{k}.toml").read_text())["instance"]["name"] == f"ax{k}"
+    assert tomllib.loads((SHIPPED_DIR / f"config.{k}.toml").read_text())["instance"]["name"] == f"ax{k}"
 
 
 def test_report_has_no_5m_reference_for_new_timeframes():

@@ -88,6 +88,13 @@ After 30 minutes of continuous failure it exits 4 (`broker_transient_giveup`). T
 
 ## Instances
 
+The default instance (`ax5m`, `config.toml`, state `state/`, unit `ctrader-autotrade`) can be deleted from the
+admin page like any other: only `config.toml`, the unit and the top-level regular files of `state/` and `logs/` are
+archived to `/root/axioma-archive/` (the other instances' sub-directories stay). `ax5m` and `axq-poc4h-v1` remain
+reserved names, and `autotrade` without `--config` then fails with "config.toml not found; pass --config". Tests
+read the copies of the shipped configs in `tests/fixtures/shipped/`, never the live `config*.toml` (live
+`config.<name>.toml` files are git-ignored).
+
     [instance]
     name = "ax5m"            # cTrader label on every order, clientOrderId prefix; 1-16 chars [A-Za-z0-9_.-]
     timeframe = "5m"         # "5m", "1m", "15m", "30m" or "1h" (autotrade/timeframe.py)

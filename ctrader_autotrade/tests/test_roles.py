@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from autotrade import config, roles
+from shipped import SHIPPED_DIR
 from autotrade.config import ConfigError, Settings
 from autotrade.execution import BrokerPosition, OrderManager, State
 from autotrade.journal import settings_to_json
@@ -27,7 +28,7 @@ NAN = float("nan")
 
 @pytest.mark.parametrize("name", SHIPPED)
 def test_every_shipped_config_resolves_to_the_pre_roles_bot(make_env, name):
-    s = config.load(make_env(), config.ROOT / name)
+    s = config.load(make_env(), SHIPPED_DIR / name)
     r = roles.resolve(s)
     tf = roles._tf.of(s)
     assert r.legacy and r.legacy_features
@@ -105,7 +106,7 @@ def test_factory_keys_are_one_minute_only():
 
 
 def test_shipped_configs_are_all_listed():
-    assert set(SHIPPED) <= set(p.name for p in config.ROOT.glob("config*.toml"))
+    assert set(SHIPPED) <= set(p.name for p in SHIPPED_DIR.glob("config*.toml"))
 
 
 # ---- decisions with roles and a multi-bar hold -----------------------------------------------------------------

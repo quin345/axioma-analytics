@@ -428,6 +428,21 @@ def test_recreate_dry_run_executes_nothing_but_lists_the_statements():
 
 # --- check_p9 -----------------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _repo_with_shipped_configs(tmp_path, monkeypatch):
+    """check_readers reads the bots' config*.toml under <repo>/ctrader_autotrade: use the test copies of the shipped
+    configs (the live files are moved away when an instance is deleted from the admin page)."""
+    import shutil
+    from pathlib import Path
+    repo = tmp_path / "repo"
+    shutil.copytree(Path(check_p9.REPO) / "ctrader_autotrade" / "tests" / "fixtures" / "shipped",
+                    repo / "ctrader_autotrade")
+    for rel in ("webapp/depth_source.py", "research/common/fabric.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(check_p9.REPO) / rel, repo / rel)
+    monkeypatch.setattr(check_p9.check_readers, "__defaults__", (repo,))
+
+
 def p9cfg(**kw):
     d = dict(tables=("bn_book_ticker", "bn_agg_trade", "dp_gap", "at_fill"), checks=list(check_p9.ALL_CHECKS),
              days=4.0, slack_min=10.0, allow_retired=False, questdb="http://fake")

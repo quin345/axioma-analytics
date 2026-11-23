@@ -17,6 +17,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config
+from shipped import SHIPPED_DIR
 from autotrade.clock import TestClock
 from autotrade.journal import Journal
 from autotrade.kql_source import KqlSource
@@ -27,7 +28,7 @@ from fake_transport import ACCOUNT_ID, FakeTransport, install_happy
 from test_e2e import B0, BASE, HALF_SPREAD, LEVEL, qi, symbol_res
 from test_kql_e2e import FakeKql
 
-ONE_M_TOML = config.ROOT / "config.1m.toml"
+ONE_M_TOML = SHIPPED_DIR / "config.1m.toml"
 M = 60_000
 ROLES = dict(direction="reversal_1m", confirm="range_reversal_60m", confirm_mode="sign", hold_bars=15,
              stop_sigma="parkinson", entry_z=1.5, journal=["poc_reversion_60m", "momentum_15m"])

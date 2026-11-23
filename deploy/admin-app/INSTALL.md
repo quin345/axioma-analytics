@@ -111,8 +111,12 @@ tail -n 3 /var/log/axioma/autotrade-ctl.log
 
 Notes:
 - Delete is refused while the unit runs; stop it first (the Stop form asks what happens to the orders).
-  It is also refused for the default instance ax5m (config.toml; its state/ and logs/ hold the other
-  instances' dirs).
+  The default instance ax5m (config.toml, unit ctrader-autotrade.service) can be deleted too: its state/ and
+  logs/ hold the other instances' dirs, so only config.toml, the unit and the top-level regular files of
+  state/ and logs/ are archived (sub-directories stay), and ax5m / axq-poc4h-v1 remain reserved names. This
+  needs the helper of 2026-11-23 or later: re-install it after the merge with the step 4 command
+  (`install -o root -g root -m 0755 ctrader_autotrade/ops/autotrade_ctl.py /usr/local/sbin/autotrade-ctl`)
+  and restart the admin app. After deleting ax5m, `git rm ctrader_autotrade/config.toml` in the main checkout.
 - The configs are tracked by git: after a delete, the main checkout shows the config as deleted. Commit
   the removal (git rm), otherwise a later checkout restores the file and the page lists the instance again
   as "not installed".

@@ -309,15 +309,12 @@ class ActionTests(Tree):
             self.assertIn("cannot confirm", out)
             self.assertFalse(self.archive.exists())
 
-    def test_delete_refused_while_running_and_for_the_default_instance(self):
+    def test_delete_refused_while_running(self):
         run = FakeRun(dict([(BN_UNIT, "active")]), bot=dict([("open-count", Result(0, '{"positions": 0, "orders": 0}'))]))
         code, out = self.do(["delete", "ax5m-bn"], run)
         self.assertEqual(code, 1)
         self.assertIn("running", out)
         self.assertEqual(run.bot_calls(), [])
-        code, out = self.do(["delete", "ax5m"], FakeRun())
-        self.assertEqual(code, 1)
-        self.assertIn("default instance", out)
 
     def test_delete_check_and_delete_archive_everything(self):
         zero = Result(0, 'connecting\n{"orders": 0, "positions": 0}\n')
@@ -341,6 +338,99 @@ class ActionTests(Tree):
         self.assertEqual([c[1] for c in run.calls if c[0] == ctl.SYSTEMCTL and c[1] != "show"],
                          ["disable", "daemon-reload", "reset-failed"])
         self.assertNotIn("ax5m-bn", ctl.discover(self.ct, self.units))
+
+    # -- the default instance (ax5m, config.toml, ctrader-autotrade.service): top-level files only --
+    ZERO = Result(0, '{"orders": 0, "positions": 0}\n')
+
+    def default_files(self):
+        st, lg = self.ct / "state", self.ct / "logs"
+        for n in ("autotrade.db-wal", "autotrade.db-shm", "CONTROL.json", "INSTANCE.json", "instance.lock",
+                  "kill_2026-11-20.json", "other.txt"):
+            (st / n).write_text("x")
+        (lg / "autotrade.jsonl").write_text("{}\n")
+        (st / "link").symlink_to(st / "other.txt")
+        (st / "ax1m").mkdir()                                            # a sub-directory that is not an instance's
+        (st / "ax1m" / "autotrade.db").write_text("keep")
+
+    def test_default_delete_check_is_read_only(self):
+        run = FakeRun(bot=dict([("open-count", self.ZERO)]))
+        code, out = self.do(["delete-check", "ax5m"], run)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.archive.exists())
+        self.assertTrue((self.ct / "config.toml").exists())
+
+    def test_default_delete_archives_only_its_own_top_level_files(self):
+        self.default_files()
+        run = FakeRun(bot=dict([("open-count", self.ZERO)]))
+        code, out = self.do(["delete", "ax5m"], run)
+        self.assertEqual(code, 0, out)
+        [dest] = list(self.archive.iterdir())
+        self.assertTrue(re.match(r"^ax5m-\d{8}T\d{6}Z$", dest.name), dest.name)
+        self.assertTrue((dest / "config" / "config.toml").is_file())
+        self.assertTrue((dest / "unit" / "ctrader-autotrade.service").is_file())
+        self.assertEqual(sorted(p.name for p in (dest / "state").iterdir()),
+                         ["CONTROL.json", "INSTANCE.json", "autotrade.db", "autotrade.db-shm", "autotrade.db-wal",
+                          "instance.lock", "kill_2026-11-20.json", "other.txt"])
+        self.assertEqual([p.name for p in (dest / "logs").iterdir()], ["autotrade.jsonl"])
+        self.assertEqual(stat.S_IMODE(os.stat(dest / "state").st_mode), 0o700)
+        # nothing else moved: the other instances' dirs, the sub-directories and the symlink stay
+        self.assertFalse((self.ct / "config.toml").exists() or (self.units / "ctrader-autotrade.service").exists())
+        self.assertEqual(sorted(p.name for p in (self.ct / "state").iterdir()), ["ax1m", "ax5m-bn", "link"])
+        self.assertTrue((self.ct / "state" / "ax1m" / "autotrade.db").is_file())
+        self.assertTrue((self.bn_state / "autotrade.db").is_file())
+        self.assertTrue((self.ct / "logs" / "ax5m-bn" / "autotrade.jsonl").is_file())
+        self.assertTrue((self.ct / "config.5m-bn.toml").is_file())
+        self.assertEqual([c[1] for c in run.calls if c[0] == ctl.SYSTEMCTL and c[1] != "show"],
+                         ["disable", "daemon-reload", "reset-failed"])
+        found = ctl.discover(self.ct, self.units)
+        self.assertEqual(sorted(found), ["ax5m-bn"])
+        # the other instance still deletes normally afterwards
+        self.assertEqual(self.do(["delete-check", "ax5m-bn"], run)[0], 0)
+
+    def test_default_delete_keeps_the_same_preconditions(self):
+        default_unit = "ctrader-autotrade.service"
+        run = FakeRun(dict([(default_unit, "active")]), bot=dict([("open-count", self.ZERO)]))
+        code, out = self.do(["delete", "ax5m"], run)
+        self.assertEqual((code, "running" in out), (1, True))
+        import fcntl
+        fh = open(self.ct / "state" / "instance.lock", "w")
+        self.addCleanup(fh.close)
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        code, out = self.do(["delete", "ax5m"], FakeRun(bot=dict([("open-count", self.ZERO)])))
+        self.assertEqual((code, "lock held" in out), (1, True))
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        for counts in (dict(positions=1, orders=0), dict(positions=0, orders=1)):
+            code, out = self.do(["delete", "ax5m"], FakeRun(bot=dict([("open-count", Result(0, json.dumps(counts)))])))
+            self.assertEqual((code, "at the broker" in out), (1, True))
+        code, out = self.do(["delete", "ax5m"], FakeRun(bot=dict([("open-count", Result(1, ""))])))
+        self.assertEqual((code, "cannot confirm" in out), (1, True))
+        self.assertFalse(self.archive.exists())
+        self.assertTrue((self.ct / "config.toml").exists() and (self.units / default_unit).exists())
+
+    def test_default_delete_refused_when_another_instance_shares_its_dir(self):
+        (self.ct / "config.dup.toml").write_text(CONFIG_BN.replace("ax5m-bn", "dup").replace("state/dup", "state"))
+        code, out = self.do(["delete", "ax5m"], FakeRun(bot=dict([("open-count", self.ZERO)])))
+        self.assertEqual(code, 1)
+        self.assertIn("shares a state or log dir", out)
+        self.assertFalse(self.archive.exists())
+
+    def test_deleted_default_stays_reserved(self):
+        run = FakeRun(bot=dict([("open-count", self.ZERO)]))
+        self.assertEqual(self.do(["delete", "ax5m"], run)[0], 0)
+        self.assertNotIn("ax5m", ctl.discover(self.ct, self.units))
+        self.assertTrue({"ax5m", "axq-poc4h-v1"} <= set(ctl.RESERVED_NAMES))
+        from admin_app import deploy
+        self.assertTrue({"ax5m", "axq-poc4h-v1"} <= deploy.taken_names(self.ct, self.units))
+        self.assertEqual(set(ctl.RESERVED_NAMES), set(deploy.dc().RESERVED_NAMES))
+        for name in ("ax5m", "axq-poc4h-v1"):
+            self.assertIn("reserved", self.do_deploy(name)[1])
+
+    def do_deploy(self, name):
+        stg = self.ct / "staging"
+        stg.mkdir(exist_ok=True)
+        (stg / f"{name}.toml").write_text("x")
+        # reserved names are refused before the staged file is read
+        return self.ctl_obj(FakeRun()).do(ctl.parse_args(["deploy", name]))
 
     def test_log_line_has_action_instance_outcome_only(self):
         log = Path(self.tmp.name) / "log" / "autotrade-ctl.log"
@@ -439,7 +529,7 @@ class RouteTests(Tree):
         r = self.c.get("/admin/instances/ax5m-bn/delete", base_url=HOST)
         self.assertEqual(r.status_code, 409)
         self.assertNotIn("confirm_name", r.get_data(as_text=True))
-        self.assertIn("default instance", page)                              # ax5m: delete disabled too
+        self.assertNotIn("default instance", page)                           # ax5m is deletable like the others
 
     def test_helper_timeout_and_failure_are_one_line(self):
         def slow(argv, **kw):

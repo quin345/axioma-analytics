@@ -1,0 +1,81 @@
+# Non-secret settings (secrets live in .env). Defaults from DESIGN.md sections 2 and 5.
+symbols = ["XAUUSD", "BTCUSD"]
+host = "demo.ctraderapi.com"
+port = 5035
+state_dir = "state"
+log_dir = "logs"
+
+[instance]                 # which bot this is (DESIGN.md section 3, "Instances")
+name = "ax5m"              # the default instance: cTrader label on every order, clientOrderId prefix; it keeps
+                           # state/ and logs/ and also owns positions labelled "axq-poc4h-v1" (its pre-instance label)
+timeframe = "5m"           # 5-minute bars, 240 min POC window (config.1m.toml: the 1-minute instance "ax1m")
+claim_unlabelled = false   # true: also adopt/flatten positions WITHOUT a label (manual ones too); default instance only
+
+[execution]               # the DEMO account the bot trades: its token pair comes from the account store
+                           # (/etc/axioma/tokens/accounts/48664595.json), not from .env
+account = "48664595"
+
+[aliases]
+XAUUSD = ["XAUUSD.pro", "GOLD"]
+BTCUSD = ["BTCUSD.pro", "BITCOIN"]
+
+[strategy]
+entry_z = 1.0
+vol_shrink_z = 2.0
+confirm_range = "off"
+exec = "taker"
+limit_ttl_s = 120
+rollover_same_side = true
+exit_mode = "taker"
+stop_k = 4.0
+grace_s = 2
+warmup_hours = 9
+
+[risk]
+base_size_x_min = 2
+max_positions = 2
+max_trades_day = 200
+max_orders_min = 10
+daily_loss_pct = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+daily_loss_bps = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10
+flat_before_close_min = 2
+spread_guard_x_median = 2.0
+stale_s = 30
+reject_breaker = [3, 10]   # rejects, window in minutes
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"      # HH:MM local time in daily_reset_tz: where every "day" (loss latch, trades_today, ...) starts
+daily_reset_tz = "UTC"     # IANA name, e.g. "America/New_York" with "17:00" for the forex day
+
+[data]                     # where the 5-minute bars come from (DESIGN.md section 4)
+source = "questdb"         # QuestDB ct_depth only, no KQL fallback: the signal stream (account 48449283, see the
+                           # signal table below) never reached KQL. Was "auto" 2026-11-22..23 (docs/DATA_SOURCE_TRANSITIONS.md)
+env_file = "../.env"       # KUSTO_CLUSTER_URI / KUSTO_DATABASE / KUSTO_TABLE / AZURE_* (only these keys are read;
+                           # the process environment wins)
+grace_s = 3                # first KQL query this long after each slot end
+retry_s = 2                # pause between attempts while KQL has not reached the slot end
+retries = 3                # extra attempts
+deadline_s = 10            # stop waiting this long after the slot end and decide with what is there; must be
+                           # below grace_s + 10 (the order manager's own time-exit backstop)
+timeout_s = 10             # per-query timeout
+freshness_s = 15           # KQL lagging by at most this is still tradable; more = "kql_stale" (no entries)
+gap_max_s = 60             # an open-session stretch without buckets longer than this in the 240 min window = "kql_gap"
+
+[kill]                     # P&L kill switch; amounts in the account currency (positive numbers)
+enabled = true
+max_loss = 500             # cumulative P&L since the baseline <= -max_loss: flatten, write state/KILL, stop (exit 0)
+profit_target = 1000       # cumulative P&L since the baseline >= profit_target: profit_action; 0 = off
+profit_action = "kill"     # "kill" = as max_loss; "pause" = no new entries (writes state/PAUSE), exits continue
+daily_max_loss = 0            # 0 = off (information discovery, owner decision 2026-11-20)
+check_interval_s = 5
+# since = "2026-11-20T05:00:00Z"   # optional: overrides state/kill_baseline.json (see `autotrade kill-reset`)
+
+[signal]                   # signal bars from the collected account 48449283 (icmarketssc, live login, bus-only
+                           # collectors; owner decision 2026-11-23). Orders, quotes, stops and the spread guard's
+                           # quote stay on the .env (DEMO) account; same prices as its own feed (10 s mid diff
+                           # mean 0.00 bp, sd 0.3-0.6 bp; docs/DATA_SOURCE_TRANSITIONS.md)
+XAUUSD = { venue = "ctrader", account = "48449283", symbol_id = 41 }
+BTCUSD = { venue = "ctrader", account = "48449283", symbol_id = 114 }

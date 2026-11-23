@@ -8,6 +8,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config
+from shipped import SHIPPED_DIR
 from autotrade import qdb_binance_source as qb
 from autotrade.config import ConfigError, Settings
 from autotrade.signal_source import SignalSource
@@ -52,7 +53,7 @@ def test_no_signal_table_keeps_the_old_behaviour(make_env, make_toml):
     assert k.signal is None and k.binance_map() == {} and not k.has_binance_signal()
     assert config.load(make_env(), make_toml('[data]\nsource = "questdb"\n')).signal is None
     # the shipped config.toml has a [signal] table since 2026-11-23 (collection account 48449283)
-    assert config.load(make_env(), config.ROOT / "config.toml").signal_ctrader()["XAUUSD"]["account"] == "48449283"
+    assert config.load(make_env(), SHIPPED_DIR / "config.toml").signal_ctrader()["XAUUSD"]["account"] == "48449283"
 
 
 @pytest.mark.parametrize("src,signal,match", [

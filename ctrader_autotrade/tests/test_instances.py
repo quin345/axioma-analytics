@@ -12,6 +12,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config, instance
+from shipped import SHIPPED_DIR
 from autotrade.clock import TestClock
 from autotrade.config import ConfigError, Settings
 from autotrade.execution import BrokerPosition, DemoBroker, OrderManager, State
@@ -272,8 +273,8 @@ def test_protobuf_has_the_fields_the_labels_rely_on():
 # ---- configuration and state separation ----
 
 def test_shipped_configs_are_two_separate_instances(make_env):
-    s5 = config.load(make_env(), config.ROOT / "config.toml")
-    s1 = config.load(make_env(), config.ROOT / "config.1m.toml")
+    s5 = config.load(make_env(), SHIPPED_DIR / "config.toml")
+    s1 = config.load(make_env(), SHIPPED_DIR / "config.1m.toml")
     assert (s5.instance_name, s5.instance_timeframe, s5.state_path(), s5.log_path()) == \
         ("ax5m", "5m", config.ROOT / "state", config.ROOT / "logs")
     assert (s1.instance_name, s1.instance_timeframe, s1.state_path(), s1.log_path()) == \

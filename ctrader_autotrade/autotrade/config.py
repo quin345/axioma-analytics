@@ -543,7 +543,12 @@ def load(env_path=None, toml_path=None, overrides: Optional[Mapping[str, Any]] =
     (session handshake requires isLive == false and DemoBroker asserts verified_demo).
     """
     env_path = Path(env_path) if env_path else ROOT / ".env"
-    toml_path = Path(toml_path) if toml_path else ROOT / "config.toml"
+    if not toml_path:
+        toml_path = ROOT / "config.toml"
+        if not toml_path.is_file():
+            # the default instance can be deleted (admin page): never run its defaults on an empty config
+            raise ConfigError("config.toml not found; pass --config")
+    toml_path = Path(toml_path)
     if not env_path.is_file():
         raise ConfigError(f"env file not found: {env_path.name}")
     env = parse_env(env_path.read_text())
