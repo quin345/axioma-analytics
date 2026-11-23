@@ -9,4 +9,3 @@
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 APP=/root/axioma-analytics
-*/2 * * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-live-ax5m.lock .venv/bin/autotrade --config config.toml trades-report --today >> /var/log/axioma/trades-live.log 2>&1
