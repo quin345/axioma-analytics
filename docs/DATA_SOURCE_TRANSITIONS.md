@@ -30,11 +30,11 @@ times when the main session runs the runbook.
 
 | Instance | Unit | Source before | Signal stream before | Source now | Signal stream now | Effective (restart) |
 |---|---|---|---|---|---|---|
-| ax1m | `ctrader-autotrade-1m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | (fill in) |
-| ax5m | `ctrader-autotrade` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | (fill in) |
-| ax15m | `ctrader-autotrade-15m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | (fill in) |
-| ax30m | `ctrader-autotrade-30m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | (fill in) |
-| ax1h | `ctrader-autotrade-1h` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | (fill in) |
+| ax1m | `ctrader-autotrade-1m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | 2026-11-23 05:01:30 UTC (all 8 bots stopped 04:59, started 05:01:30) |
+| ax5m | `ctrader-autotrade` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | 2026-11-23 05:01:30 UTC (all 8 bots stopped 04:59, started 05:01:30) |
+| ax15m | `ctrader-autotrade-15m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | 2026-11-23 05:01:30 UTC (all 8 bots stopped 04:59, started 05:01:30) |
+| ax30m | `ctrader-autotrade-30m` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | 2026-11-23 05:01:30 UTC (all 8 bots stopped 04:59, started 05:01:30) |
+| ax1h | `ctrader-autotrade-1h` | auto | 48664595 / 41, 10026 | questdb | 48449283 / 41, 114 | 2026-11-23 05:01:30 UTC (all 8 bots stopped 04:59, started 05:01:30) |
 | ax5m-bn, ax1m-bn, ax15m-bn | Binance-sourced | questdb_binance | Binance | unchanged | unchanged | restarted with the others only |
 
 What changes for the signal: the same quotes (10 s mids differ by mean 0.00 bp, sd 0.3 bp XAUUSD / 0.6 bp BTCUSD;

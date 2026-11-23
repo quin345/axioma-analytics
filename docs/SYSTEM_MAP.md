@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 05:00 UTC (cTrader source = 48449283; state after the cutover runbook)
+Last updated: 2026-11-23 05:15 UTC (cTrader source = 48449283; cutover executed 04:59–05:06 UTC)
 
 ---
 
@@ -147,11 +147,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: `feat/ct-source-48449283` (cTrader source = 48449283 via QuestDB for bots,
-export_flat, webapp and status; es_forwarder consumer retired; history verify tool), merged and deployed by the
-2026-11-23 cutover runbook. `chore/check-p5-skip-no-reference` (check_p5 tolerates bus-only streams): **drop it**:
-the P5 gate is moot after the cutover and nothing runs `check_p5`. Next: the P7c research follow-ups, then the
-owner's OK for P10 deletion. (Two `worktree-bridge-cse_*` worktrees predate this work.)
+`main` = what is deployed. Pending: none. Merged 2026-11-23: `feat/ct-source-48449283` (cTrader source = 48449283 via QuestDB for bots, export_flat, webapp and status; es_forwarder consumer deleted; history verify tool) and `chore/check-p5-skip-no-reference` (check_p5 lists bus-only streams as "no reference"; kept as a tool, the P5 gate itself is moot after the cutover). Next: the P7c research follow-ups, then the owner's OK for P10 deletion. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
 

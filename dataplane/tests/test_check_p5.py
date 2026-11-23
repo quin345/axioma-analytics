@@ -1,4 +1,5 @@
 """check_p5 gate logic with fake Kusto and QuestDB (no network)."""
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -15,6 +16,14 @@ def ev(acct, sid, seq, ts, ing_ms=800, recv_ms=50):
                 recv=ts + timedelta(milliseconds=recv_ms))
 
 
+def _kql_pairs(q):
+    return set(re.findall(r"ctidTraderAccountId == '(\d+)' and symbolId == '(\d+)'", q))
+
+
+def _qdb_pairs(sql):
+    return set(re.findall(r"account = '(\d+)' AND symbol_id = '(\d+)'", sql))
+
+
 class FakeKusto:
     """Answers the three query shapes of check_p5 from a list of agg_dom events (duplicates allowed)."""
 
@@ -25,7 +34,9 @@ class FakeKusto:
         lo = q.split("timestamp >= datetime(")[1].split(")")[0]
         hi = q.split("timestamp < datetime(")[1].split(")")[0]
         p = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-        return [e for e in self.events if p(lo) <= e["ts"] < p(hi)], p(lo)
+        pairs = _kql_pairs(q)
+        evs = [e for e in self.events if p(lo) <= e["ts"] < p(hi) and (not pairs or (e["acct"], e["sid"]) in pairs)]
+        return evs, p(lo)
 
     def __call__(self, q):
         self.queries.append(q)
@@ -50,6 +61,8 @@ class FakeKusto:
             base = self.lag_p50.get(lo, 800.0)
             return [dict(ctidTraderAccountId=a, symbolId=s, n=10, p50=base, p90=base * 1.5, p99=base * 3)
                     for a, s in streams]
+        if "summarize n=count() by ctidTraderAccountId, symbolId" in q:
+            return [dict(ctidTraderAccountId=a, symbolId=s, n=1) for a, s in sorted(set((e["acct"], e["sid"]) for e in evs))]
         raise AssertionError(q)
 
 
@@ -64,7 +77,8 @@ class FakeQdb:
         lo = sql.split("ts >= '")[1].split("'")[0]
         hi = sql.split("ts < '")[1].split("'")[0]
         p = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-        return [e for e in self.rows if p(lo) <= e["ts"] < p(hi)]
+        pairs = _qdb_pairs(sql)
+        return [e for e in self.rows if p(lo) <= e["ts"] < p(hi) and (not pairs or (e["acct"], e["sid"]) in pairs)]
 
     def q(self, sql):
         self.queries.append(sql)
@@ -77,6 +91,11 @@ class FakeQdb:
                 k = (e["acct"], e["sid"], e["ts"].strftime("%Y-%m-%dT%H:%M:00.000000Z"))
                 agg[k] = agg.get(k, 0) + 1
             return [[k[0], k[1], k[2], v] for k, v in agg.items()]
+        if "GROUP BY account, symbol_id" in sql:
+            agg = dict()
+            for e in rows:
+                agg[(e["acct"], e["sid"])] = agg.get((e["acct"], e["sid"]), 0) + 1
+            return [[k[0], k[1], v] for k, v in sorted(agg.items())]
         if "event_seq, ts_recv" in sql:
             return [[e["acct"], e["sid"], e["seq"], e["recv"].strftime("%Y-%m-%dT%H:%M:%S.%fZ")] for e in rows]
         raise AssertionError(sql)
@@ -130,6 +149,35 @@ def test_same_count_but_different_ids_fails_keys_only():
     other[10]["seq"] = 999999
     rep, _ = run(e, other)
     assert rep["checks"]["counts"] is True and rep["checks"]["keys"] is False
+
+
+def bus_only(n=30):
+    """Rows of a bus-only stream (no agg_dom path): 48449283-114, one per 30 s."""
+    return [ev("48449283", "114", 5000 + i, T0 - timedelta(hours=2) + timedelta(seconds=30 * i)) for i in range(n)]
+
+
+def test_bus_only_stream_is_listed_not_compared():
+    e = events()
+    rep, lines = run(e, e + bus_only())
+    assert rep["ok"] and rep["checks"]["counts"] is True and rep["checks"]["keys"] is True, lines
+    assert rep["no_reference"] == {"48449283-114": 30}
+    assert rep["compare"]["rows_qdb"] == 240            # the bus-only rows are not in the comparison
+    assert any(l.startswith("no reference") and "48449283-114" in l for l in lines)
+
+
+def test_explicitly_requested_bus_only_stream_is_not_a_pass():
+    e = events()
+    rep, lines = run(e, e + bus_only(), streams=[("48449283", "114")])
+    assert not rep["ok"] and rep["checks"]["reference"] is False, lines
+    assert any("nothing compared" in l for l in lines)
+
+
+def test_kusto_stream_missing_from_ct_depth_still_fails_with_a_reference_present():
+    e = events()
+    qdb = [x for x in e if x["sid"] != "41"]           # ct_depth lost all XAUUSD rows
+    rep, _ = run(e, qdb)
+    assert rep["checks"]["counts"] is False and rep["checks"]["keys"] is False
+    assert rep["no_reference"] == {}
 
 
 def test_window_is_clipped_to_the_oldest_ct_depth_row():

@@ -14,6 +14,12 @@ Checks (all on by default; --checks counts,keys,lag to select):
           Also, informational: ingestion_time() - ts_recv (true receipt-to-Kusto lag), joined on eventSeq
           for the rows that are in both stores (ct_depth keeps 47 h: TTL)
 
+Streams without an agg_dom reference are not compared. A stream written only to the bus (SINK=bus, e.g. the
+second account 48449283 since 2026-11-22) has no Event Hub path, so it has no agg_dom rows to match: the
+checker lists it under "no reference" with its ct_depth row count, and it neither passes nor fails the counts
+and keys checks. A stream that agg_dom has but ct_depth lacks still fails. If no stream of the window has a
+reference, the window is not checked (RESULT FAIL, "reference").
+
 ct_depth has a 47 h TTL: a window older than that cannot be compared (the start is clipped to the oldest
 ct_depth row and a note is printed), so for the 48 h gate run this at least every 20 h, with --since.
 The window is [end - hours, end), end = now - --margin-s (300 s: Kusto ingestion lag) rounded down to a
@@ -93,6 +99,20 @@ def qdb_minute_counts(db, table, a, b, streams):
     rows = db.q("SELECT account, symbol_id, timestamp_floor('m', ts) m, count() n FROM %s WHERE ts >= '%s' "
                 "AND ts < '%s'%s GROUP BY account, symbol_id, m" % (table, iso(a), iso(b), qdb_stream_filter(streams)))
     return dict(((str(r[0]), str(r[1]), minute_key(r[2])), int(r[3])) for r in rows)
+
+
+def kql_reference_streams(kql, a, b, streams):
+    """(account, symbolId) pairs that have agg_dom rows in the window (the streams the gate can compare)."""
+    rows = kql.query(kql_window(a, b) + kql_stream_filter(streams) +
+                     " | summarize n=count() by ctidTraderAccountId, symbolId", timeout_s=600)
+    return set((str(r["ctidTraderAccountId"]), str(r["symbolId"])) for r in rows)
+
+
+def qdb_stream_rows(db, table, a, b, streams):
+    """(account, symbol_id) -> row count in ct_depth over the window."""
+    rows = db.q("SELECT account, symbol_id, count() FROM %s WHERE ts >= '%s' AND ts < '%s'%s "
+                "GROUP BY account, symbol_id" % (table, iso(a), iso(b), qdb_stream_filter(streams)))
+    return dict(((str(r[0]), str(r[1])), int(r[2])) for r in rows)
 
 
 def kql_keys(kql, a, b, streams):
@@ -223,8 +243,25 @@ def run_checks(cfg, kql=None, db=None, now=None, out=print):
             last[0] = time.monotonic()
             out("  ... up to %s" % iso(b))
 
+    r = None
     if checks & set(["counts", "keys"]) and start < end:
-        r = check_counts_and_keys(kql, db, cfg, start, end, "counts" in checks, "keys" in checks, progress)
+        ref = kql_reference_streams(kql, start, end, cfg.streams)
+        qrows = qdb_stream_rows(db, cfg.table, start, end, cfg.streams)
+        no_ref = dict((sname(s), n) for s, n in sorted(qrows.items()) if s not in ref)
+        compare = sorted(s for s in (cfg.streams or ref) if s in ref)
+        report["no_reference"] = no_ref
+        for s, n in no_ref.items():
+            out("no reference         %-16s %9d rows in ct_depth, no agg_dom rows in the window: not compared (bus-only)"
+                % (s, n))
+        if not compare:
+            out("reference            no stream with an agg_dom reference in the window: nothing compared")
+            report["checks"]["reference"] = False
+            cmp_cfg = None
+        else:
+            cmp_cfg = argparse.Namespace(**dict(vars(cfg), streams=compare))
+        r = check_counts_and_keys(kql, db, cmp_cfg, start, end, "counts" in checks, "keys" in checks, progress) \
+            if cmp_cfg else None
+    if r is not None:
         lags = sorted(r.pop("recv_lag_ms"))
         r["recv_to_kusto_ms"] = dict(n=len(lags), p50=percentile(lags, 0.5), p90=percentile(lags, 0.9),
                                      p99=percentile(lags, 0.99))

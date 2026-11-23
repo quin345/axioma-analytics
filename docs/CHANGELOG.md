@@ -5,6 +5,18 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Cutover executed: cTrader data from 48449283 only, Event Hub ingestion stopped
+- Owner (2026-11-23): stopping all bots is fine as long as data and strategy artifacts are kept; transition everything, merge, delete finished worktrees.
+- 04:58 pre-check: QuestDB `ct_depth` fresh for 48449283/41, /114 and 48664595/41, /10026. Merged `feat/ct-source-48449283`; `autotrade check` OK on all 8 configs.
+- 04:59 stopped all 8 bots (`close_on_shutdown`); `open-count` = 0 orders, 0 positions on every config. Journals (`ctrader_autotrade/state/`), logs and `research/strategy_catalog/` untouched.
+- Loaded `webapp/symbols_manual.csv` (5 rows) into `symbol_manual` (as `axioma`).
+- Installed `/etc/cron.d/axioma-flat` from `deploy/axioma-flat.cron` (only change: `EXPORT_FLAT_SOURCE=questdb`) and `/etc/systemd/system/axioma.service.d/raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`); restarted `axioma`.
+- 05:01:14 stopped and disabled `ctrader-collector@icmarketssc-48664595-{XAUUSD,BTCUSD}`: Event Hub ingestion ended (last 48664595 rows 05:01:10–05:01:12). Env files kept (the tick backfill uses the XAUUSD one). Deleted the `MD_CTRADER/es_forwarder` durable (consumers now fabric_shipper, qdb_writer).
+- 05:01:30 started all 8 bots. CFD bots log "trade 48664595 XAUUSD, signal ctrader 48449283 id 41" and decide with `data=qdb`; 0 restarts, no `qdb_stale`/`qdb_gap`/Kusto errors by 05:06; ax1m entered at 05:05. The warm-up line still says "KQL buckets" (a legacy label in the shared installer, `runner._install_kql`); the source is QuestDB `ct_depth`.
+- Post-check: `ct_depth_history --since 2026-11-05 --until 2026-11-24 --verify-only` → 19 days, 0 with a gap (incl. 11-23 up to the collector stop: 48664595-10026 44,683 = 44,683, -41 44,174 = 44,174). Bus consumers pending 0.
+- Merged `chore/check-p5-skip-no-reference` (harmless; the P5 gate is moot). Kusto `agg_dom`, `dom_book_snapshot`, `metrics_5m` keep their history and get nothing new; deleting the Eventhouse/Eventstream stays an owner decision.
+
+
 ### cTrader source = account 48449283 only; Eventhouse retired (branch `feat/ct-source-48449283`)
 - **Owner decision:** "We will be retiring Eventstream anyway. Just use that 48449283 for data source. All cTrader accounts can be both a data source or trade. This time, just use that to ingest data to QuestDB. I don't care about the transition as long as those data are in KQL; you may also stop the Event Hub ingestion once all are migrated." Follow-up: all bots may be stopped for the switch (data and strategy artifacts kept); merge all once done.
 - **Migration check (read-only):** every `agg_dom` stream-day 2026-11-05 → 2026-11-22 has as many rows in Fabric `market.ct_depth` as distinct (eventSeq, timestamp) keys in `agg_dom`: acgmarkets 49208255/136 (13 days), 48449283/114 (2026-11-07 → 11-15, 9 days), 48664595/41 and /10026 (11-20 → 11-22); key-by-key on 48664595 2026-11-22: 0 missing either way. Kusto holds no 48449283/41 rows. 1 379 acgmarkets rows with epoch-zero stamps stay unmigrated (by design). New read-only mode `python -m tools.fabric_sink.ct_depth_history --verify-only`.
@@ -18,6 +30,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 - **Not switched (follow-ups before deleting the Eventhouse):** research `leadlag/kusto.py`, `binance1m/cfd.py`, `strategy_factory/sources.py` (pinned to 48664595), `trade_warehouse` scorecard `--quotes kusto`, `webapp/build_vap.py`, `kql-check`, `check_p5`. The tick backfill keeps using `icmarketssc-48664595-XAUUSD.env` (env file kept).
 - **Branch `chore/check-p5-skip-no-reference`:** recommended to drop (the P5 gate is moot).
 - **Tests:** ctrader_autotrade, webapp, dataplane, admin_app, fabric_sink green except the known failures on main (2 `test_qdb_binance`, 2 `test_p9`, 4 webapp: 3 trades-report cron tests and the pyodbc one).
+
+### P5 gate: streams without an agg_dom reference are listed, not compared
+- `dataplane.check_p5` (default run, no flags) now asks Kusto which streams have `agg_dom` rows in the window. A `ct_depth` stream with none (bus-only collectors: the 48449283 account since 2026-11-22, `SINK=bus`) is printed as `no reference` with its row count and left out of the counts and keys comparison. It neither passes nor fails. A stream that has `agg_dom` rows but no `ct_depth` rows still fails. If no stream in the window has a reference, the result is FAIL (`reference`), so an empty comparison cannot pass.
+- Live check (2026-11-23 03:02–04:02 UTC, default command): PASS; 48449283-114 (19,282 rows) and 48449283-41 (14,624 rows) listed as no reference; 48664595-10026 9,276 = 9,276 and 48664595-41 8,548 = 8,548, keys equal.
+- Decision (owner, 2026-11-23): the gate uses this rule rather than a scoped `--streams` list. Caveat recorded in SYSTEM_MAP: after the cutover no stream has `agg_dom` rows, so this gate only works during the parallel run; the post-cutover check needs another reference.
+- Tests: `dataplane/tests/test_check_p5.py` 11 pass (3 new: bus-only listed and not compared, explicitly requested bus-only fails, Kusto-only stream still fails).
 
 ## 2026-11-22
 
