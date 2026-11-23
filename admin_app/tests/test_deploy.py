@@ -123,6 +123,26 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((data["state_dir"], data["log_dir"], data["host"]),
                          ("state/cat-test", "logs/cat-test", "demo.ctraderapi.com"))
 
+    def test_streams_local_overlay(self):
+        d = Path(self.tmp.name)
+        repo = d / "repo.toml"
+        repo.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\n')
+        local = d / "local.toml"
+        # a missing overlay is fine
+        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD"})
+        self.assertEqual(dc.retired_streams(repo, local=local), set())
+        local.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\nretired = "2026-11-23"\n'
+                         '[[stream]]\naccount = "222"\nsymbol_id = 7\nname = "ETHUSD"\n'
+                         '[[stream]]\naccount = "bad"\nsymbol_id = 8\nname = "NOPE"\n')
+        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD", ("222", 7): "ETHUSD"})
+        self.assertEqual(dc.retired_streams(repo, local=local), {("111", 41)})
+        # a local entry replaces the repo entry for the same (account, symbol_id)
+        local.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "GOLD"\n')
+        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "GOLD"})
+        self.assertEqual(dc.retired_streams(repo, local=local), set())
+        local.write_text("not = [toml")
+        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD"})
+
 
 
 class Tree(unittest.TestCase):

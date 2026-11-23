@@ -1,0 +1,1 @@
+axioma ALL=(root) NOPASSWD: /usr/local/sbin/collector-ctl

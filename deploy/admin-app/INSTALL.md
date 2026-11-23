@@ -165,3 +165,31 @@ Notes:
 - A deploy log line goes to /var/log/axioma/autotrade-ctl.log (action=deploy instance=<name> outcome=...).
 - After a deploy the main checkout has an untracked ctrader_autotrade/config.<name>.toml: commit it (git add) so
   the instance's config is versioned like the others.
+
+## Collector control (after feat/collector-ctl is merged; none of this has been run)
+
+The admin app creates, stops, starts and removes cTrader collectors through a second root helper,
+`ctrader_collector/ops/collector_ctl.py`, installed as `/usr/local/sbin/collector-ctl` (fixed argv, one outcome
+line, log `/var/log/axioma/collector-ctl.log`). It writes `/etc/ctrader-collector/<instance>.env` (root 0600,
+`SINK=bus`), adds the stream to the overlay `/etc/axioma/ctrader_streams.local.toml` (outside git; the deploy
+page reads it on top of `deploy/ctrader_streams.toml`) and enables `ctrader-collector@<instance>`. Only the
+helper (root, via sudo) touches these files.
+
+```bash
+cd /root/axioma-analytics
+install -o root -g root -m 0755 ctrader_collector/ops/collector_ctl.py /usr/local/sbin/collector-ctl
+visudo -cf deploy/admin-app/sudoers.d/axioma-collector-ctl
+install -o root -g root -m 0440 deploy/admin-app/sudoers.d/axioma-collector-ctl /etc/sudoers.d/axioma-collector-ctl
+visudo -c
+[ -e /etc/axioma/ctrader_streams.local.toml ] || install -o root -g axioma -m 0640 /dev/null /etc/axioma/ctrader_streams.local.toml
+systemctl restart axioma-admin.service
+sudo -u axioma sudo -n /usr/local/sbin/collector-ctl list
+/usr/local/sbin/collector-ctl create 1 demo x BAD; echo "exit $?"   # expect refused, exit 1
+```
+
+Notes:
+- Re-install the root-owned helper after every change to the repo file.
+- `create` refuses without a token file for the account, when the host does not match the account's demo/live
+  flag, or when the instance env exists. A new unit that fails or restarts within 15 s is rolled back (disabled,
+  env and streams entry removed). `remove` is refused while the unit is active or the tick backfill reads the env.
+- The helper writes the app client id/secret into the new env files and never prints or logs them.
