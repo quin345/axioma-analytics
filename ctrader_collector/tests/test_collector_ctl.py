@@ -379,6 +379,19 @@ class LifecycleTests(Base):
 
 
 class HardeningTests(Base):
+    def test_empty_overlay_is_a_valid_empty_list(self):
+        # The overlay is created empty by the install step; create must accept it.
+        self.local.write_text("")
+        self.assertEqual(ctl.load_entries(self.local, strict=True), [])
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "XAUUSD:41")
+        self.assertEqual(code, 0, out)
+        self.assertIn('name = "XAUUSD"', self.local.read_text())
+
+    def test_stream_key_that_is_not_a_list_is_refused(self):
+        self.local.write_text('[stream]\naccount = "1"\n')
+        with self.assertRaises(ctl.Refused):
+            ctl.load_entries(self.local, strict=True)
+
     def test_broken_overlay_refused_before_anything_is_written(self):
         self.local.write_text("[[stream\n")
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "XAUUSD:41")

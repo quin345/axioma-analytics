@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### collector-ctl refused an empty streams overlay
+- "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
+
 ### collector-ctl read the wrong app-credential keys
 - First real "Make collector" (EURUSD on 48449283 and on 48935994) was refused with "app credentials missing": the helper looked for `ctrader_client_id`/`ctrader_client_secret`, but `/etc/axioma/ctrader-app.env` uses `CTRADER_APP_CLIENT_ID`/`CTRADER_APP_CLIENT_SECRET` (quoted). Fixed (`APP_ENV_KEYS`, same keys as `admin_app/ctrader_oauth.load_app_creds`); tests now use the real format. Nothing was written by the refused attempts. Needs a re-install of `/usr/local/sbin/collector-ctl`.
 

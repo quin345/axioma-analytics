@@ -238,7 +238,7 @@ def load_entries(path: Path, strict: bool = False) -> list:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise Refused(f"refused: {Path(path).name} is not valid TOML")
-    raw = data.get("stream") or ()
+    raw = data.get("stream", [])     # an empty overlay (no [[stream]] yet) is a valid, empty list
     if not isinstance(raw, list):
         raise Refused(f"refused: {Path(path).name} has no valid [[stream]] list")
     out = [_clean_entry(e) for e in raw]
