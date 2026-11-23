@@ -17,20 +17,25 @@ account_id and is_live are read.
 
 - list: instances from ENV_DIR/*.env (disabled/ is not scanned) with systemctl show state, one JSON line.
   "backfill" = XAUUSD and "<broker>-<account>" appears in a file the daily tick backfill reads.
-- create: per symbol writes the env (SINK=bus), upserts a [[stream]] into STREAMS_LOCAL, enable --now, then
-  polls all new units for 15 s. A unit that fails or restarts is rolled back (disabled, env and entry removed).
+- create: refused above MAX_COLLECTORS env files. The overlay is validated first; then per symbol writes the env
+  (SINK=bus), upserts a [[stream]] into STREAMS_LOCAL, enable --now, then polls all new units for 15 s. Any error
+  (or a systemctl timeout) rolls back every symbol done so far; a unit that fails, is in auto-restart or has
+  restarted is rolled back too (disabled, env and entry removed).
+- Every action except list runs under an exclusive flock on LOCK_PATH.
 - stop: disable --now and mark the stream retired in STREAMS_LOCAL. start: unmark, enable --now, poll.
-- remove: refused while the unit is active or the tick backfill reads the env; moves the env into
+- remove: refused unless the unit is inactive or failed, or while the tick backfill reads the env; moves the env into
   /root/axioma-archive/collector-<instance>-<UTC>/ (0700), marks the stream retired and disables the unit.
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import grp
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -48,6 +53,7 @@ STREAMS_REPO = REPO / "deploy" / "ctrader_streams.toml"
 ARCHIVE_ROOT = Path("/root/axioma-archive")
 BACKFILL_REFS = (REPO / "tools" / "ctrader_backfill" / "run_all.sh", Path("/etc/cron.d/axioma-ctrader-backfill"))
 LOG_PATH = Path("/var/log/axioma/collector-ctl.log")
+LOCK_PATH = "/run/collector-ctl.lock"
 SYSTEMCTL = "/usr/bin/systemctl"
 UNIT = "ctrader-collector@{}.service"
 STREAMS_GROUP = "axioma"
@@ -60,6 +66,8 @@ INSTANCE_RE = re.compile(r"([a-z0-9]{2,32})-([1-9][0-9]{0,17})-([A-Za-z0-9._]{1,
 APP_VALUE_RE = re.compile(r"[A-Za-z0-9_\-]+")
 HOSTS = ("demo", "live")
 MAX_SYMBOLS = 4
+MAX_COLLECTORS = 16
+MAX_READ = 65536
 ACTIVE_STATES = ("active", "activating", "reloading", "deactivating")
 POLL_S = 15
 POLL_STEP_S = 1
@@ -161,8 +169,37 @@ def _write_atomic(path: Path, text: str, mode: int, group: Optional[str] = None)
         raise
 
 
-def _read_nofollow(path: Path, limit: int = 65536) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+def _read_nofollow(path: Path, limit: int = MAX_READ, root: Optional[Path] = None) -> str:
+    """Regular file only (O_NOFOLLOW, O_NONBLOCK, fstat S_ISREG, size <= limit). With `root`, every component
+    below it is opened with O_DIRECTORY|O_NOFOLLOW through a dir_fd, so no symlink is followed on the way."""
+    path = Path(path)
+    parts = None
+    if root is not None:
+        try:
+            parts = path.relative_to(root).parts
+        except ValueError:
+            parts = None
+    dfd = None
+    try:
+        if parts:
+            dfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            for comp in parts[:-1]:
+                nxt = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+                os.close(dfd)
+                dfd = nxt
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        else:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise OSError("not a regular file or too large")
+    except BaseException:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "r") as f:
         return f.read(limit)
 
@@ -187,8 +224,9 @@ def _clean_entry(e) -> Optional[dict]:
     return out
 
 
-def load_entries(path: Path) -> list:
-    """Valid [[stream]] entries of a streams file; a missing file is empty, a broken one is refused."""
+def load_entries(path: Path, strict: bool = False) -> list:
+    """Valid [[stream]] entries of a streams file; a missing file is empty, a broken one is refused. strict (the
+    overlay we rewrite): an entry that fails validation is refused instead of silently dropped."""
     try:
         text = Path(path).read_text()
     except FileNotFoundError:
@@ -199,7 +237,13 @@ def load_entries(path: Path) -> list:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise Refused(f"refused: {Path(path).name} is not valid TOML")
-    return [c for c in (_clean_entry(e) for e in data.get("stream") or ()) if c]
+    raw = data.get("stream") or ()
+    if not isinstance(raw, list):
+        raise Refused(f"refused: {Path(path).name} has no valid [[stream]] list")
+    out = [_clean_entry(e) for e in raw]
+    if strict and any(c is None for c in out):
+        raise Refused(f"refused: {Path(path).name} has entries that fail validation; fix it by hand")
+    return [c for c in out if c]
 
 
 def render_entries(entries: list) -> str:
@@ -226,11 +270,12 @@ class Ctl:
                  archive_root: Path = ARCHIVE_ROOT, backfill_refs=BACKFILL_REFS,
                  run: Callable = subprocess.run, now: Callable = time.time,
                  clock: Callable = time.monotonic, sleep: Callable = time.sleep,
-                 group: Optional[str] = STREAMS_GROUP):
+                 group: Optional[str] = STREAMS_GROUP, lock_path=LOCK_PATH):
         self.env_dir, self.app_env, self.token_accounts = Path(env_dir), Path(app_env), Path(token_accounts)
         self.streams_local, self.streams_repo = Path(streams_local), Path(streams_repo)
         self.archive_root, self.backfill_refs = Path(archive_root), tuple(Path(p) for p in backfill_refs)
         self.run, self.now, self.clock, self.sleep, self.group = run, now, clock, sleep, group
+        self.lock_path = lock_path
 
     # -- systemd --
     def _systemctl(self, *args) -> int:
@@ -265,10 +310,11 @@ class Ctl:
         return self.env_dir / f"{instance}.env"
 
     def _backfill_ref(self, broker: str, account: str) -> bool:
-        needle = f"{broker}-{account}"
+        """The exact token <broker>-<account>[-XAUUSD], bounded by non-alphanumerics, in a backfill file."""
+        rx = re.compile(r"(?<![A-Za-z0-9])" + re.escape(f"{broker}-{account}") + r"(?![A-Za-z0-9])")
         for p in self.backfill_refs:
             try:
-                if needle in p.read_text():
+                if rx.search(p.read_text()):
                     return True
             except OSError:
                 continue
@@ -280,13 +326,13 @@ class Ctl:
         except OSError:
             return dict()
 
-    def _is_backfill(self, env: dict) -> bool:
-        return env.get("symbols") == BACKFILL_SYMBOL and bool(env.get("broker")) \
-            and bool(env.get("ctidTraderAccountId")) \
-            and self._backfill_ref(env["broker"], env["ctidTraderAccountId"])
+    def _is_backfill(self, instance: str) -> bool:
+        """From the instance NAME (never the env content): an XAUUSD instance the daily backfill reads."""
+        m = INSTANCE_RE.fullmatch(instance)
+        return bool(m) and m.group(3) == BACKFILL_SYMBOL and self._backfill_ref(m.group(1), m.group(2))
 
     def _local(self) -> list:
-        return load_entries(self.streams_local)
+        return load_entries(self.streams_local, strict=True)
 
     def _save_local(self, entries: list) -> None:
         _write_atomic(self.streams_local, render_entries(entries), 0o640, self.group)
@@ -339,7 +385,7 @@ class Ctl:
 
     def _check_token_file(self, account: str, host: str) -> None:
         try:
-            data = json.loads(_read_nofollow(self.token_accounts / f"{account}.json"))
+            data = json.loads(_read_nofollow(self.token_accounts / f"{account}.json", root=self.app_env.parent))
         except (OSError, ValueError):
             raise Refused(f"refused: no readable token file for account {account}")
         if not isinstance(data, dict) or str(data.get("account_id")) != account:
@@ -362,7 +408,7 @@ class Ctl:
                              host=env.get("CTRADER_HOST"), broker=env.get("broker") or m.group(1),
                              symbol=env.get("symbols") or m.group(3), sink=env.get("SINK"),
                              active=st["ActiveState"] in ACTIVE_STATES, sub=st["SubState"],
-                             enabled=st["UnitFileState"] == "enabled", backfill=self._is_backfill(env)))
+                             enabled=st["UnitFileState"] == "enabled", backfill=self._is_backfill(inst)))
         return json.dumps(dict(collectors=rows), separators=(",", ":"))
 
     # -- create --
@@ -374,7 +420,7 @@ class Ctl:
                 f"symbols={symbol}\nSINK=bus\n")
 
     def _poll(self, instances: list) -> dict:
-        """instance -> final unit state, after up to POLL_S seconds (stops early only when one is bad)."""
+        """instance -> final unit state, after up to POLL_S seconds (stops early only when EVERY unit is bad)."""
         deadline = self.clock() + POLL_S
         states: dict = dict()
         while True:
@@ -393,22 +439,30 @@ class Ctl:
         for inst, _, _ in plan:
             if self.env_path(inst).exists() or self.env_path(inst).is_symlink():
                 raise Refused(f"refused: {inst} already exists (use start)")
+        existing = len(list(self.env_dir.glob("*.env"))) if self.env_dir.is_dir() else 0
+        if existing + len(plan) > MAX_COLLECTORS:
+            raise Refused(f"refused: at most {MAX_COLLECTORS} collectors ({existing} exist)")
+        self._local()         # validate the overlay once, before anything is written
         done: list = []       # (instance, account, sid, previous overlay entry)
-        for inst, name, sid in plan:
-            try:
+        cur = None
+        try:
+            for inst, name, sid in plan:
+                cur = inst
                 _write_atomic(self.env_path(inst), self._env_text(inst, cid, sec, account, host, broker, name),
                               0o600)
                 prev = self._upsert_stream(account, name, sid)
-            except OSError:
-                self.env_path(inst).unlink(missing_ok=True)
-                self._rollback(done)
-                raise Refused(f"failed: could not write the files for {inst}; earlier symbols rolled back")
-            done.append((inst, account, sid, prev))
-            try:
+                done.append((inst, account, sid, prev))
                 self._enable(inst)
-            except Refused:
-                self._rollback(done)
+        except (Refused, OSError, subprocess.SubprocessError) as exc:
+            if cur is not None and cur not in [d[0] for d in done]:
+                try:
+                    self.env_path(cur).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._rollback(done)
+            if isinstance(exc, Refused):
                 raise
+            raise Refused(f"failed: {type(exc).__name__} creating {cur}; all symbols rolled back")
         states = self._poll([d[0] for d in done])
         parts, failed = [], False
         for inst, acct, sid, prev in done:
@@ -430,7 +484,10 @@ class Ctl:
                 self._disable(inst)
             except (OSError, subprocess.SubprocessError):
                 pass
-            self.env_path(inst).unlink(missing_ok=True)
+            try:
+                self.env_path(inst).unlink(missing_ok=True)
+            except OSError:
+                pass
             try:
                 self._restore_stream(acct, sid, prev)
             except (OSError, Refused):
@@ -449,6 +506,7 @@ class Ctl:
     def stop(self, args) -> str:
         inst = args.instance
         env = self._need_env(inst)
+        self._local()         # the overlay must be valid before the unit changes
         if self._disable(inst) != 0:
             raise Refused(f"failed: systemctl disable --now {UNIT.format(inst)}")
         note = self._set_retired(*self._stream_ident(inst, env), _stamp(self.now(), "%Y-%m-%d"))
@@ -457,6 +515,7 @@ class Ctl:
     def start(self, args) -> str:
         inst = args.instance
         env = self._need_env(inst)
+        self._local()
         note = self._set_retired(*self._stream_ident(inst, env), None)
         self._enable(inst)
         st = self._poll([inst])[inst]
@@ -466,10 +525,11 @@ class Ctl:
         inst = args.instance
         env = self._need_env(inst)
         st = self.unit_state(inst)
-        if st["ActiveState"] in ACTIVE_STATES:
+        if st["ActiveState"] not in ("inactive", "failed"):
             raise Refused(f"refused: {inst} is {st['ActiveState']}: stop it first")
-        if self._is_backfill(env):
+        if self._is_backfill(inst):
             raise Refused(f"refused: the tick backfill reads {inst}.env")
+        self._local()
         dest = self.archive_root / f"collector-{inst}-{_stamp(self.now(), '%Y%m%dT%H%M%SZ')}"
         dest.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(dest, 0o700)
@@ -478,9 +538,19 @@ class Ctl:
         shutil.move(str(self.env_path(inst)), str(dest / f"{inst}.env"))
         return f"removed {inst}: env archived in {dest} ({note})"
 
+    def _locked(self, fn, args):
+        if args.action == "list":
+            return fn(args)
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return fn(args)
+        finally:
+            os.close(fd)
+
     def do(self, args) -> tuple:
         try:
-            return 0, getattr(self, args.action)(args)
+            return 0, self._locked(getattr(self, args.action), args)
         except Refused as exc:
             msg = str(exc)
             return 1, msg if msg.startswith(("refused", "failed")) else "refused: " + msg
@@ -488,14 +558,17 @@ class Ctl:
             return 1, "failed: systemctl did not answer in time"
         except OSError as exc:
             return 1, f"failed: {type(exc).__name__}"
+        except Exception as exc:    # last resort: only the type name leaves this process
+            return 1, f"failed: {type(exc).__name__}"
 
 
 def _is_bad(st: dict) -> bool:
-    return st.get("ActiveState") == "failed" or st.get("NRestarts", 0) > 0
+    return st.get("ActiveState") == "failed" or st.get("SubState") == "auto-restart" \
+        or st.get("NRestarts", 0) > 0
 
 
 def _state_word(st: dict) -> str:
-    return st.get("ActiveState", "unknown")
+    return f"{st.get('ActiveState', 'unknown')}/{st.get('SubState', 'n/a')}"
 
 
 def log_outcome(action: str, args: list, outcome: str, path: Path = LOG_PATH, now: Callable = time.time) -> None:

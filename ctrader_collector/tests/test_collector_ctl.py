@@ -91,7 +91,8 @@ class Base(unittest.TestCase):
         args = dict(env_dir=self.env_dir, app_env=self.app_env, token_accounts=self.tokens,
                     streams_local=self.local, streams_repo=self.repo_streams, archive_root=self.archive,
                     backfill_refs=self.refs, run=self.run, now=lambda: 1795000000.0,
-                    clock=lambda: self.clock_t[0], sleep=sleep, group=None)
+                    clock=lambda: self.clock_t[0], sleep=sleep, group=None,
+                    lock_path=str(Path(self.tmp.name) / "ctl.lock"))
         args.update(kw)
         return ctl.Ctl(**args)
 
@@ -153,8 +154,8 @@ class ArgvTests(Base):
 class CreateTests(Base):
     def test_create_writes_env_stream_and_enables(self):
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114")
-        self.assertEqual((code, out), (0, "created icmarketssc-48449283-ETHUSD (active); "
-                                          "created icmarketssc-48449283-BTCUSD (active)"))
+        self.assertEqual((code, out), (0, "created icmarketssc-48449283-ETHUSD (active/running); "
+                                          "created icmarketssc-48449283-BTCUSD (active/running)"))
         p = self.env_dir / "icmarketssc-48449283-ETHUSD.env"
         self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
         text = p.read_text()
@@ -226,8 +227,8 @@ class CreateTests(Base):
         self.run.after_enable[bad] = dict(ActiveState="failed", SubState="failed")
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114")
         self.assertEqual(code, 1)
-        self.assertIn("rolled back icmarketssc-48449283-ETHUSD (failed)", out)
-        self.assertIn("created icmarketssc-48449283-BTCUSD (active)", out)
+        self.assertIn("rolled back icmarketssc-48449283-ETHUSD (failed/failed)", out)
+        self.assertIn("created icmarketssc-48449283-BTCUSD (active/running)", out)
         self.assertEqual(os.listdir(self.env_dir), ["icmarketssc-48449283-BTCUSD.env"])
         # the previous overlay entry for the rolled-back key is restored, the other one stays
         self.assertEqual(sorted((e["symbol_id"], e["name"]) for e in self.local_entries()),
@@ -247,7 +248,7 @@ class CreateTests(Base):
         unit = "ctrader-collector@icmarketssc-48449283-ETHUSD.service"
         self.run.after_enable[unit] = dict(ActiveState="activating")
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
-        self.assertEqual((code, out), (0, "created icmarketssc-48449283-ETHUSD (activating)"))
+        self.assertEqual((code, out), (0, "created icmarketssc-48449283-ETHUSD (activating/running)"))
         self.assertGreaterEqual(self.clock_t[0], ctl.POLL_S)
 
     def test_enable_failure_rolls_back(self):
@@ -277,7 +278,7 @@ class LifecycleTests(Base):
         self.do("stop", self.INST)
         code, out = self.do("start", self.INST)
         self.assertEqual(code, 0, out)
-        self.assertIn("(active; streams entry active)", out)
+        self.assertIn("(active/running; streams entry active)", out)
         self.assertEqual(self.local_entries(), [dict(account=ACCOUNT, symbol_id=41, name="XAUUSD")])
         self.assertIn(["enable", "--now", self.UNIT], self.run.calls)
 
@@ -328,10 +329,176 @@ class LifecycleTests(Base):
 
     def test_non_xauusd_same_broker_is_not_backfill(self):
         self.refs[0].write_text("icmarketssc-48449283-BTCUSD mentioned\n")
-        env = dict(symbols="BTCUSD", broker="icmarketssc", ctidTraderAccountId=ACCOUNT)
-        self.assertFalse(self.make()._is_backfill(env))
-        env["symbols"] = "XAUUSD"
-        self.assertTrue(self.make()._is_backfill(env))
+        self.assertFalse(self.make()._is_backfill("icmarketssc-48449283-BTCUSD"))
+        self.assertTrue(self.make()._is_backfill("icmarketssc-48449283-XAUUSD"))
+
+    def test_backfill_match_is_token_bounded(self):
+        self.refs[0].write_text("for b in icmarketssc-484492830 xicmarketssc-48449283 icmarketssc-4844928; do\n")
+        self.assertFalse(self.make()._is_backfill("icmarketssc-48449283-XAUUSD"))
+        self.assertTrue(self.make()._is_backfill("icmarketssc-4844928-XAUUSD"))
+        self.refs[0].write_text("echo icmarketssc-48449283-XAUUSD.env\n")
+        self.assertTrue(self.make()._is_backfill("icmarketssc-48449283-XAUUSD"))
+
+    def test_backfill_ignores_env_content(self):
+        # an env file claiming another identity changes nothing: the name decides
+        self.write_env("icmarketssc-48449283-BTCUSD", symbol="XAUUSD")
+        self.assertFalse(self.make()._is_backfill("icmarketssc-48449283-BTCUSD"))
+
+    def test_remove_fails_closed_when_state_unknown(self):
+        inst = "icmarketssc-48449283-BTCUSD"
+        self.write_env(inst)
+        orig = self.run.__call__
+
+        def broken(argv, **kw):
+            if argv[1] == "show":
+                raise subprocess.TimeoutExpired(argv, 20)
+            return orig(argv, **kw)
+        code, out = self.do("remove", inst, run=broken)
+        self.assertEqual(code, 1)
+        self.assertIn("unknown", out)
+        self.assertTrue((self.env_dir / f"{inst}.env").exists())
+
+    def test_remove_allows_failed_unit(self):
+        inst = "icmarketssc-48449283-BTCUSD"
+        self.write_env(inst)
+        self.run.states[f"ctrader-collector@{inst}.service"] = dict(ActiveState="failed")
+        self.assertEqual(self.do("remove", inst)[0], 0)
+
+    def test_stop_start_refuse_broken_overlay_before_systemctl(self):
+        self.write_env(self.INST, symbol="XAUUSD")
+        self.local.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 2\nname = "OK"\n'
+                              '[[stream]]\naccount = "x"\nsymbol_id = 3\nname = "BAD"\n')
+        before = self.local.read_text()
+        for verb in ("stop", "start", "remove"):
+            self.run.calls.clear()
+            code, out = self.do(verb, self.INST)
+            self.assertEqual(code, 1, verb)
+            self.assertTrue(out.startswith("refused"), out)
+            self.assertEqual([c for c in self.run.calls if c[0] in ("disable", "enable")], [], verb)
+        self.assertEqual(self.local.read_text(), before)
+
+
+class HardeningTests(Base):
+    def test_broken_overlay_refused_before_anything_is_written(self):
+        self.local.write_text("[[stream\n")
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "XAUUSD:41")
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("refused"), out)
+        self.assertEqual(os.listdir(self.env_dir), [])
+        self.assertEqual(self.run.calls, [])
+
+    def test_invalid_overlay_entry_not_dropped(self):
+        self.local.write_text('[[stream]]\naccount = "bad"\nsymbol_id = 3\nname = "BAD"\n')
+        before = self.local.read_text()
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "XAUUSD:41")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.local.read_text(), before)
+        self.assertEqual(os.listdir(self.env_dir), [])
+
+    def test_overlay_going_bad_midway_rolls_back_all(self):
+        c = self.make()
+        orig = c._upsert_stream
+        n = [0]
+
+        def upsert(*a):
+            n[0] += 1
+            if n[0] == 2:
+                raise ctl.Refused("refused: overlay changed")
+            return orig(*a)
+        c._upsert_stream = upsert
+        code, out = c.do(ctl.parse_args(["create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114"]))
+        self.assertEqual(code, 1)
+        self.assertEqual(os.listdir(self.env_dir), [])
+        self.assertEqual(self.local_entries(), [])
+        self.assertIn(["disable", "--now", "ctrader-collector@icmarketssc-48449283-ETHUSD.service"],
+                      self.run.calls)
+
+    def test_enable_timeout_rolls_back_everything(self):
+        orig, n = self.run.__call__, [0]
+
+        def run(argv, **kw):
+            if argv[1] == "enable":
+                n[0] += 1
+                if n[0] == 2:
+                    raise subprocess.TimeoutExpired(argv, 20)
+            return orig(argv, **kw)
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114", run=run)
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("failed"), out)
+        self.assertEqual(os.listdir(self.env_dir), [])
+        self.assertEqual(self.local_entries(), [])
+        self.assertEqual(len(self.run.verbs("disable")), 2)
+
+    def test_auto_restart_is_bad(self):
+        unit = "ctrader-collector@icmarketssc-48449283-ETHUSD.service"
+        self.run.after_enable[unit] = dict(SubState="auto-restart", ActiveState="activating")
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual(code, 1)
+        self.assertIn("rolled back icmarketssc-48449283-ETHUSD (activating/auto-restart)", out)
+        self.assertEqual(os.listdir(self.env_dir), [])
+
+    def test_lock_is_taken_and_not_followed(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "ctl.lock"
+        self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+        fd = os.open(lock, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        seen = []
+        real = fcntl.flock
+
+        def spy(f, op):
+            seen.append(op)
+            return real(f, op | fcntl.LOCK_NB)      # would block forever otherwise
+        orig, ctl.fcntl.flock = ctl.fcntl.flock, spy
+        try:
+            self.assertEqual(self.do("stop", "icmarketssc-48449283-ETHUSD"), (1, "failed: BlockingIOError"))
+        finally:
+            ctl.fcntl.flock = orig
+        self.assertEqual(seen, [fcntl.LOCK_EX])
+        lock.unlink()
+        lock.symlink_to(Path(self.tmp.name) / "elsewhere")
+        code, out = self.do("stop", "icmarketssc-48449283-ETHUSD")
+        self.assertEqual(code, 1)
+        self.assertFalse((Path(self.tmp.name) / "elsewhere").exists())
+
+    def test_token_file_must_be_small_regular_file(self):
+        tok = self.tokens / f"{ACCOUNT}.json"
+        tok.unlink()
+        os.mkfifo(tok)
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual((code, out), (1, f"refused: no readable token file for account {ACCOUNT}"))
+        tok.unlink()
+        tok.write_text(json.dumps(dict(account_id=int(ACCOUNT), is_live=False, pad="x" * 70000)))
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual(code, 1)
+        self.assertIn("no readable token file", out)
+
+    def test_token_dir_symlink_not_followed(self):
+        real = Path(self.tmp.name) / "realtok"
+        self.tokens.rename(real)
+        self.tokens.symlink_to(real)
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual(code, 1)
+        self.assertIn("no readable token file", out)
+
+    def test_cap(self):
+        for i in range(15):
+            self.write_env(f"icmarketssc-{1000 + i}-BTCUSD")
+        (self.env_dir / "disabled").mkdir()
+        (self.env_dir / "disabled" / "old.env").write_text("x")
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114")
+        self.assertEqual(code, 1)
+        self.assertIn("at most 16", out)
+        self.assertEqual(self.run.calls, [])
+        self.assertEqual(self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")[0], 0)
+
+    def test_unexpected_exception_prints_only_type(self):
+        c = self.make()
+        c.stop = lambda a: (_ for _ in ()).throw(KeyError("TOKEN-SECRET-1"))
+        code, out = c.do(ctl.parse_args(["stop", "icmarketssc-48449283-ETHUSD"]))
+        self.assertEqual((code, out), (1, "failed: KeyError"))
 
 
 class ListTests(Base):
