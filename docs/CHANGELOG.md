@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-23
+
+### P5 gate: streams without an agg_dom reference are listed, not compared
+- `dataplane.check_p5` (default run, no flags) now asks Kusto which streams have `agg_dom` rows in the window. A `ct_depth` stream with none (bus-only collectors: the 48449283 account since 2026-11-22, `SINK=bus`) is printed as `no reference` with its row count and left out of the counts and keys comparison. It neither passes nor fails. A stream that has `agg_dom` rows but no `ct_depth` rows still fails. If no stream in the window has a reference, the result is FAIL (`reference`), so an empty comparison cannot pass.
+- Live check (2026-11-23 03:02–04:02 UTC, default command): PASS; 48449283-114 (19,282 rows) and 48449283-41 (14,624 rows) listed as no reference; 48664595-10026 9,276 = 9,276 and 48664595-41 8,548 = 8,548, keys equal.
+- Decision (owner, 2026-11-23): the gate uses this rule rather than a scoped `--streams` list. Caveat recorded in SYSTEM_MAP: after the cutover no stream has `agg_dom` rows, so this gate only works during the parallel run; the post-cutover check needs another reference.
+- Tests: `dataplane/tests/test_check_p5.py` 11 pass (3 new: bus-only listed and not compared, explicitly requested bus-only fails, Kusto-only stream still fails).
+
 ## 2026-11-22
 
 ### Merged into main (2026-11-23 UTC)

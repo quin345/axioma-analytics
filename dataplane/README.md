@@ -473,6 +473,8 @@ mandatory**: the durable accumulates everything published during SINK=both, whic
 Event Hub; messages below it are acked without sending. Exit 2 (no restart loop) without it.
 
 **Gate checker** `python -m dataplane.check_p5 [--hours 20] [--since ISO] [--streams 48664595-41,...]
+
+Streams with no agg_dom rows in the window (bus-only collectors: the 48449283 account since 2026-11-22, `SINK=bus`) are listed as `no reference` with their ct_depth row count and are not compared; a stream that has agg_dom rows but no ct_depth rows still fails. If no stream of the window has a reference, the result is FAIL (`reference`).
 [--baseline-since ISO --baseline-until ISO]`, exit 0 pass / 1 fail / 2 could not run:
 `counts` (per stream and minute, distinct agg_dom eventIds == ct_depth rows; Kusto duplicates are reported),
 `keys` (eventSeq sets per stream, hourly chunks), `lag` (agg_dom `ingestion_time() - timestamp` p50/p90/p99 per
