@@ -55,6 +55,43 @@ class FakeLister:
         return [dict(a) for a in self.accounts]
 
 
+class FakeCtidClient:
+    """Stands in for ctrader_accounts.OpenApiCtidClient: no network."""
+
+    def __init__(self, user_id=777, accounts=None, exc=None):
+        self.user_id = user_id
+        self.accounts = accounts if accounts is not None else [
+            {"account_id": 111, "is_live": False, "trader_login": 9001, "broker": None, "broker_name": None,
+             "details_error": None},
+            {"account_id": 222, "is_live": True, "trader_login": 9002, "broker": None, "broker_name": None,
+             "details_error": None}]
+        self.exc, self.calls, self.detail_calls, self.symbol_calls = exc, [], [], []
+        self.details = {}
+        self.symbols = [{"symbol_id": 2, "name": "ETHUSD", "enabled": True},
+                        {"symbol_id": 41, "name": "XAUUSD", "enabled": True}]
+
+    def snapshot(self, creds, access_token):
+        from admin_app.ctrader_accounts import CtidSnapshot
+        self.calls.append(access_token)
+        if self.exc:
+            raise self.exc
+        return CtidSnapshot(user_id=self.user_id, accounts=[dict(a) for a in self.accounts], host_errors={})
+
+    def account_details(self, creds, access_token, accounts):
+        self.detail_calls.append((access_token, [dict(a) for a in accounts]))
+        if self.exc:
+            raise self.exc
+        return {int(a["account_id"]): self.details.get(int(a["account_id"]),
+                {"broker": "icmarketssc", "broker_name": "IC Markets (SC)", "details_error": None})
+                for a in accounts}
+
+    def list_symbols(self, host, creds, access_token, account_id):
+        self.symbol_calls.append((host, account_id))
+        if self.exc:
+            raise self.exc
+        return [dict(x) for x in self.symbols]
+
+
 def sample(obtained=None, expires_in=2592000, consumer="collector"):
     return {"accessToken": "old-access", "refreshToken": "old-refresh", "expiresIn": expires_in,
             "obtained_at_epoch": int(obtained if obtained is not None else time.time()),
@@ -76,6 +113,7 @@ class Base(unittest.TestCase):
         self.now = [1_700_000_000.0]
         self.http = FakeHttp()
         self.lister = FakeLister()
+        self.ctid_client = FakeCtidClient()
 
 
 class StoreTests(Base):
@@ -204,12 +242,16 @@ class RefreshTests(Base):
         self.assertEqual(token_store.read_store(path)["refreshToken"], "old-refresh")
 
 
+def _no_helper(*a, **k):
+    raise OSError("no helper")
+
+
 class AppTests(Base):
     def setUp(self):
         super().setUp()
         self.app = create_app({"secret_key": "test-key", "token_dir": self.dir, "users_path": self.users,
-                               "creds_path": self.creds, "http": self.http, "account_lister": self.lister,
-                               "clock": lambda: self.now[0]})
+                               "creds_path": self.creds, "http": self.http, "ctid_client": self.ctid_client,
+                               "clock": lambda: self.now[0], "collector_run": _no_helper})
         self.c = self.app.test_client()
 
     def get(self, url, **kw):
@@ -219,14 +261,14 @@ class AppTests(Base):
         r = (c or self.c).post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
         self.assertEqual(r.status_code, 302)
 
-    def start(self, consumer_path):
-        r = self.get(consumer_path + "/start")
+    def start(self, consumer_path=None):
+        r = self.get("/ctrader/login")
         self.assertEqual(r.status_code, 302)
         q = parse_qs(urlparse(r.headers["Location"]).query)
         return q["state"][0], q
 
     def test_login_required_everywhere(self):
-        for u in ("/admin/", "/data-collector/start", "/auto-trade/start",
+        for u in ("/admin/", "/ctrader/login", "/ctrader/login/google", "/data-collector/start", "/auto-trade/start",
                   "/data-collector/callback?state=x&code=y", "/auto-trade/callback"):
             r = self.get(u)
             self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"), u)
@@ -266,112 +308,115 @@ class AppTests(Base):
 
     def test_start_redirects_to_authorize_with_fixed_redirect(self):
         self.login()
-        for path, c in (("/data-collector", "collector"), ("/auto-trade", "autotrade")):
-            state, q = self.start(path)
-            self.assertEqual(q["redirect_uri"], [ctrader_oauth.REDIRECT_URIS[c]])
-            self.assertEqual(q["client_id"], ["cid123"])
-            self.assertNotIn("csecret456", json.dumps(q))
+        state, q = self.start()
+        self.assertEqual(q["redirect_uri"], [ctrader_oauth.REDIRECT_URIS["autotrade"]])
+        self.assertEqual(q["client_id"], ["cid123"])
+        self.assertNotIn("csecret456", json.dumps(q))
 
-    def callback_ok(self, path, consumer):
-        state, _ = self.start(path)
+    def test_old_start_routes_redirect_to_the_unified_login(self):
+        self.login()
+        for path in ("/auto-trade/start", "/data-collector/start", "/auto-trade/start?host=live"):
+            r = self.get(path)
+            self.assertEqual((r.status_code, r.headers["Location"]), (302, "/ctrader/login"), path)
+
+    def callback_ok(self, path, consumer=None):
+        state, _ = self.start()
         r = self.get(f"{path}/callback?state={state}&code=CODE1")
         return r, state
 
     def test_callback_success_writes_account_files_only(self):
         self.login()
-        r, _ = self.callback_ok("/auto-trade", "autotrade")
+        r, _ = self.callback_ok("/auto-trade")
         self.assertEqual(r.status_code, 200)
         self.assertFalse(os.path.exists(token_store.store_path("autotrade", self.dir)))
         self.assertFalse(os.path.exists(token_store.store_path("collector", self.dir)))
         self.assertEqual([os.path.basename(p) for p in token_store.list_account_paths(self.dir)],
                          ["111.json", "222.json"])
         self.assertEqual(self.http.calls[0][1]["redirect_uri"], ctrader_oauth.REDIRECT_URIS["autotrade"])
-        self.assertEqual(self.lister.calls, [("demo", ACCESS)])
+        self.assertEqual(self.ctid_client.calls, [ACCESS])
+        self.assertEqual(token_store.read_store(token_store.account_path(111, self.dir))["ctid_user_id"], 777)
         body = r.get_data(as_text=True)
-        self.assertIn("accounts/111.json", body)
-        self.assertIn("accounts/222.json", body)
+        self.assertIn("777", body)
+        self.assertIn("9001", body)
         self.assertNotIn(ACCESS, body)
         self.assertNotIn(REFRESH, body)
+
+    def test_state_of_the_other_redirect_is_not_interchangeable(self):
+        self.login()
+        state, _ = self.start()
+        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 400)
+        self.assertEqual(self.http.calls, [])
 
     def test_callback_without_state_accepted_once_for_the_pending_flow(self):
         # cTrader's redirect may return only `code`: the pending flow of this admin session is the binding.
         self.login()
-        self.start("/data-collector")
-        self.assertEqual(self.get("/data-collector/callback?code=CODE1").status_code, 200)
-        self.assertEqual(self.get("/data-collector/callback?code=CODE2").status_code, 400)
+        self.start()
+        self.assertEqual(self.get("/auto-trade/callback?code=CODE1").status_code, 200)
+        self.assertEqual(self.get("/auto-trade/callback?code=CODE2").status_code, 400)
 
     def test_callback_without_state_and_without_pending_flow_rejected(self):
         self.login()
-        self.assertEqual(self.get("/data-collector/callback?code=CODE1").status_code, 400)
+        self.assertEqual(self.get("/auto-trade/callback?code=CODE1").status_code, 400)
 
     def test_state_mismatch_rejected(self):
         self.login()
-        self.start("/data-collector")
-        r = self.get("/data-collector/callback?state=wrong&code=C")
+        self.start()
+        r = self.get("/auto-trade/callback?state=wrong&code=C")
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.http.calls, [])
 
     def test_state_reuse_rejected(self):
         self.login()
-        r, state = self.callback_ok("/data-collector", "collector")
+        r, state = self.callback_ok("/auto-trade")
         self.assertEqual(r.status_code, 200)
-        r = self.get(f"/data-collector/callback?state={state}&code=C")
+        r = self.get(f"/auto-trade/callback?state={state}&code=C")
         self.assertEqual(r.status_code, 400)
         self.assertEqual(len(self.http.calls), 1)
 
     def test_state_expired_rejected(self):
         self.login()
-        state, _ = self.start("/data-collector")
+        state, _ = self.start()
         self.now[0] += 601
-        r = self.get(f"/data-collector/callback?state={state}&code=C")
+        r = self.get(f"/auto-trade/callback?state={state}&code=C")
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.http.calls, [])
 
     def test_state_just_inside_window_accepted(self):
         self.login()
-        state, _ = self.start("/data-collector")
+        state, _ = self.start()
         self.now[0] += 599
-        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 200)
+        self.assertEqual(self.get(f"/auto-trade/callback?state={state}&code=C").status_code, 200)
 
     def test_error_param_rejected_and_state_consumed(self):
         self.login()
-        state, _ = self.start("/data-collector")
-        r = self.get(f"/data-collector/callback?state={state}&error=access_denied")
+        state, _ = self.start()
+        r = self.get(f"/auto-trade/callback?state={state}&error=access_denied")
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.http.calls, [])
-        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 400)
-
-    def test_consumer_state_is_not_interchangeable(self):
-        self.login()
-        state, _ = self.start("/data-collector")
-        r = self.get(f"/auto-trade/callback?state={state}&code=C")
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(self.http.calls, [])
-        self.assertFalse(os.path.exists(token_store.store_path("autotrade", self.dir)))
+        self.assertEqual(self.get(f"/auto-trade/callback?state={state}&code=C").status_code, 400)
 
     def test_exchange_failure_is_generic_and_writes_nothing(self):
         self.http.exc = RuntimeError(f"{ACCESS} {REFRESH} csecret456")
         self.login()
-        r, _ = self.callback_ok("/data-collector", "collector")
+        r, _ = self.callback_ok("/auto-trade")
         self.assertEqual(r.status_code, 502)
         body = r.get_data(as_text=True)
         for s in (ACCESS, REFRESH, "csecret456"):
             self.assertNotIn(s, body)
-        self.assertFalse(os.path.exists(token_store.store_path("collector", self.dir)))
+        self.assertEqual(token_store.list_account_paths(self.dir), [])
 
     def test_no_token_values_in_responses_or_logs(self):
         self.login()
         with self.assertLogs(level="DEBUG") as logs:
             logging.getLogger("axioma_admin").info("sentinel")
-            r, _ = self.callback_ok("/data-collector", "collector")
+            r, _ = self.callback_ok("/auto-trade")
             self.assertEqual(r.status_code, 200)
             dash = self.get("/admin/")
             self.http.data = {"accessToken": "", "refreshToken": "", "expiresIn": 0}
-            bad, _ = self.callback_ok("/auto-trade", "autotrade")
+            bad, _ = self.callback_ok("/auto-trade")
         self.assertEqual(dash.status_code, 200)
         dash_body = dash.get_data(as_text=True)
         self.assertIn("111", dash_body)
-        self.assertIn("missing", dash_body)
         everything = dash_body + r.get_data(as_text=True) + bad.get_data(as_text=True) + "\n".join(logs.output)
         for s in (ACCESS, REFRESH, "csecret456", "code=CODE1"):
             self.assertNotIn(s, everything)
