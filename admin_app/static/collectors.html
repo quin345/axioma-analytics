@@ -8,10 +8,14 @@
 <title>Collector status - Axioma admin</title>
 <!--
   Self-contained: inline CSS/JS, no bundle, no external assets. Served by the admin app
-  behind the admin login; polls /admin/api/status (read-only, the same JSON as the System
-  status page) every 15 s and shows sections.collectors and sections.binance_collectors.
+  behind the admin login. Polls /admin/api/status (the same JSON as the System status page)
+  every 15 s for sections.collectors and sections.binance_collectors, and /admin/api/collectors
+  (the CSRF token, both root helpers' listings incl. stopped collectors with env files, the
+  running bots that use each collector, the connected accounts) on load, on Refresh and every
+  60 s. Controls are plain HTML form POSTs (CSRF-checked server side); Stop asks for a
+  confirmation, Remove needs the name typed. The re-render pauses while a Remove name is typed.
   Status is always written out as text (OK / WARN / DOWN / UNKNOWN / N/A), colour only
-  reinforces it. All payload text is inserted with textContent.
+  reinforces it. All payload text is inserted with textContent, never parsed as HTML.
 -->
 <style>
 *{box-sizing:border-box}
@@ -22,7 +26,7 @@
     --ok:#5fd18a;--warn:#f0b24d;--down:#ff8a98;--unknown:#b9a2f5;--na:#a0a0a0;--head:#20242a}
 }
 html{overflow-x:hidden}
-body{font-family:sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg);line-height:1.45}
+body{font-family:sans-serif;max-width:80rem;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg);line-height:1.45}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:1rem}
 header h1{font-size:1.5rem;margin:0}
 header .meta{color:var(--muted);font-size:.9rem;flex:1;min-width:12rem}
@@ -30,6 +34,8 @@ header nav a{color:var(--link);font-size:.9rem;margin-right:.5rem}
 header form{display:inline;margin:0}
 button{font:inherit;font-size:.9rem;padding:.25rem .7rem;cursor:pointer;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
 button:disabled{opacity:.6;cursor:default}
+input{font:inherit;font-size:.85rem;padding:.2rem .4rem;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
+a{color:var(--link)}
 .banner{display:none;margin:0 0 1rem;padding:.5rem .75rem;border:1px solid var(--err);color:var(--err);background:var(--errbg)}
 .summary{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .9rem;padding:.6rem .75rem;margin-bottom:1.25rem;border:1px solid var(--line)}
 .summary .count{display:inline-flex;align-items:center;gap:.35rem}
@@ -42,19 +48,27 @@ tr:last-child td{border-bottom:0}
 th{background:var(--head);white-space:nowrap;font-weight:bold}
 td.nw{white-space:nowrap}
 td.detail{min-width:16rem;color:var(--muted)}
+td.ctl{min-width:14rem}
+td.ctl form{display:inline-block;margin:0 .3rem .3rem 0}
+td.ctl input{width:10rem}
 .sym{font-weight:bold}
 .sub{display:block;color:var(--faint);font-size:.8rem}
+.used{display:block;color:var(--warn);font-size:.8rem}
 .badge{display:inline-block;min-width:4.5rem;text-align:center;padding:0 .4rem;font-size:.8rem;font-weight:bold;border:1px solid currentColor}
 .s-ok{color:var(--ok)} .s-warn{color:var(--warn)} .s-down{color:var(--down)}
 .s-unknown{color:var(--unknown)} .s-na{color:var(--na)}
 .empty{color:var(--faint);font-size:.85rem;padding:.5rem .6rem;margin:0}
 .notes{color:var(--faint);font-size:.85rem}
+.add{border:1px solid var(--line);padding:.6rem .75rem;margin-bottom:1.25rem}
+.add h2{font-size:1.1rem;margin:0 0 .4rem}
+.add p{margin:.3rem 0;font-size:.9rem}
+.add ul{margin:.3rem 0;padding-left:1.2rem;font-size:.9rem}
 footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);color:var(--faint);font-size:.85rem}
 </style>
 </head>
 <body>
 <header>
-  <h1>Collector status</h1>
+  <h1>Collectors</h1>
   <div class="meta" aria-live="polite">
     <span id="checked">Checking&hellip;</span>
     <span id="age"></span>
@@ -68,10 +82,24 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
   <p class="banner" id="banner" role="alert"></p>
   <div class="summary" id="summary"><span class="badge s-unknown">LOADING</span></div>
   <div id="sections"></div>
+  <div class="add">
+    <h2>Add a collector</h2>
+    <form method="post" action="/admin/binance-collectors/new" id="bn-add">
+      <input type="hidden" name="csrf" id="bn-csrf" value="" />
+      <label>Binance USD-M futures symbol:
+        <input name="symbol" id="bn-symbol" required maxlength="20" pattern="[A-Za-z0-9]{5,20}"
+               placeholder="e.g. SOLUSDT" autocomplete="off" /></label>
+      <button type="submit" id="bn-add-button" disabled>Add Binance collector</button>
+    </form>
+    <p class="sub">The symbol is checked against Binance (a TRADING perpetual) before anything is created. Busy symbols
+      (as busy as BTCUSDT or ETHUSDT) need a CPU drop-in by hand: docs/OPERATIONS.md section 1.</p>
+    <p>cTrader: a collector belongs to a connected account (symbols are looked up on that account).</p>
+    <ul id="ct-add"><li class="sub">Loading the connected accounts&hellip;</li></ul>
+  </div>
   <p class="notes" id="notes"></p>
 </main>
-<footer>Read-only. Refreshes every 15 s; the server re-checks at most every 10 s. Start, stop and create collectors on the Admin dashboard.</footer>
-
+<footer>Status refreshes every 15 s (the server re-checks at most every 10 s); controls every 60 s. Stop and Remove are
+refused while a running autotrade bot takes its signal from the collector.</footer>
 <script>
 (function () {
   "use strict";
@@ -80,8 +108,13 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
   var ORDER = ["down", "warn", "unknown", "ok", "n/a"];
   var button = document.getElementById("refresh");
   var banner = document.getElementById("banner");
-  var lastChecked = null, timer = null, busy = false;
-
+  var CONTROLS_EVERY = 4;            // the controls listing (two root helpers) every 4th refresh = 60 s
+  var RUNNING = ["active", "activating", "reloading", "deactivating"];
+  var CT_RE = /^[a-z0-9]{2,32}-[1-9][0-9]{0,17}-[A-Za-z0-9._]{1,24}$/;
+  var BN_RE = /^[A-Z0-9]{1,16}(USDT|USDC)$/;
+  var ACCOUNT_RE = /^[1-9][0-9]{0,17}$/;
+  var lastChecked = null, timer = null, busy = false, cycle = 0;
+  var controls = null, controlsError = null, csrf = "", lastStatus = null;
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -144,6 +177,74 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
     box.appendChild(t);
     return box;
   }
+  function hidden(name, value) {
+    var i = document.createElement("input");
+    i.type = "hidden";
+    i.name = name;
+    i.value = value;
+    return i;
+  }
+  function postForm(url, text) {
+    var f = document.createElement("form");
+    f.method = "post";
+    f.action = url;
+    f.appendChild(hidden("csrf", csrf));
+    var b = el("button", null, text);
+    b.type = "submit";
+    f.appendChild(b);
+    return f;
+  }
+  function helperRow(list, key, id) {
+    if (!Array.isArray(list)) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i][key] === id) return list[i];
+    }
+    return null;
+  }
+  // venue "ct" (id = instance) or "bn" (id = symbol); row = the helper row (null: not listed by the helper)
+  function controlsCell(venue, id, row) {
+    var td = el("td", "ctl");
+    var list = controls ? (venue === "ct" ? controls.ctrader : controls.binance) : null;
+    if (!csrf || !Array.isArray(list)) {
+      td.appendChild(el("span", "sub", controlsError ? "controls unavailable" : "controls loading"));
+      return td;
+    }
+    if (!row || !(venue === "ct" ? CT_RE : BN_RE).test(id)) {
+      td.appendChild(el("span", "sub", "not managed by the helper"));
+      return td;
+    }
+    var base = (venue === "ct" ? "/admin/collectors/" : "/admin/binance-collectors/") + encodeURIComponent(id) + "/";
+    var used = Array.isArray(row.used_by) ? row.used_by : [];
+    if (row.active === true) {
+      var stop = postForm(base + "stop", "Stop");
+      stop.addEventListener("submit", function (ev) {
+        if (!window.confirm("Stop collector " + id + "? It stays stopped (and disabled) until you start it again.")) {
+          ev.preventDefault();
+        }
+      });
+      if (used.length) stop.querySelector("button").disabled = true;
+      td.appendChild(stop);
+    } else {
+      td.appendChild(postForm(base + "start", "Start"));
+      if (venue === "ct" && row.backfill) {
+        td.appendChild(el("span", "sub", "remove: the tick backfill reads it"));
+      } else {
+        var rm = postForm(base + "remove", "Remove");
+        var name = document.createElement("input");
+        name.name = "confirm_name";
+        name.required = true;
+        name.autocomplete = "off";
+        name.placeholder = "type " + id;
+        name.setAttribute("aria-label", "Type " + id + " to confirm the removal");
+        rm.insertBefore(name, rm.querySelector("button"));
+        if (used.length) rm.querySelector("button").disabled = true;
+        td.appendChild(rm);
+      }
+    }
+    used.forEach(function (u) { td.appendChild(el("span", "used", "in use: " + u)); });
+    if (!controls.bots_ok) td.appendChild(el("span", "used", "bot list unavailable: Stop and Remove are refused"));
+    return td;
+  }
   function ctraderRow(it) {
     var tr = el("tr");
     var c = el("td", "nw"); c.appendChild(badge(it.status)); tr.appendChild(c);
@@ -159,6 +260,8 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
     data.appendChild(el("span", "sub", "lag: " + (num(it.ingestion_lag_s) ? age(it.ingestion_lag_s) : "-")));
     tr.appendChild(data);
     tr.appendChild(el("td", "detail", has(it.detail) ? it.detail : "-"));
+    var id = has(it.instance) ? String(it.instance) : "";
+    tr.appendChild(controlsCell("ct", id, controls ? helperRow(controls.ctrader, "instance", id) : null));
     return tr;
   }
   function binanceRow(it) {
@@ -170,7 +273,25 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
     tr.appendChild(el("td", "nw", num(it.NRestarts) ? it.NRestarts : "-"));
     tr.appendChild(el("td", "nw", age(it.last_row_age_s)));
     tr.appendChild(el("td", "detail", has(it.detail) ? it.detail : "-"));
+    var id = has(it.symbol) ? String(it.symbol) : "";
+    tr.appendChild(controlsCell("bn", id, controls ? helperRow(controls.binance, "symbol", id) : null));
     return tr;
+  }
+  // Collectors the helper lists (an env file) that the status result does not show: stopped and disabled.
+  function withStopped(value, helperList, key) {
+    if (!Array.isArray(value) || !Array.isArray(helperList)) return value;
+    var seen = {}, out = value.slice();
+    value.forEach(function (v) { if (v && has(v[key])) seen[String(v[key])] = true; });
+    helperList.forEach(function (h) {
+      if (!h || !has(h[key]) || seen[String(h[key])]) return;
+      var it = { status: "n/a", ActiveState: h.active ? "active" : (h.state || "inactive"), SubState: h.sub,
+                 detail: (h.active ? "running" : "stopped") + "; not in the status result" };
+      it[key] = h[key];
+      if (key === "instance") { it.symbol = h.symbol; it.account = h.account; it.broker = h.broker; }
+      else { it.symbol = h.symbol; }
+      out.push(it);
+    });
+    return out;
   }
   function block(title, value, heads, rowFn, missing) {
     var box = el("section");
@@ -188,16 +309,39 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
     box.appendChild(table(heads, sortItems(list).map(rowFn), "No collectors reported."));
     return { node: box, list: list };
   }
+  function renderAdd() {
+    document.getElementById("bn-csrf").value = csrf;
+    document.getElementById("bn-add-button").disabled = !csrf;
+    var ul = document.getElementById("ct-add");
+    var accounts = controls && Array.isArray(controls.accounts) ? controls.accounts : null;
+    ul.textContent = "";
+    if (!accounts) {
+      ul.appendChild(el("li", "sub", controlsError ? "Connected accounts unavailable." : "Loading the connected accounts…"));
+      return;
+    }
+    var shown = 0;
+    accounts.forEach(function (a) {
+      if (!a || !ACCOUNT_RE.test(String(a.account_id))) return;
+      var li = el("li");
+      var link = el("a", null, "Add cTrader collector on account " + a.account_id);
+      link.href = "/admin/collectors/new?account=" + encodeURIComponent(String(a.account_id));
+      li.appendChild(link);
+      li.appendChild(document.createTextNode(" (" + (a.is_live ? "LIVE" : "demo") + (has(a.broker) ? ", " + a.broker : "") + ")"));
+      ul.appendChild(li);
+      shown++;
+    });
+    if (!shown) ul.appendChild(el("li", "sub", "No connected account: log in with a cTrader ID on the Admin dashboard."));
+  }
   function render(data) {
     data = (data && typeof data === "object") ? data : {};
     var s = (data.sections && typeof data.sections === "object") ? data.sections : {};
     var root = document.getElementById("sections");
     root.textContent = "";
-    var a = block("cTrader collectors", s.collectors,
-      ["Status", "Symbol", "Broker · account", "Unit", "Data", "Detail"], ctraderRow,
+    var a = block("cTrader collectors", withStopped(s.collectors, controls && controls.ctrader, "instance"),
+      ["Status", "Symbol", "Broker · account", "Unit", "Data", "Detail", "Actions"], ctraderRow,
       "No collector data in this status result.");
-    var b = block("Binance collectors", s.binance_collectors,
-      ["Status", "Symbol", "Unit", "Uptime", "Restarts", "Newest row", "Detail"], binanceRow,
+    var b = block("Binance collectors", withStopped(s.binance_collectors, controls && controls.binance, "symbol"),
+      ["Status", "Symbol", "Unit", "Uptime", "Restarts", "Newest row", "Detail", "Actions"], binanceRow,
       "No Binance collector data in this status result.");
     root.appendChild(a.node);
     root.appendChild(b.node);
@@ -213,9 +357,9 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
       wrap.appendChild(el("span", null, counts[k] || 0));
       sum.appendChild(wrap);
     });
-    var notes = Array.isArray(data.notes) ? data.notes : [];
-    document.getElementById("notes").textContent =
-      notes.length ? "Notes: " + notes.map(String).join("; ") : "";
+    var notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
+    if (controlsError) notes.push("controls: " + controlsError);
+    document.getElementById("notes").textContent = notes.length ? "Notes: " + notes.join("; ") : "";
     var t = has(data.checked_at) ? new Date(data.checked_at) : null;
     lastChecked = (t && !isNaN(t.getTime())) ? t : null;
     document.getElementById("checked").textContent =
@@ -229,26 +373,60 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
     node.textContent = "(" + secs + " s ago)";
   }
   function setState(text) { document.getElementById("state").textContent = text ? " · " + text : ""; }
-  function load() {
+  // A Remove name being typed (or focused) would be lost by a re-render: skip the re-render until it is empty.
+  function editing() {
+    var inputs = document.querySelectorAll("#sections input[name=confirm_name]");
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].value || inputs[i] === document.activeElement) return true;
+    }
+    return false;
+  }
+  function getJson(url) {
+    var opts = {};
+    opts.credentials = "same-origin";
+    opts.cache = "no-store";
+    return fetch(url, opts).then(function (response) {
+      if (response.status === 401) {
+        location.replace("/admin/login");
+        throw new Error("signed out");
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    });
+  }
+  function loadControls(force) {
+    var want = force === true || cycle % CONTROLS_EVERY === 0;
+    cycle++;
+    if (!want) return Promise.resolve();
+    return getJson("/admin/api/collectors").then(function (c) {
+      if (!c || typeof c !== "object" || typeof c.csrf !== "string" || !c.csrf) throw new Error("unexpected answer");
+      controls = c;
+      csrf = c.csrf;
+      controlsError = null;
+    }).catch(function (error) {
+      controlsError = "could not load the controls (" + error.message + ")";
+    });
+  }
+  function load(force) {
     if (busy) return;
     busy = true;
     button.disabled = true;
     setState("refreshing…");
-    fetch("/admin/api/status", { credentials: "same-origin", cache: "no-store" })
-      .then(function (response) {
-        if (response.status === 401) {
-          location.replace("/admin/login");
-          throw new Error("signed out");
-        }
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        return response.json();
-      })
-      .then(function (data) {
-        render(data);
+    Promise.all([getJson("/admin/api/status"), loadControls(force)])
+      .then(function (r) {
+        lastStatus = r[0];
+        renderAdd();
         banner.style.display = "none";
-        setState("updated " + new Date().toISOString().slice(11, 19) + " UTC");
+        if (editing()) {
+          setState("re-render paused while a name is typed");
+        } else {
+          render(lastStatus);
+          setState("updated " + new Date().toISOString().slice(11, 19) + " UTC");
+        }
       })
       .catch(function (error) {
+        renderAdd();
+        if (lastStatus && !editing()) render(lastStatus);
         banner.textContent = "Could not load the status (" + error.message +
           "). Showing the last result; retrying in 15 s.";
         banner.style.display = "block";
@@ -261,9 +439,13 @@ footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);co
         timer = setTimeout(load, REFRESH_MS);
       });
   }
-  button.addEventListener("click", load);
+  document.getElementById("bn-add").addEventListener("submit", function () {
+    var s = document.getElementById("bn-symbol");
+    s.value = s.value.trim().toUpperCase();
+  });
+  button.addEventListener("click", function () { load(true); });
   setInterval(tick, 1000);
-  load();
+  load(true);
 })();
 </script>
 </body>

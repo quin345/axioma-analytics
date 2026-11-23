@@ -32,7 +32,18 @@ bus-only); every bot trades on the DEMO account 48664595 and takes its signal fr
 One systemd instance per symbol: `binance-collector@<SYMBOL>` (the instance name is the Binance USD-M futures
 symbol, e.g. `SOLUSDT`). The unit sets `BINANCE_SYMBOLS=%i` and reads `/etc/binance-collector/<SYMBOL>.env`.
 
-1. **Check the symbol exists** as a USD-M perpetual: `curl -s https://fapi.binance.com/fapi/v1/exchangeInfo | grep -o '"symbol":"SOLUSDT"'`.
+**Normal way: the admin page.** On `/admin/collectors` ("Add a collector") type the symbol and press *Add Binance
+collector*. The admin app checks Binance exchangeInfo (a TRADING USD-M perpetual; near names are suggested when it is
+not), then the root helper `binance-collector-ctl` writes the env file (`SINK=bus`), enables the unit and rolls it back
+if it fails or restarts within 15 s. The same page stops (disable --now, env kept), starts and removes (typed name;
+env file and drop-in archived under `/root/axioma-archive/`) collectors; Stop and Remove are refused while a running
+bot takes its signal from the collector. Install: `deploy/admin-app/INSTALL.md` ("Binance collector control").
+Still do steps 3 (CPU drop-in for busy symbols, then `systemctl restart binance-collector@<SYMBOL>`), 6-9 by hand.
+
+**Fallback: by hand** (when the admin app or the helper is unavailable):
+
+1. **Check the symbol exists**
+ as a USD-M perpetual: `curl -s https://fapi.binance.com/fapi/v1/exchangeInfo | grep -o '"symbol":"SOLUSDT"'`.
 2. **Create its env file** from a working one: `cp /etc/binance-collector/XAUUSDT.env /etc/binance-collector/SOLUSDT.env`
    and confirm it holds `SINK=bus` (the single-write path since 2026-11-21): `grep -H '^SINK' /etc/binance-collector/SOLUSDT.env`.
 3. **Busy symbols need more CPU.** The default unit has `CPUQuota=50%`. A symbol as busy as BTCUSDT or ETHUSDT
@@ -61,7 +72,8 @@ symbol, e.g. `SOLUSDT`). The unit sets `BINANCE_SYMBOLS=%i` and reads `/etc/bina
    tests, merge, `systemctl restart axioma`. The terminal reads `/api/symbols`, so no frontend rebuild is needed.
 9. **Docs:** update the service row in `SYSTEM_MAP.md` and add a CHANGELOG entry.
 
-**Remove a symbol:** `systemctl disable --now binance-collector@SOLUSDT` (keep the env file if you may restart it).
+**Remove a symbol:** Stop on `/admin/collectors` (or by hand `systemctl disable --now binance-collector@SOLUSDT`; keep
+the env file if you may restart it); Remove there archives the env file and drop-in.
 History stays in Fabric (`market.bn_*`); QuestDB drops its copy within 47 h. Remove it from `SYMBOLS` in the webapp or
 mark it `historical: True` (as XAGUSDT and PAXGUSDT are).
 

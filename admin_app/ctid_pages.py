@@ -85,6 +85,7 @@ GOOGLE_HTML = _page("""<h1>Sign in with Google</h1>
 
 ACTION_HTML = _page("""<h1>{{ title }}: {{ "done" if ok else "not done" }}</h1>
 {% for line in lines %}<p>{{ line }}</p>{% endfor %}
+{% if back %}<p><a href="{{ back }}">Back to the collectors</a></p>{% endif %}
 <p><a href="/admin/">Back to the dashboard</a></p>""")
 
 DELETE_HTML = _page("""<h1>Delete cTrader ID {{ user_id }}</h1>

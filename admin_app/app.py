@@ -22,8 +22,8 @@ from functools import wraps
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
 
-from . import (account_tokens, auth, collectors, ctid_pages, ctid_store, ctrader_accounts, ctrader_oauth, deploy,
-               deploy_pages, instances, research_pages, token_store)
+from . import (account_tokens, auth, binance_collectors, collector_guard, collectors, ctid_pages, ctid_store,
+               ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, research_pages, token_store)
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -94,6 +94,8 @@ def create_app(config: dict | None = None) -> Flask:
         "http": None,
         "ctid_client": None,     # anything with snapshot / account_details / list_symbols (default OpenApiCtidClient)
         "collector_run": None,   # subprocess.run stand-in for the collector-ctl helper (tests)
+        "binance_run": None,     # subprocess.run stand-in for the binance-collector-ctl helper (tests)
+        "binance_http": None,    # requests stand-in for Binance exchangeInfo (tests)
         "clock": time.time,
         "limiter": None,
         "status_key_file": os.environ.get("AXIOMA_STATUS_PROXY_KEY", "/etc/axioma/status_proxy.key"),
@@ -220,8 +222,8 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(status_failure(type(e).__name__))
         return jsonify(payload)
 
-    def action_page(title, ok, lines, status=200):
-        return render_template_string(ctid_pages.ACTION_HTML, title=title, ok=ok, lines=lines), status
+    def action_page(title, ok, lines, status=200, back=None):
+        return render_template_string(ctid_pages.ACTION_HTML, title=title, ok=ok, lines=lines, back=back), status
 
     @app.get("/ctrader/login")
     @login_required
@@ -339,6 +341,33 @@ def create_app(config: dict | None = None) -> Flask:
     def collectors_by_account():
         """{"<account id>": [rows]} from the root helper; None when it cannot be asked (fail closed)."""
         return collectors.by_account(collectors.list_collectors(cfg["collector_run"] or subprocess.run))
+
+    def bot_uses():
+        """[(bot, signal uses)] of the RUNNING bots (collector_guard); None when discovery fails, so collector
+        stop/remove refuse ("cannot verify")."""
+        try:
+            return collector_guard.running_bot_uses(cfg["instances_ct_dir"], cfg["instances_unit_dir"],
+                                                    cfg["systemctl_run"] or subprocess.run)
+        except Exception as e:
+            log.warning("bot signal discovery failed class=%s", type(e).__name__)
+            return None
+
+    def stream_names():
+        """(account, symbol_id) -> stream name (repo streams + overlay); None when unreadable (fail closed)."""
+        try:
+            return cfg["streams"] if cfg["streams"] is not None else deploy.dc().load_streams()
+        except Exception as e:
+            log.warning("streams unreadable class=%s", type(e).__name__)
+            return None
+
+    def signal_blockers(venue: str, ident: str) -> list:
+        """Why a collector must not be stopped or removed now; [] when no running bot uses it."""
+        bots = bot_uses()
+        if bots is None:
+            return ["bot list unavailable: cannot verify which running bot uses this collector"]
+        if venue == "binance":
+            return collector_guard.binance_blockers(ident, bots)
+        return collector_guard.ctrader_blockers(ident, bots, stream_names())
 
     def csrf_or_403(what: str):
         if not csrf_ok():
@@ -574,11 +603,95 @@ def create_app(config: dict | None = None) -> Flask:
         except ValueError:
             abort(404)
         if action == "remove" and request.form.get("confirm_name", "") != instance:
-            return action_page("Remove collector", False, ["Not confirmed: the typed name does not match."], 400)
+            return action_page("Remove collector", False, ["Not confirmed: the typed name does not match."], 400,
+                               back="/admin/collectors")
+        if action in ("stop", "remove"):
+            blockers = signal_blockers("ctrader", instance)
+            if blockers:
+                log.info("collector action=%s instance=%s refused: used by a running bot", action, instance)
+                return action_page(f"{action.capitalize()} collector {instance}", False,
+                                   ["Refused: a running bot takes its signal from this collector. Stop the bot "
+                                    "first."] + blockers, 409, back="/admin/collectors")
         ok, outcome = instances.run_helper(argv, cfg["collector_run"] or subprocess.run,
                                            timeout=collectors.CREATE_TIMEOUT_S)
         log.info("collector action=%s instance=%s ok=%s", action, instance, ok)
-        return action_page(f"{action.capitalize()} collector {instance}", ok, [outcome])
+        return action_page(f"{action.capitalize()} collector {instance}", ok, [outcome], back="/admin/collectors")
+
+    # ---- Binance collectors (binance-collector-ctl via sudo; binance_collectors.py) ----
+
+    @app.post("/admin/binance-collectors/new")
+    @login_required
+    def binance_collector_create():
+        csrf_or_403("binance collector create")
+        title, back = "Add Binance collector", "/admin/collectors"
+        symbol = request.form.get("symbol", "").strip().upper()
+        if not binance_collectors.SYMBOL_RE.fullmatch(symbol):
+            return action_page(title, False, ["Enter a Binance USD-M futures symbol: 1-16 letters or digits "
+                                              "followed by USDT or USDC (e.g. SOLUSDT)."], 400, back=back)
+        http = cfg["binance_http"]
+        if http is None:
+            import requests
+            http = requests
+        try:
+            tradable = binance_collectors.tradable_perpetuals(http)
+        except binance_collectors.ExchangeInfoError as e:
+            log.warning("binance exchangeInfo failed: %s", e)
+            return action_page(title, False, [f"{e}. Nothing was changed; try again."], 502, back=back)
+        if symbol not in tradable:
+            near = binance_collectors.suggestions(symbol, tradable)
+            return action_page(title, False, [f"{symbol} is not a TRADING USD-M perpetual on Binance. Nothing was "
+                                              f"changed.", "Near names: " + (", ".join(near) or "(none)")],
+                               400, back=back)
+        ok, outcome = instances.run_helper(binance_collectors.create_argv(symbol),
+                                           cfg["binance_run"] or subprocess.run,
+                                           timeout=binance_collectors.CREATE_TIMEOUT_S)
+        log.info("binance collector create symbol=%s ok=%s", symbol, ok)
+        return action_page(f"{title} {symbol}", ok, [outcome], back=back)
+
+    @app.post("/admin/binance-collectors/<symbol>/<action>")
+    @login_required
+    def binance_collector_action(symbol, action):
+        csrf_or_403("binance collector action")
+        try:
+            argv = binance_collectors.action_argv(action, symbol)
+        except ValueError:
+            abort(404)
+        title, back = f"{action.capitalize()} Binance collector {symbol}", "/admin/collectors"
+        if action == "remove" and request.form.get("confirm_name", "") != symbol:
+            return action_page(title, False, ["Not confirmed: the typed name does not match."], 400, back=back)
+        if action in ("stop", "remove"):
+            blockers = signal_blockers("binance", symbol)
+            if blockers:
+                log.info("binance collector action=%s symbol=%s refused: used by a running bot", action, symbol)
+                return action_page(title, False, ["Refused: a running bot takes its signal from this collector. "
+                                                  "Stop the bot first."] + blockers, 409, back=back)
+        ok, outcome = instances.run_helper(argv, cfg["binance_run"] or subprocess.run,
+                                           timeout=binance_collectors.CREATE_TIMEOUT_S)
+        log.info("binance collector action=%s symbol=%s ok=%s", action, symbol, ok)
+        return action_page(title, ok, [outcome], back=back)
+
+    @app.get("/admin/api/collectors")
+    def collectors_api():
+        """Controls data for /admin/collectors: the CSRF token, both helpers' listings (stopped collectors with
+        env files included) with the running bots that use each, and the connected accounts. No secrets."""
+        if not session.get("admin_user"):
+            return jsonify(error="login required"), 401
+        bots = bot_uses()
+        streams = stream_names()
+        ct = collectors.list_collectors(cfg["collector_run"] or subprocess.run)
+        bn = binance_collectors.list_collectors(cfg["binance_run"] or subprocess.run)
+        if ct is not None:
+            ct = [dict(r, used_by=collector_guard.ctrader_blockers(r["instance"], bots or [], streams))
+                  for r in ct]
+        if bn is not None:
+            bn = [dict(r, used_by=collector_guard.binance_blockers(r["symbol"], bots or [])) for r in bn]
+        try:
+            accounts = [dict(account_id=a["account_id"], is_live=a["is_live"], broker=a.get("broker"))
+                        for a in deploy.account_rows(cfg["token_dir"])]
+        except Exception as e:
+            log.warning("account list failed class=%s", type(e).__name__)
+            accounts = None
+        return jsonify(csrf=csrf_token(), ctrader=ct, binance=bn, accounts=accounts, bots_ok=bots is not None)
 
     @app.get("/admin/instances")
     @login_required
