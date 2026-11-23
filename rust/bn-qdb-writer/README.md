@@ -231,7 +231,7 @@ re-creates it (deliver all = the whole 72 h stream as pending): do not run provi
 delete the durable again after it.
 
 Also after the cutover: a P9 table swap of a `bn_*` table (`dataplane/qdb_recreate.py`) must stop
-`dataplane-bn-writer`, not only `dataplane-qdb-writer` (`p9.writer_of` still names the Python unit; follow-up).
+`dataplane-bn-writer`, not only `dataplane-qdb-writer` (`p9.writer_of` names `dataplane-bn-writer` for the bn_* market tables; a dp_* swap must stop both writers).
 
 ### Rollback
 

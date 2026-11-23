@@ -35,6 +35,7 @@ QDB_RETENTION_HOURS = 48     # QuestDB holds at most this much (age < 48 h: TTL 
 TTL_H = QDB_RETENTION_HOURS - 1   # PARTITION BY HOUR TTL 47 HOURS: the TTL drops a partition once it ends 47 h ago
 KEEP_H = TTL_H               # D8: every row younger than 47 h stays; whole partitions go after that
 WRITER_UNIT = "dataplane-qdb-writer"
+BN_WRITER_UNIT = "dataplane-bn-writer"        # Rust MD_BINANCE writer (rust/bn-qdb-writer) since 2026-11-23
 TW_LOCK = "/run/lock/axioma-trade-warehouse.lock"     # the trade-warehouse cron's flock (deploy/axioma-trade-warehouse.cron)
 
 AT_TABLES = ("at_run", "at_signal", "at_order", "at_fill", "at_trade", "at_risk_event", "at_transition",
@@ -63,7 +64,9 @@ def writer_of(table: str) -> tuple:
     """Who writes the table: ('unit', systemd unit) to stop for a swap, ('lock', path) to hold, or ('none', '')."""
     if table in AT_TABLES:
         return "lock", TW_LOCK
-    if table in BN_TABLES + CT_TABLES + DP_TABLES:
+    if table in BN_TABLES and table != "bn_collector_event":   # bn_collector_event comes from OPS (Python writer)
+        return "unit", BN_WRITER_UNIT
+    if table in BN_TABLES + CT_TABLES + DP_TABLES:   # dp_* are also written by the bn writer: stop both for a dp_* swap
         return "unit", WRITER_UNIT
     return "none", ""
 

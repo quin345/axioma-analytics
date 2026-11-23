@@ -385,10 +385,11 @@ def test_bridge_check_requires_the_bus_to_cover_the_dump_cutoff():
 def test_streams_py_provisions_a_deliver_all_fabric_shipper_on_every_stream():
     from .. import streams
     from nats.js.api import DeliverPolicy
-    for name in ("MD_BINANCE", "OPS", "MD_CTRADER"):
+    for name in ("OPS", "MD_CTRADER"):   # MD_BINANCE is not shipped to Fabric since 2026-11-23
         spec = streams.STREAMS[name]
         c, = [c for c in spec.consumers if c.durable == "fabric_shipper"]
         assert streams.consumer_config(c).deliver_policy == DeliverPolicy.ALL and c.max_ack_pending == 500_000
+    assert streams.STREAMS["MD_BINANCE"].consumers == []
 
 
 # -- the P4 gate checker -----------------------------------------------------------------------------------------

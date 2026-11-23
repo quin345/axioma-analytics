@@ -26,7 +26,7 @@ def test_stream_definitions_follow_the_design():
 def test_consumers_per_stream():
     names = {n: [x.durable for x in s.consumers] for n, s in STREAMS.items()}
     assert names["MD_CTRADER"] == ["qdb_writer", "fabric_shipper"]     # es_forwarder retired 2026-11-23
-    assert names["MD_BINANCE"] == ["qdb_writer", "fabric_shipper"]
+    assert names["MD_BINANCE"] == []   # the Rust bn-qdb-writer owns its durable
     assert names["OPS"] == names["TR"] == ["qdb_writer", "fabric_shipper"]
     for s in STREAMS.values():
         for x in s.consumers:
@@ -78,7 +78,7 @@ def test_provision_is_idempotent_and_updates_drift():
     async def go():
         js = FakeJS()
         first = await provision(js)
-        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 8   # es_forwarder retired
+        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 6   # es_forwarder retired; MD_BINANCE has no provisioned consumer
         n = len(js.calls)
         second = await provision(js)
         assert {a for _, _, a, _ in second} == {"unchanged"} and len(js.calls) == n
