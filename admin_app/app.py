@@ -2,10 +2,11 @@
 
 Everything except /admin/login needs an admin session. No token value is ever rendered or logged.
 
-OAuth: /data-collector/start and /auto-trade/start (optional ?host=demo|live, default demo) send the
-admin to cTrader; the callback exchanges the code, lists the accounts the new access token authorizes
-(ProtoOAGetAccountListByAccessTokenReq on the chosen Open API host) and writes one token file per
-account under <token_dir>/accounts/. The two routes differ only by their registered redirect URI.
+cTrader ID login: /ctrader/login sends the admin to cTrader (one authorization for all accounts of a cTrader ID);
+the callback (/auto-trade/callback or /data-collector/callback, which differ only by their registered redirect
+URI) exchanges the code, reads the ID and its accounts over the Open API (ctrader_accounts.OpenApiCtidClient)
+and writes one token pair to every listed account (ctid_store.apply_login). The old /*/start routes redirect
+to /ctrader/login.
 """
 from __future__ import annotations
 
@@ -21,12 +22,12 @@ from functools import wraps
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
 
-from . import account_tokens, auth, ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, research_pages, token_store
+from . import (account_tokens, auth, collectors, ctid_pages, ctid_store, ctrader_accounts, ctrader_oauth, deploy,
+               deploy_pages, instances, research_pages, token_store)
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
-ROUTE_PREFIX = {"collector": "/data-collector", "autotrade": "/auto-trade"}
-LABEL = {"collector": "collector", "autotrade": "autotrade"}
+ADOPT_BUDGET_S = 60  # gunicorn worker timeout is 90 s; each group snapshot may take up to 30 s
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATUS_UPSTREAM = "http://127.0.0.1:8000/api/status"
 STATUS_TIMEOUT_S = 10
@@ -39,31 +40,6 @@ LOGIN_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Admin login</h1
 <p><input name="username" placeholder="user" autocomplete="username" required></p>
 <p><input name="password" type="password" placeholder="password" autocomplete="current-password" required></p>
 <button>Log in</button></form>""")
-DASH_HTML = _PAGE.replace("{% block b %}{% endblock %}", """<h1>Connected cTrader accounts</h1>
-{% if accounts %}
-<table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Broker</th><th>Expires</th><th>Days left</th><th>Obtained</th></tr>
-{% for a in accounts %}<tr><td>{{ a.account_id }}</td><td>{{ a.trader_login if a.trader_login is not none else "-" }}</td>
-<td>{{ "live" if a.is_live else "demo" }}</td><td>{{ a.broker or "-" }}</td><td>{{ a.expires_at }}</td><td>{{ a.days_left }}</td><td>{{ a.obtained_at }}</td></tr>{% endfor %}</table>
-{% else %}<p>No accounts connected yet.</p>{% endif %}
-<p>Connect a cTrader login (writes one token file per account it authorizes):<br>
-<a href="/auto-trade/start?host=demo"><button>Connect (demo host)</button></a>
-<a href="/auto-trade/start?host=live"><button>Connect (live host)</button></a>
-<a href="/data-collector/start?host=demo"><button>Connect via collector route (demo)</button></a>
-<a href="/data-collector/start?host=live"><button>Connect via collector route (live)</button></a></p>
-<h2>Legacy token stores</h2>
-<table border="1" cellpadding="6"><tr><th>Store</th><th>Status</th><th>Expires</th><th>Days left</th><th>Obtained</th></tr>
-{% for c, s, migrated in stores %}<tr><td>{{ c }}</td>
-{% if s %}<td>present{% if migrated %} (migrated){% endif %}</td><td>{{ s.expires_at }}</td><td>{{ s.days_left }}</td><td>{{ s.obtained_at }}</td>
-{% else %}<td>missing</td><td>-</td><td>-</td><td>-</td>{% endif %}</tr>{% endfor %}</table>
-<p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a> |
-<a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
-<form method="post" action="/admin/logout"><button>Log out</button></form>""")
-RESULT_HTML = _PAGE.replace("{% block b %}{% endblock %}", """{% if ok %}<h1>Connected via {{ consumer }} ({{ host }} host)</h1>
-<table border="1" cellpadding="6"><tr><th>Account</th><th>Login</th><th>Type</th><th>Store</th><th>Expires</th><th>Days left</th></tr>
-{% for a in accounts %}<tr><td>{{ a.account_id }}</td><td>{{ a.trader_login if a.trader_login is not none else "-" }}</td><td>{{ "live" if a.is_live else "demo" }}</td>
-<td>accounts/{{ a.account_id }}.json</td><td>{{ a.expires_at }}</td><td>{{ a.days_left }}</td></tr>{% endfor %}</table>
-{% else %}<h1>Connection failed</h1><p>The authorization could not be completed. Start again from the dashboard.</p>{% endif %}
-<p><a href="/admin/">Back to the dashboard</a></p>""")
 _WIDE = _PAGE.replace("max-width:48rem", "max-width:84rem")
 INSTANCES_HTML = _WIDE.replace("{% block b %}{% endblock %}", """<h1>Autotrade instances</h1>
 <p>Counts are the bot's own view from its journal (last state per symbol). Delete also asks the broker.
@@ -116,7 +92,8 @@ def create_app(config: dict | None = None) -> Flask:
         "creds_path": os.environ.get("AXIOMA_APP_CREDS", ctrader_oauth.APP_CREDS_PATH),
         "secret_key_file": os.environ.get("AXIOMA_ADMIN_SESSION_KEY", "/etc/axioma/admin_session.key"),
         "http": None,
-        "account_lister": None,  # anything with list_accounts(host, creds, access_token)
+        "ctid_client": None,     # anything with snapshot / account_details / list_symbols (default OpenApiCtidClient)
+        "collector_run": None,   # subprocess.run stand-in for the collector-ctl helper (tests)
         "clock": time.time,
         "limiter": None,
         "status_key_file": os.environ.get("AXIOMA_STATUS_PROXY_KEY", "/etc/axioma/status_proxy.key"),
@@ -152,7 +129,7 @@ def create_app(config: dict | None = None) -> Flask:
             status_secret = ""
     limiter = cfg["limiter"] or auth.RateLimiter(clock=cfg["clock"])
     clock = cfg["clock"]
-    lister = cfg["account_lister"] or ctrader_accounts.OpenApiAccountLister()
+    ctid_client = cfg["ctid_client"] or ctrader_accounts.OpenApiCtidClient()
 
     def client_ip():
         # nginx sets X-Real-IP; the app only listens on 127.0.0.1.
@@ -202,13 +179,9 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/")
     @login_required
     def dashboard():
-        now = clock()
-        accounts = [s for s in (token_store.account_summary(p, now)
-                               for p in token_store.list_account_paths(cfg["token_dir"])) if s]
-        stores = [(c, token_store.store_summary(token_store.store_path(c, cfg["token_dir"]), now),
-                   account_tokens.is_migrated(c, cfg["token_dir"]))
-                  for c in token_store.CONSUMERS]
-        return render_template_string(DASH_HTML, accounts=accounts, stores=stores)
+        v = ctid_store.view(cfg["token_dir"], clock(), bots_by_account() or {}, collectors_by_account())
+        return render_template_string(ctid_pages.DASH_HTML, ctids=v["ctids"], unassigned=v["unassigned"],
+                                      csrf=csrf_token(), live_ok=deploy.dc().LIVE_TRADING_SUPPORTED)
 
     def status_failure(reason: str) -> dict:
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -242,69 +215,79 @@ def create_app(config: dict | None = None) -> Flask:
             return jsonify(status_failure(type(e).__name__))
         return jsonify(payload)
 
-    def make_flow(consumer: str):
-        key = f"oauth_state_{consumer}"
-        prefix = ROUTE_PREFIX[consumer]
+    def action_page(title, ok, lines, status=200):
+        return render_template_string(ctid_pages.ACTION_HTML, title=title, ok=ok, lines=lines), status
 
-        @login_required
-        def start():
-            host = request.args.get("host", "demo")
-            if host not in ctrader_accounts.HOSTS:
-                return render_template_string(RESULT_HTML, ok=False), 400
-            try:
-                creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
-            except Exception:
-                log.error("oauth start consumer=%s outcome=no_app_creds", consumer)
-                return render_template_string(RESULT_HTML, ok=False), 500
-            state = secrets.token_urlsafe(32)
-            session[key] = {"state": state, "t": clock(), "host": host}
-            log.info("oauth start consumer=%s host=%s", consumer, host)
-            return redirect(ctrader_oauth.auth_uri(consumer, creds["client_id"], state))
+    @app.get("/ctrader/login")
+    @login_required
+    def ctid_login():
+        try:
+            creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
+        except Exception:
+            log.error("oauth start flow=ctid outcome=no_app_creds")
+            return render_template_string(ctid_pages.LOGIN_RESULT_HTML, ok=False,
+                                          message="The cTrader app credentials are not readable."), 500
+        state = secrets.token_urlsafe(32)
+        session["oauth_state_ctid"] = {"state": state, "t": clock(), "redirect": "autotrade"}
+        log.info("oauth start flow=ctid")
+        return redirect(ctrader_oauth.auth_uri("autotrade", creds["client_id"], state))
 
-        @login_required
-        def callback():
-            saved = session.pop(key, None)  # single use, before anything else
-            got = request.args.get("state", "")
-            # cTrader's redirect may return only the code. When state is echoed it must match; when it is
-            # missing, the pending flow itself (this admin session, started within STATE_MAX_AGE_S, single use)
-            # is the binding.
-            fresh = (isinstance(saved, dict)
-                     and 0 <= clock() - float(saved.get("t", 0)) <= STATE_MAX_AGE_S)
-            if got:
-                ok_state = fresh and hmac.compare_digest(str(saved.get("state", "")), got)
-            else:
-                ok_state = fresh
-            code = request.args.get("code", "")
-            if not ok_state or "error" in request.args or not code:
-                log.warning("oauth callback consumer=%s outcome=rejected", consumer)
-                return render_template_string(RESULT_HTML, ok=False), 400
-            host = saved.get("host", "demo")
-            if host not in ctrader_accounts.HOSTS:
-                host = "demo"
-            try:
-                creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
-                resp = ctrader_oauth.exchange_code(cfg["http"], creds, consumer, code)
-                accounts = lister.list_accounts(host, creds, resp["accessToken"])
-                if not accounts:
-                    raise ctrader_accounts.AccountListError("no accounts")
-                obtained = int(clock())
-                res = token_store.write_account_stores(cfg["token_dir"], accounts, resp, obtained)
-                rows = [token_store.account_summary(token_store.account_path(i, cfg["token_dir"]), clock())
-                        for i in res["written"]]
-            except Exception as e:
-                log.error("oauth callback consumer=%s host=%s outcome=failed class=%s",
-                          consumer, host, type(e).__name__)
-                return render_template_string(RESULT_HTML, ok=False), 502
-            log.info("oauth callback consumer=%s host=%s outcome=ok accounts=%s",
-                     consumer, host, ",".join(str(i) for i in res["written"]))
-            return render_template_string(RESULT_HTML, ok=True, consumer=consumer, host=host,
-                                          accounts=[r for r in rows if r])
+    @app.get("/ctrader/login/google")
+    @login_required
+    def ctid_login_google():
+        return render_template_string(ctid_pages.GOOGLE_HTML)
 
-        app.add_url_rule(f"{prefix}/start", f"start_{consumer}", start, methods=["GET"])
-        app.add_url_rule(f"{prefix}/callback", f"callback_{consumer}", callback, methods=["GET"])
+    @app.get("/auto-trade/start")
+    @app.get("/data-collector/start")
+    @login_required
+    def legacy_start():
+        return redirect("/ctrader/login")
 
-    for c in token_store.CONSUMERS:
-        make_flow(c)
+    def ctid_callback(redirect_key: str):
+        saved = session.pop("oauth_state_ctid", None)  # single use, before anything else
+        got = request.args.get("state", "")
+        # cTrader's redirect may return only the code. When state is echoed it must match; when it is
+        # missing, the pending flow itself (this admin session, started within STATE_MAX_AGE_S, single use)
+        # is the binding.
+        fresh = (isinstance(saved, dict)
+                 and 0 <= clock() - float(saved.get("t", 0)) <= STATE_MAX_AGE_S
+                 and saved.get("redirect") == redirect_key)
+        ok_state = fresh and (hmac.compare_digest(str(saved.get("state", "")), got) if got else True)
+        code = request.args.get("code", "")
+        if not ok_state or "error" in request.args or not code:
+            log.warning("oauth callback flow=ctid redirect=%s outcome=rejected", redirect_key)
+            return render_template_string(
+                ctid_pages.LOGIN_RESULT_HTML, ok=False,
+                message="The authorization could not be completed. Start again from the dashboard."), 400
+        try:
+            creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
+            tokens = ctrader_oauth.exchange_code(cfg["http"], creds, redirect_key, code)
+            snap = ctid_client.snapshot(creds, tokens["accessToken"])
+            if not snap.user_id or not snap.accounts:
+                raise ctrader_accounts.AccountListError("no accounts listed")
+            res = ctid_store.apply_login(cfg["token_dir"], snap.user_id, snap.accounts, tokens, clock())
+        except Exception as e:
+            log.error("oauth callback flow=ctid redirect=%s outcome=failed class=%s", redirect_key, type(e).__name__)
+            return render_template_string(
+                ctid_pages.LOGIN_RESULT_HTML, ok=False,
+                message="The login could not be completed (no accounts were listed or cTrader did not answer). "
+                        "Tick ALL accounts on the consent page and try again."), 502
+        log.info("oauth callback flow=ctid redirect=%s outcome=ok user=%s accounts=%s", redirect_key, snap.user_id,
+                 ",".join(str(i) for i in res["written"]))
+        return render_template_string(
+            ctid_pages.LOGIN_RESULT_HTML, ok=True, user_id=snap.user_id,
+            accounts=[a for a in snap.accounts if a["account_id"] in res["written"]],
+            moved={int(k): v for k, v in res["moved"].items()}, not_listed=res["not_listed"])
+
+    @app.get("/auto-trade/callback")
+    @login_required
+    def callback_autotrade():
+        return ctid_callback("autotrade")
+
+    @app.get("/data-collector/callback")
+    @login_required
+    def callback_collector():
+        return ctid_callback("collector")
 
     # ---- autotrade instances (actions via the root helper, instances.py) ----
 
@@ -325,6 +308,272 @@ def create_app(config: dict | None = None) -> Flask:
 
     def find_row(name: str):
         return next((r for r in instance_rows() if r["name"] == name), None)
+
+    def bots_by_account():
+        """{"<account id>": [instance names]} over every discovered instance, running or not; None when discovery
+        fails (delete and forget then fail closed)."""
+        out: dict = {}
+        try:
+            rows = instance_rows()
+        except Exception as e:
+            log.warning("instance discovery failed class=%s", type(e).__name__)
+            return None
+        for r in rows:
+            if r.get("account_id") is not None:
+                out.setdefault(str(r["account_id"]), []).append(r["name"])
+        return out
+
+    def guarded_blockers(ids: list) -> list:
+        """delete_blockers, failing closed when the bot list cannot be read."""
+        bots = bots_by_account()
+        out = ctid_store.delete_blockers(ids, bots or {}, collectors_by_account())
+        if bots is None and ids:
+            out.append("bot list unavailable: cannot verify")
+        return out
+
+    def collectors_by_account():
+        """{"<account id>": [rows]} from the root helper; None when it cannot be asked (fail closed)."""
+        return collectors.by_account(collectors.list_collectors(cfg["collector_run"] or subprocess.run))
+
+    def csrf_or_403(what: str):
+        if not csrf_ok():
+            log.warning("%s rejected: bad csrf", what)
+            abort(403)
+
+    def uid_or_404(uid: str) -> int:
+        try:
+            return int(ctid_store._user_id(uid))
+        except ValueError:
+            abort(404)
+
+    # ---- cTrader IDs: label, details, token refresh, delete, forget, adopt ----
+
+    @app.post("/admin/ctid/<uid>/label")
+    @login_required
+    def ctid_label(uid):
+        csrf_or_403("ctid label")
+        u = uid_or_404(uid)
+        try:
+            ctid_store.set_label(cfg["token_dir"], u, request.form.get("label", "").strip())
+        except ValueError:
+            return action_page("Rename", False, ["The label must be at most 40 printable characters, "
+                                                 "for an existing cTrader ID."], 400)
+        return redirect("/admin/")
+
+    @app.post("/admin/ctid/<uid>/details")
+    @login_required
+    def ctid_details(uid):
+        csrf_or_403("ctid details")
+        u = uid_or_404(uid)
+        rec = ctid_store.read_ctid(u, cfg["token_dir"])
+        if rec is None:
+            abort(404)
+        token = ctid_store.access_token_for(cfg["token_dir"], u)
+        listed = {int(x) for x in rec.get("last_listed") or []}
+        accounts = []
+        for i in ctid_store.member_account_ids(cfg["token_dir"], u):
+            s = token_store.account_summary(token_store.account_path(i, cfg["token_dir"]), clock())
+            if s and i in listed:
+                accounts.append({"account_id": i, "is_live": bool(s["is_live"])})
+        if not token or not accounts:
+            return action_page("Refresh account details", False, ["No listed account with a token: log in again."], 409)
+        try:
+            creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
+            details = ctid_client.account_details(creds, token, accounts)
+            done = ctid_store.apply_details(cfg["token_dir"], u, details, clock())
+        except Exception as e:
+            log.error("ctid details user=%s outcome=failed class=%s", u, type(e).__name__)
+            return action_page("Refresh account details", False, [f"Failed ({type(e).__name__})."], 502)
+        log.info("ctid details user=%s accounts=%s", u, done)
+        return redirect("/admin/")
+
+    @app.post("/admin/ctid/<uid>/refresh")
+    @login_required
+    def ctid_refresh(uid):
+        csrf_or_403("ctid refresh")
+        u = uid_or_404(uid)
+        if not request.form.get("confirm"):
+            return action_page("Refresh tokens", False, ["Tick the confirmation box first."], 400)
+        members = set(ctid_store.member_account_ids(cfg["token_dir"], u))
+        if not members:
+            abort(404)
+        try:
+            out = account_tokens.refresh_accounts(cfg["token_dir"], force=True, creds_path=cfg["creds_path"],
+                                                  http=cfg["http"], now=clock(), only_ids=members)
+        except Exception as e:
+            log.error("ctid refresh user=%s outcome=failed class=%s", u, type(e).__name__)
+            return action_page("Refresh tokens", False, [f"Failed ({type(e).__name__})."], 502)
+        ok = bool(out) and all(v != "failed" for v in out.values())
+        log.info("ctid refresh user=%s ok=%s", u, ok)
+        return action_page("Refresh tokens", ok, [f"{k}: {v}" for k, v in sorted(out.items())])
+
+    def delete_context(u: int):
+        ids = ctid_store.member_account_ids(cfg["token_dir"], u)
+        return ids, guarded_blockers(ids)
+
+    @app.get("/admin/ctid/<uid>/delete")
+    @login_required
+    def ctid_delete_confirm(uid):
+        u = uid_or_404(uid)
+        if ctid_store.read_ctid(u, cfg["token_dir"]) is None:
+            abort(404)
+        ids, blockers = delete_context(u)
+        return render_template_string(ctid_pages.DELETE_HTML, user_id=u, ids=ids, blockers=blockers,
+                                      csrf=csrf_token()), (409 if blockers else 200)
+
+    @app.post("/admin/ctid/<uid>/delete")
+    @login_required
+    def ctid_delete(uid):
+        csrf_or_403("ctid delete")
+        u = uid_or_404(uid)
+        if ctid_store.read_ctid(u, cfg["token_dir"]) is None:
+            abort(404)
+        ids, blockers = delete_context(u)
+        if blockers:
+            return render_template_string(ctid_pages.DELETE_HTML, user_id=u, ids=ids, blockers=blockers,
+                                          csrf=csrf_token()), 409
+        if request.form.get("confirm_id", "").strip() != str(u):
+            return action_page("Delete cTrader ID", False, ["Not confirmed: the typed ID does not match."], 400)
+        gone = ctid_store.delete_ctid(cfg["token_dir"], u)
+        return action_page("Delete cTrader ID", True, [f"Deleted cTrader ID {u} and the token files of accounts "
+                                                       f"{', '.join(str(i) for i in gone) or '-'}."])
+
+    @app.post("/admin/ctid/<uid>/accounts/<aid>/forget")
+    @login_required
+    def ctid_forget(uid, aid):
+        csrf_or_403("ctid forget")
+        u = uid_or_404(uid)
+        if not collectors.ACCOUNT_RE.fullmatch(aid):
+            abort(404)
+        blockers = guarded_blockers([int(aid)])
+        if blockers:
+            return action_page("Forget account", False, blockers, 409)
+        try:
+            ctid_store.forget_account(cfg["token_dir"], u, int(aid))
+        except ValueError as e:
+            return action_page("Forget account", False, [str(e)], 409)
+        return redirect("/admin/")
+
+    @app.post("/admin/accounts/adopt")
+    @login_required
+    def accounts_adopt():
+        csrf_or_403("accounts adopt")
+        try:
+            creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
+        except Exception:
+            return action_page("Identify", False, ["The cTrader app credentials are not readable."], 500)
+        lines, ok = [], True
+        started = time.monotonic()
+        for g in ctid_store.unassigned_groups(cfg["token_dir"]):
+            ids = ", ".join(str(i) for i in g["account_ids"])
+            if time.monotonic() - started > ADOPT_BUDGET_S:
+                lines.append(f"Accounts {ids}: skipped (time budget); press Identify again.")
+                ok = False
+                continue
+            try:
+                snap = ctid_client.snapshot(creds, g["access_token"])
+                done = ctid_store.adopt_group(cfg["token_dir"], g["account_ids"], snap.user_id, snap.accounts, clock())
+            except Exception as e:
+                log.error("adopt group failed class=%s", type(e).__name__)
+                why = str(e) if isinstance(e, ctrader_accounts.AccountListError) else type(e).__name__
+                lines.append(f"Accounts {ids}: failed ({why}).")
+                ok = False
+                continue
+            lines.append(f"Accounts {ids}: cTrader ID {snap.user_id}, identified {', '.join(str(i) for i in done) or 'none'}.")
+        if not lines:
+            lines = ["Nothing to identify."]
+        return action_page("Identify", ok, lines)
+
+    # ---- collectors (collector-ctl via sudo; collectors.py) ----
+
+    def collector_form(account, broker, symbols, errors, suggestions=(), status=200):
+        s = token_store.read_store(token_store.account_path(int(account), cfg["token_dir"]))
+        host = "live" if s.get("is_live") else "demo"
+        return render_template_string(ctid_pages.COLLECTOR_HTML, account=account, host=host, broker=broker,
+                                      symbols=symbols, errors=errors, suggestions=suggestions,
+                                      csrf=csrf_token()), status
+
+    def account_file(account: str):
+        if not collectors.ACCOUNT_RE.fullmatch(account or ""):
+            abort(404)
+        try:
+            s = token_store.read_store(token_store.account_path(int(account), cfg["token_dir"]))
+        except (OSError, ValueError):
+            s = None
+        if not isinstance(s, dict):
+            abort(404)
+        return s
+
+    @app.get("/admin/collectors/new")
+    @login_required
+    def collector_new():
+        account = request.args.get("account", "")
+        s = account_file(account)
+        return collector_form(account, s.get("broker") or "", [], [])
+
+    @app.post("/admin/collectors/new")
+    @login_required
+    def collector_create():
+        csrf_or_403("collector create")
+        account = request.form.get("account", "")
+        s = account_file(account)
+        broker = request.form.get("broker", "").strip()
+        typed = [v for v in (request.form.get(f"sym{i}", "").strip() for i in range(1, collectors.MAX_SYMBOLS + 1)) if v]
+        errors = []
+        if not collectors.BROKER_RE.fullmatch(broker):
+            errors.append("The broker must be 2-32 characters of a-z 0-9.")
+        if not 1 <= len(typed) <= collectors.MAX_SYMBOLS:
+            errors.append("Enter 1 to 4 symbols.")
+        if errors:
+            return collector_form(account, broker, typed, errors, status=400)
+        host = "live" if s.get("is_live") else "demo"
+        try:
+            creds = ctrader_oauth.load_app_creds(cfg["creds_path"])
+            listing = ctid_client.list_symbols(host, creds, s["accessToken"], int(account))
+        except Exception as e:
+            log.error("collector symbols failed account=%s class=%s", account, type(e).__name__)
+            return collector_form(account, broker, typed, [f"The symbol list could not be read ({type(e).__name__})."], status=502)
+        names = [x["name"] for x in listing if x.get("name")]
+        resolved, suggestions = [], []
+        for t in typed:
+            hit = next((x for x in listing if x.get("name") == t), None)
+            if hit is None:
+                ci = [x for x in listing if x.get("name", "").lower() == t.lower()]
+                hit = ci[0] if len(ci) == 1 else None
+            if hit is None:
+                prefix = t[:3].lower()
+                suggestions.append((t, sorted(n for n in names if n.lower().startswith(prefix))[:10]))
+            else:
+                resolved.append((hit["name"], hit["symbol_id"]))
+        if suggestions:
+            return collector_form(account, broker, typed,
+                                  ["Symbol not found on this account: " + ", ".join(n for n, _ in suggestions)],
+                                  suggestions, 400)
+        try:
+            argv = collectors.create_argv(account, host, broker, resolved)
+        except ValueError as e:
+            return collector_form(account, broker, typed, [f"Invalid {e}."], status=400)
+        ok, outcome = instances.run_helper(argv, cfg["collector_run"] or subprocess.run,
+                                           timeout=collectors.CREATE_TIMEOUT_S)
+        log.info("collector create account=%s ok=%s", account, ok)
+        return action_page("Create collector", ok, [outcome])
+
+    @app.post("/admin/collectors/<instance>/<action>")
+    @login_required
+    def collector_action(instance, action):
+        csrf_or_403("collector action")
+        if action not in collectors.ACTIONS:
+            abort(404)
+        try:
+            argv = collectors.action_argv(action, instance)
+        except ValueError:
+            abort(404)
+        if action == "remove" and request.form.get("confirm_name", "") != instance:
+            return action_page("Remove collector", False, ["Not confirmed: the typed name does not match."], 400)
+        ok, outcome = instances.run_helper(argv, cfg["collector_run"] or subprocess.run,
+                                           timeout=collectors.CREATE_TIMEOUT_S)
+        log.info("collector action=%s instance=%s ok=%s", action, instance, ok)
+        return action_page(f"{action.capitalize()} collector {instance}", ok, [outcome])
 
     @app.get("/admin/instances")
     @login_required
@@ -415,7 +664,9 @@ def create_app(config: dict | None = None) -> Flask:
     @login_required
     def catalog_page():
         ts = deploy.dc().list_templates(cfg["catalog_dir"])
+        account = request.args.get("account", "")
         return render_template_string(deploy_pages.CATALOG_HTML, templates=ts,
+                                      account=account if collectors.ACCOUNT_RE.fullmatch(account) else "",
                                       style=research_pages.VERDICT_STYLE, dstyle=research_pages.DEPLOY_STYLE,
                                       card_names=set(t.id for t in ts if t.origin == "research"
                                                      and research_pages.NAME_RE.match(t.id)))
@@ -423,7 +674,9 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/deploy")
     @login_required
     def deploy_page():
-        return deploy_form(dict(strategy=request.args.get("strategy", "")), [])
+        account = request.args.get("account", "")
+        return deploy_form(dict(strategy=request.args.get("strategy", ""),
+                                account=account if collectors.ACCOUNT_RE.fullmatch(account) else ""), [])
 
     @app.post("/admin/deploy/preview")
     @login_required

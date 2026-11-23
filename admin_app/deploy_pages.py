@@ -20,7 +20,7 @@ parameter. max_positions = number of symbols.</p>
 {% if t.id in card_names %}<br><a href="/admin/research/{{ t.id }}">research card</a>{% elif t.info.provenance %}<br><small>{{ t.info.provenance }}</small>{% endif %}</td>
 <td>{% if t.gaps %}<ul style="margin:0;padding-left:1.2em">{% for g in t.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% else %}none{% endif %}</td>
 <td>{{ t.description }}</td><td>{{ t.trades_per_symbol }}</td>
-<td><a href="/admin/deploy?strategy={{ t.id }}"><button>Deploy...</button></a></td></tr>{% endfor %}</table>
+<td><a href="/admin/deploy?strategy={{ t.id }}{% if account %}&account={{ account }}{% endif %}"><button>Deploy...</button></a></td></tr>{% endfor %}</table>
 {% if not templates %}<p>No artifacts found under research/strategy_catalog/.</p>{% endif %}
 <p><a href="/admin/research">Research catalog</a> | <a href="/admin/instances">Autotrade instances</a> | <a href="/admin/">Dashboard</a></p>""")
 

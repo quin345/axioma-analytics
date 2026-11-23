@@ -111,7 +111,8 @@ def store_summary(path: str, now: float | None = None) -> dict | None:
 
 # ---- per-account stores (Phase 1) -------------------------------------------------------------
 # <token_dir>/accounts/<ctidTraderAccountId>.json holds
-#   {accessToken, refreshToken, expiresIn, obtained_at_epoch, account_id, is_live, broker, trader_login}.
+#   {accessToken, refreshToken, expiresIn, obtained_at_epoch, account_id, is_live, broker, trader_login,
+#    broker_name, ctid_user_id}  (the last two optional; no ctid_user_id = "unassigned", see ctid_store).
 # Several files may hold the same token pair (one OAuth login authorizing several accounts).
 # Side files: <id>.json.prev, <id>.json.lock and <id>.status.json (no secrets).
 ACCOUNTS_SUBDIR = "accounts"
@@ -157,11 +158,16 @@ def ensure_accounts_dir(base_dir: str | None = None) -> str:
     return d
 
 
-def account_record(account: dict, tokens: dict, obtained_at_epoch) -> dict:
-    return {"accessToken": tokens["accessToken"], "refreshToken": tokens["refreshToken"],
-            "expiresIn": tokens["expiresIn"], "obtained_at_epoch": int(obtained_at_epoch),
-            "account_id": _account_id(account["account_id"]), "is_live": bool(account.get("is_live")),
-            "broker": account.get("broker"), "trader_login": account.get("trader_login")}
+def account_record(account: dict, tokens: dict, obtained_at_epoch, ctid_user_id: int | None = None) -> dict:
+    rec = {"accessToken": tokens["accessToken"], "refreshToken": tokens["refreshToken"],
+           "expiresIn": tokens["expiresIn"], "obtained_at_epoch": int(obtained_at_epoch),
+           "account_id": _account_id(account["account_id"]), "is_live": bool(account.get("is_live")),
+           "broker": account.get("broker"), "trader_login": account.get("trader_login")}
+    if account.get("broker_name") is not None:
+        rec["broker_name"] = account["broker_name"]
+    if ctid_user_id is not None:
+        rec["ctid_user_id"] = int(ctid_user_id)
+    return rec
 
 
 def write_account_stores(base_dir: str | None, accounts: list[dict], tokens: dict, obtained_at_epoch,
@@ -202,6 +208,7 @@ def account_summary(path: str, now: float | None = None) -> dict | None:
         exp = obtained + float(s["expiresIn"])
         return {"account_id": int(s["account_id"]), "is_live": bool(s.get("is_live")),
                 "broker": s.get("broker"), "trader_login": s.get("trader_login"),
+                "broker_name": s.get("broker_name"), "ctid_user_id": s.get("ctid_user_id"),
                 "expires_at": _iso(exp), "days_left": round((exp - now) / 86400, 2),
                 "obtained_at": _iso(obtained)}
     except (OSError, ValueError, KeyError, TypeError):
