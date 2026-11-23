@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Binance no longer shipped to Fabric; Rust Binance collector and writer started
+- Owner decision 14:10 UTC after the market-burst backlog: the Binance collector and its bus → QuestDB writer move to Rust (bus kept); Binance stops going to Fabric; losing minutes to hours of data is accepted.
+- Applied 14:13: `/etc/dataplane/fabric-shipper.env` `SHIP_STREAMS=OPS,MD_CTRADER` (was `MD_BINANCE,OPS,MD_CTRADER`; backup `fabric-shipper.env.bak-20261123`), shipper restarted (starting: streams=['OPS', 'MD_CTRADER']). Fabric `market.bn_*` keeps its history, no new rows; its MD_BINANCE backlog (≈ 3.2 M) is abandoned. Rust crates in progress on `feat/rust-bn-collector` and `feat/rust-bn-qdb-writer`.
+
 ### Finding: Binance qdb-writer backlog from a market burst (not from stopping a collector)
 - From 13:56 UTC every Binance symbol in QuestDB looked stopped (newest rows minutes old) right after XAUTUSDT was stopped/removed and SOLUSDT created from the admin page. Cause: BTCUSDT/ETHUSDT trades jumped ~40x at 13:55 (≈ 1.3 k → ≈ 50 k per minute each); `dataplane-qdb-writer` could not keep up on the CPU-starved host (load ≈ 20 on 8 cores, CPU pressure ≈ 65 %, QuestDB ≈ 3.8 cores), so its MD_BINANCE backlog grew from 0 to > 1 M messages (lag > 100 s and rising at 14:02). The collectors, SOLUSDT included, kept publishing and the bus acked everything; nothing is lost (MD_BINANCE keeps 72 h). The cTrader path was unaffected. The XAUTUSDT stop was coincidental; SOLUSDT adds a little load.
 
