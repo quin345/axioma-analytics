@@ -28,6 +28,14 @@ CT_QDB_SOURCES = ("questdb", "auto")      # cTrader buckets from ct_depth (gate 
 SHADOW_SOURCES = ("questdb",)             # [data] shadow: a second source fetched and compared, never traded on
 
 
+# [strategy] role keys (autotrade/roles.py, README.md "Strategy roles"). Three toml keys are stored under longer
+# Settings names (a bare "journal" / "size" / "filter" attribute would read like an object): journal ->
+# journal_signals, size -> size_signal, filter -> filter_signal. All default to the pre-roles bot.
+STRATEGY_RENAMES = dict(journal="journal_signals", size="size_signal", filter="filter_signal")
+ROLE_FIELDS = ("direction", "zwindow_bars", "confirm", "confirm_mode", "hold_bars", "journal_signals", "size_signal",
+               "filter_signal", "filter_z", "stop_sigma")
+
+
 class ConfigError(Exception):
     """Invalid or missing configuration."""
 
@@ -120,6 +128,17 @@ class Settings:
     exec: str = "taker"
     limit_ttl_s: int = 120
     rollover_same_side: bool = True
+    # strategy roles (autotrade/roles.py; ROLE_FIELDS): None / the defaults = the pre-roles bot, byte for byte
+    direction: Optional[str] = None         # signal key of the direction role (None: timeframe poc key)
+    zwindow_bars: Optional[int] = None      # rolling-z window of every role (None: timeframe z-window)
+    confirm: Optional[str] = None           # signal key of the confirm role (None: timeframe range key)
+    confirm_mode: Optional[str] = None      # "off" | "sign" (None: from confirm_range)
+    hold_bars: int = 1                      # time exit after this many bars; same-side signal rolls over
+    journal_signals: Optional[list] = None  # [strategy] journal: extra signal keys journalled per bar
+    size_signal: Optional[str] = None       # [strategy] size: "events_z" (None) | "off" | signal key
+    filter_signal: Optional[str] = None     # [strategy] filter: signal key; no entry when its z > filter_z
+    filter_z: float = 2.0
+    stop_sigma: Optional[str] = None        # "realised" (None) | "parkinson"
     exit_mode: str = "taker"
     stop_k: float = 4.0
     base_size_x_min: int = 2
@@ -272,6 +291,8 @@ def _flatten(d: Mapping[str, Any]) -> dict[str, Any]:
     for k, v in d.items():
         if isinstance(v, dict) and k in ("kill", "data", "instance", "execution"):
             out.update({f"{k}_{kk}": vv for kk, vv in v.items()})
+        elif isinstance(v, dict) and k == "strategy":
+            out.update((STRATEGY_RENAMES.get(kk, kk), vv) for kk, vv in v.items())
         elif isinstance(v, dict) and k not in ("aliases", "signal"):
             out.update(v)
         else:
@@ -366,8 +387,13 @@ def _validate_signal(s: Settings) -> None:
 
 
 def validate(s: Settings) -> None:
-    """Reject bad instance, daily-reset, kill-switch and data-source settings at start-up."""
+    """Reject bad instance, strategy-role, daily-reset, kill-switch and data-source settings at start-up."""
     _validate_instance(s)
+    from . import roles as _roles
+    try:
+        roles = _roles.resolve(s)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
     from .resetday import parse_reset
     try:
         parse_reset(s.daily_reset, s.daily_reset_tz)
@@ -446,7 +472,7 @@ def validate(s: Settings) -> None:
     if s.data_source == "questdb":
         from . import timeframe as _tfm
         from .qdb_source import RETENTION_H
-        need_h = max(s.warmup_hours, _tfm.of(s).history_minutes(_tfm.of(s).history_bars) / 60)
+        need_h = max(s.warmup_hours, _tfm.of(s).history_minutes(roles.history_bars(_tfm.of(s))) / 60)
         if need_h > RETENTION_H:
             raise ConfigError(f"data.source = 'questdb': the warm-up needs {need_h:g} h of buckets but QuestDB "
                               f"ct_depth keeps about {RETENTION_H:g} h (TTL 47 h); use source = 'auto' (KQL for "

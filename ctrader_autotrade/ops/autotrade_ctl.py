@@ -32,7 +32,7 @@ Semantics (checked against autotrade/runner.py, control.py and __main__.py):
 - deploy <name>: installs a NEW instance staged by the admin deploy page. Reads ONLY
   ctrader_autotrade/staging/<name>.toml (the name is the only input; no symlink, regular file, at most 64 KiB),
   checks its structure (check_staged: [instance] name = <name>, state/<name> and logs/<name>, demo host, an
-  [execution] account, no other path or URL), refuses when config.<name>.toml, the unit
+  [execution] account, [strategy] keys from the known list, no other path or URL), refuses when config.<name>.toml, the unit
   ctrader-autotrade-<name>.service, an instance of that name or its state/log dir already exists, validates the
   exact bytes with the bot's loader ("autotrade --config <copy> check", connects to nothing), writes
   config.<name>.toml and the unit from deploy/ctrader-autotrade-template.service, daemon-reload, then
@@ -68,6 +68,11 @@ SYSTEMCTL = "/usr/bin/systemctl"
 ACTIONS = ("pause", "resume", "stop", "flatten", "delete-check", "delete", "deploy")
 DEPLOY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")   # with DEPLOY_NAME_LEN: = ops/deploy_catalog.py DEPLOY_NAME_RE
 DEPLOY_NAME_LEN = (3, 16)                               # 16 = the bot's [instance] name limit
+# [strategy] keys a deploy may write: = ops/deploy_catalog.py SECTION_KEYS["strategy"] (the role keys of
+# docs/STRATEGY_ARTIFACTS.md "Bot keys" included; the bot's loader checks their values)
+STRATEGY_KEYS = frozenset(("entry_z", "vol_shrink_z", "confirm_range", "exec", "limit_ttl_s", "rollover_same_side",
+                           "exit_mode", "stop_k", "grace_s", "warmup_hours", "direction", "confirm", "confirm_mode",
+                           "zwindow_bars", "hold_bars", "journal", "size", "filter", "filter_z", "stop_sigma"))
 STAGING_SUBDIR = "staging"
 STAGING_MAX_BYTES = 65536
 TEMPLATE_UNIT = "ctrader-autotrade-template.service"    # in <repo>/deploy/
@@ -418,6 +423,9 @@ def check_staged(text: str, name: str) -> dict:
     for sec in ("strategy", "risk", "kill", "signal"):
         if not isinstance(data.get(sec), dict):
             raise Refused(f"refused: staged config has no [{sec}] table")
+    bad = sorted(set(data["strategy"]) - STRATEGY_KEYS)
+    if bad:
+        raise Refused(f"refused: staged [strategy] has keys a deploy never writes: {bad}")
     syms = data.get("symbols")
     if not isinstance(syms, list) or not syms or not all(isinstance(x, str) for x in syms):
         raise Refused("refused: staged symbols must be a non-empty list of names")

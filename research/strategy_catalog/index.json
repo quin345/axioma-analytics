@@ -13,7 +13,7 @@
    "C04:confirm",
    "C05:journal"
   ],
-  "bot_gaps": 3
+  "bot_gaps": 1
  },
  {
   "name": "ETHUSDT-rev1-rng60",
@@ -29,7 +29,7 @@
    "C04:confirm",
    "C05:journal"
   ],
-  "bot_gaps": 3
+  "bot_gaps": 1
  },
  {
   "name": "XAUUSDT-rng60-rev1",
@@ -45,6 +45,6 @@
    "C01:confirm",
    "C11:journal"
   ],
-  "bot_gaps": 3
+  "bot_gaps": 1
  }
 ]

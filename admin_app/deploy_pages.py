@@ -1,4 +1,4 @@
-"""HTML of the catalog and deploy pages (Jinja, autoescaped by render_template_string). No token is ever shown."""
+"""HTML of the strategy artifact and deploy pages (Jinja, autoescaped by render_template_string). No token is ever shown."""
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin</title>
 <body style="font-family:sans-serif;max-width:72rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
 
@@ -7,18 +7,26 @@ def _page(body: str) -> str:
     return _PAGE.replace("{% block b %}{% endblock %}", body)
 
 
-CATALOG_HTML = _page("""<h1>Strategy catalog</h1>
-<p>Each template holds the strategy, risk, kill-switch and data-timing defaults of one existing bot. Deploy picks
-the symbols, a signal source per symbol and the execution account. max_positions = number of symbols.</p>
-<table border="1" cellpadding="5"><tr><th>Template</th><th>TF</th><th>Description</th><th>Trades/day per symbol</th><th></th></tr>
-{% for t in templates %}<tr><td><b>{{ t.title }}</b><br><small>{{ t.id }}</small></td><td>{{ t.timeframe }}</td>
+CATALOG_HTML = _page("""<h1>Strategy artifacts</h1>
+<p>Each artifact is one strategy with its parameters baked in: the output of the research pipeline, or a bot that ran
+before it (origin legacy). The research grade and the bot gaps are information about the research outcome; they never
+block a deploy. Deploy picks the symbols, a signal source per symbol and the execution account, and lets you change any
+parameter. max_positions = number of symbols.</p>
+<table border="1" cellpadding="5"><tr><th>Artifact</th><th>Origin</th><th>TF</th><th>Research grade</th><th>Bot gaps</th>
+<th>Description</th><th>Trades/day per symbol</th><th></th></tr>
+{% for t in templates %}<tr><td><b>{{ t.title }}</b><br><small>{{ t.id }}</small></td><td>{{ t.origin }}</td><td>{{ t.timeframe }}</td>
+<td><b style="{{ styles[t.id] }}">{{ t.grade }}</b><br><small>{{ t.reason }}</small>
+{% if t.id in card_names %}<br><a href="/admin/research/{{ t.id }}">research card</a>{% elif t.info.provenance %}<br><small>{{ t.info.provenance }}</small>{% endif %}</td>
+<td>{% if t.gaps %}<ul style="margin:0;padding-left:1.2em">{% for g in t.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% else %}none{% endif %}</td>
 <td>{{ t.description }}</td><td>{{ t.trades_per_symbol }}</td>
 <td><a href="/admin/deploy?strategy={{ t.id }}"><button>Deploy...</button></a></td></tr>{% endfor %}</table>
-{% if not templates %}<p>No templates found under deploy/catalog/.</p>{% endif %}
-<p><a href="/admin/instances">Autotrade instances</a> | <a href="/admin/">Dashboard</a></p>""")
+{% if not templates %}<p>No artifacts found under research/strategy_catalog/.</p>{% endif %}
+<p><a href="/admin/research">Research catalog</a> | <a href="/admin/instances">Autotrade instances</a> | <a href="/admin/">Dashboard</a></p>""")
 
 DEPLOY_HTML = _page("""<h1>Deploy {{ t.title }}</h1>
-<p><small>{{ t.id }} - {{ t.description }}</small></p>
+<p><small>{{ t.id }} (origin {{ t.origin }}) - {{ t.description }}</small></p>
+<p>Research grade: <b style="{{ style }}">{{ t.grade }}</b> <small>{{ t.reason }}</small> (information only, it does not block the deploy)
+{% if t.gaps %}<br>Bot gaps:<ul style="margin:0">{% for g in t.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% endif %}</p>
 {% if errors %}<div style="color:#b00"><p>Not deployable yet:</p><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 {% if choices.error %}<p style="color:#b00">QuestDB could not be asked for the collected streams ({{ choices.error }}): no signal source can be chosen.</p>{% endif %}
 <form method="post" action="/admin/deploy/preview">
@@ -38,17 +46,29 @@ DEPLOY_HTML = _page("""<h1>Deploy {{ t.title }}</h1>
 <optgroup label="cTrader collected streams (QuestDB ct_depth)">{% for a, sid, nm in choices.ctrader %}<option value="ct:{{ a }}:{{ sid }}"{% if form.get('sig' ~ i) == 'ct:' ~ a ~ ':' ~ sid %} selected{% endif %}>account {{ a }} symbol id {{ sid }}{% if nm %} ({{ nm }}){% endif %}</option>{% endfor %}</optgroup>
 </select></td></tr>{% endfor %}</table>
 <p><small>Only sources with data in the last 24 h are offered. Live accounts can be chosen as cTrader signal sources.</small></p>
+<h3>Parameters</h3>
+<p>The artifact's own values are filled in; change any of them to deploy with different parameters. A blank field keeps the
+artifact's value (or the bot's default for a key the artifact does not set). Lists are comma separated ("none" = empty);
+the bot's loader checks the values (keys and limits: docs/STRATEGY_ARTIFACTS.md "Bot keys").</p>
+<table border="1" cellpadding="3"><tr><th>Parameter</th><th>Artifact value</th><th>Deploy with</th></tr>
+{% for sec, key, f, val, art, kind in ovrows %}<tr><td>{{ sec }}.{{ key }} <small>({{ kind }})</small></td><td>{{ art or "(not set)" }}</td>
+<td><input name="{{ f }}" value="{{ val }}" size="22" maxlength="80"></td></tr>{% endfor %}</table>
 <button>Preview the config</button></form>
-<p><a href="/admin/catalog">Back to the catalog</a></p>""")
+<p><a href="/admin/catalog">Back to the artifacts</a></p>""")
 
 PREVIEW_HTML = _page("""<h1>Preview: deploy {{ s.name }}</h1>
 <table border="1" cellpadding="5">
-<tr><th>Strategy</th><td>{{ s.strategy }} ({{ s.timeframe }} bars)</td></tr>
+<tr><th>Strategy artifact</th><td>{{ s.strategy }} ({{ s.timeframe }} bars, origin {{ s.origin }})</td></tr>
+<tr><th>Research grade</th><td><b style="{{ style }}">{{ s.grade }}</b> <small>{{ s.reason }}</small> (information only)
+{% if s.gaps %}<ul style="margin:0">{% for g in s.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% endif %}</td></tr>
 <tr><th>Execution account</th><td>{% if s.live %}<b style="color:#b00">LIVE</b> {% else %}demo {% endif %}{{ s.account }}{% if s.broker %} ({{ s.broker }}){% endif %}</td></tr>
 <tr><th>Host</th><td>{{ s.host }}</td></tr>
 <tr><th>Symbols</th><td>{{ s.symbols | join(", ") }} (max_positions {{ s.risk.max_positions }}, max_trades_day {{ s.risk.max_trades_day }})</td></tr>
 {% for sym, src in s.signals %}<tr><th>Signal {{ sym }}</th><td>{{ src }}</td></tr>{% endfor %}
 </table>
+<h3>Parameters: {{ s.n_changed }} changed from the artifact</h3>
+<table border="1" cellpadding="3"><tr><th>Parameter</th><th>Artifact value</th><th>Deployed value</th></tr>
+{% for path, art, dep, changed in s.params %}<tr{% if changed %} style="background:#fff3b0"{% endif %}><td>{{ path }}</td><td>{{ art }}</td><td>{% if changed %}<b>{{ dep }}</b>{% else %}{{ dep }}{% endif %}</td></tr>{% endfor %}</table>
 <p>This exact file is written as ctrader_autotrade/config.{{ s.name }}.toml (sha256 {{ sha[:16] }}):</p>
 <pre style="background:#f4f4f4;padding:8px;border:1px solid #ccc">{{ toml }}</pre>
 <p>Deploy: the helper validates the file with the bot's loader, writes it and the unit ctrader-autotrade-{{ s.name }}.service,
@@ -60,8 +80,8 @@ enables and starts the bot (demo orders).</p>
 {% if s.live %}<p style="color:#b00">LIVE account. Type the account number and the word LIVE to confirm:<br>
 Account number: <input name="typed_account" autocomplete="off" required> Word: <input name="typed_word" autocomplete="off" required></p>{% endif %}
 <button>Deploy and start {{ s.name }}</button></form>
-<p><a href="/admin/deploy?strategy={{ strategy }}">Change the choices</a> | <a href="/admin/catalog">Catalog</a></p>""")
+<p><a href="/admin/deploy?strategy={{ strategy }}">Change the choices</a> | <a href="/admin/catalog">Artifacts</a></p>""")
 
 RESULT_HTML = _page("""<h1>Deploy {{ name }}: {{ "done" if ok else "not done" }}</h1>
 <p>{{ outcome }}</p>
-<p><a href="/admin/instances">Autotrade instances</a> | <a href="/admin/catalog">Catalog</a></p>""")
+<p><a href="/admin/instances">Autotrade instances</a> | <a href="/admin/catalog">Artifacts</a></p>""")

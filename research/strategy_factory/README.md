@@ -8,7 +8,9 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
   (sf1m-v1.1). A real run refuses to start if either file changed.
 * Data inventory and history limits: docs/STRATEGY_FACTORY_DATA.md.
 * Catalog: research/strategy_catalog/INDEX.md. Also visible read-only in the admin app: /admin/research (list) and
-  /admin/research/NAME (card, family_stub.toml); no deploy button (admin_app/research_pages.py).
+  /admin/research/NAME (card, strategy.toml, a link to deploy it; admin_app/research_pages.py).
+* Output of a run: the card AND the strategy artifact strategy.toml (below); the owner deploys it at his own discretion
+  on the admin page /admin/catalog, with its own parameters or others (docs/STRATEGY_ARTIFACTS.md).
 
 ## Layout
 
@@ -23,7 +25,7 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 | strategy.py | strategy spec from the top 3 and the role z-signals |
 | backtest.py | bot-like simulation (rollover, flip, time exit, stop, size, confirm, filter), Binance taker and cTrader CFD cost paths, metrics with day-block bootstrap, entry_z choice on discovery |
 | deploy.py | deployability gap against the live bot |
-| catalog.py | naming, card.json / card.md / family_stub.toml, INDEX.md / index.json |
+| catalog.py | naming, card.json / card.md / strategy.toml, INDEX.md / index.json, regenerate() |
 | run.py, __main__.py | one run; CLI |
 | inventory.py | data coverage counts |
 | tests/ | 22 tests on synthetic data (no database, no network) |
@@ -89,8 +91,13 @@ Single-threaded Python, one Fabric connection, QuestDB only for the last 44 h of
 research/strategy_catalog/SYMBOL-strat-name/ holds card.json (run id, data window, pre-registration hash, every
 hypothesis with coverage, discovery cells, best cell, q, validation, pass flags; top 3 with roles; strategy
 parameters; backtest metrics for both paths and all segments; verdict; deployability), card.md (summary) and
-family_stub.toml (input for a future deploy/catalog/families file: [family] code left to the owner, [research]
-provenance, [[pick]] rows; no [deploy] while bot gaps remain). INDEX.md and index.json list every strategy. Large
+strategy.toml (the strategy artifact: [artifact] name, origin "research", run id, prereg hash, research grade and reason,
+signal feed and suggested traded symbol, bot gaps; then the baked-in [instance] timeframe, [strategy] bot keys, [risk],
+[kill], [data] timing; no account, symbols or secrets; format in docs/STRATEGY_ARTIFACTS.md). Every run writes it
+(deploy.artifact, from catalog.write_card; none for a card without a direction role). INDEX.md and index.json list
+every strategy; the five legacy bots' artifacts (poc_reversion_*, origin "legacy") share the folder without a card.
+`python -m research.strategy_factory artifacts` rewrites strategy.toml, card.md, the card's deployability and the index of
+every card from its card.json (no research rerun, no result changes). Large
 outputs (trades parquet, the full card copy) stay in research/output/strategy_factory/RUN_ID (gitignored).
 
 strat-name = the role slugs in role order direction, confirm, filter, size joined by hyphens (journal omitted),
@@ -99,50 +106,31 @@ used by another run gets -r2, -r3. Deterministic from the top 3; slugs are regis
 
 ## Deployability gap (live bot ctrader_autotrade, 1-minute instances, sources kql / questdb / questdb_binance)
 
-The bot computes, per traded symbol and from one feed: 10 s mid OHLC, spread, realised volatility, quote-update
-count, a quote-update-weighted VAP. Roles are hard-wired (direction = poc_reversion z, confirm = range_reversal_12m
-z, size = events_z) and it holds one bar with rollover. Per registered feature:
+Gaps are information shown with the artifact; they never block a deploy (deploy.py). The bot takes every role (direction,
+confirm, filter, size), the z-window, the hold and the Parkinson stop as [strategy] keys (docs/STRATEGY_ARTIFACTS.md "Bot
+keys") and computes C01-C04 and C13 from its own 1-minute bars (10 s mid buckets; the research used trade klines, so the
+inputs differ a little: reversal_1m matches to z corr 0.9999, range_reversal_60m 0.84-0.99). Per registered feature:
 
-| Key | Feature | Symbols | Live bot today |
-|---|---|---|---|
-| C01 | reversal_1m | all (archive) | yes (mid returns from 10 s buckets) |
-| C02 | momentum_15m | all (archive) | yes |
-| C03 | momentum_60m | all (archive) | yes |
-| C04 | range_reversal_60m | all (archive) | yes (range_reversal_12m exists; a 60-bar window needs a parameter) |
-| C05 | poc_reversion_60m | all (archive) | partly: the bot builds the POC from quote-update-weighted 10 s mids, not traded volume |
-| C06 | taker_flow_1m | all (archive) | no: needs bn_agg_trade in the bot |
-| C07 | taker_flow_15m | all (archive) | no: needs bn_agg_trade in the bot |
-| C08 | unabsorbed_flow_15m | all (archive) | no: needs bn_agg_trade |
-| C09 | premium_reversion | all (archive) | no: needs bn_mark_price (index / premium) in the bot |
-| C10 | index_lead_1m | all (archive) | no: needs bn_mark_price index_px in the bot |
-| C11 | depth_imbalance_1pct | all (archive_depth) | no: bot has no depth beyond L1 on Binance (bn_book_l5 is 5 levels, not +-1 %) |
-| C12 | activity_predicts_vol | all (archive) | partly: the bot's events_z counts quote updates, not trades (proxy available now) |
-| C13 | vol_regime_shift | all (archive) | yes (realised_vol_pct per bar) |
-| C14 | oi_shock_vol | all (archive_metrics) | no: open interest is not collected live (REST poll needed) |
-| C15 | thin_book_vol | all (archive_depth) | no: no +-1 % depth live |
-| L01 | l5_imbalance | all (collector) | no: needs bn_book_l5 in the bot |
-| L02 | microprice_deviation | all (collector) | no: needs bid/ask quantities (bn_book_ticker has them; the bot drops them) |
-| L03 | spread_predicts_vol | all (collector) | yes (bar spread_mean from bn_book_ticker) |
-| X01 | cfd_basis_reversion | XAUUSDT (cfd_tick) | no: the bot reads one feature source (needs a cTrader + Binance join) |
-| X02 | cfd_lead_1m | XAUUSDT (cfd_tick) | no: needs a cTrader + Binance join |
-| E01 | btc_lead_1m | ETHUSDT (archive) | no: the bot reads one Binance symbol per traded symbol |
-| E02 | eth_btc_ratio_reversion | ETHUSDT (archive) | no: needs a second Binance symbol |
-| X01 | cfd_basis_reversion | BTCUSDT (cfd_depth) | no: needs a cTrader + Binance join |
-| X02 | cfd_lead_1m | BTCUSDT (cfd_depth) | no: needs a cTrader + Binance join |
+| Key | Feature | Live bot today |
+|---|---|---|
+| C01-C04 | reversal_1m, momentum_15m, momentum_60m, range_reversal_60m | yes, any role |
+| C13 | vol_regime_shift | yes, any role (needs 301 bars of warm-up) |
+| C05 | poc_reversion_60m | journal only (needs traded volume; the bot's own poc_reversion_1h is a different feature) |
+| C06-C08 | taker flow | journal only (needs bn_agg_trade) |
+| C09, C10 | premium / index lead | journal only (needs bn_mark_price) |
+| C11, C15 | depth imbalance, thin book | journal only (needs +-1 % depth) |
+| C12 | activity_predicts_vol | size deploys as events_z (the quote-update proxy); journal only otherwise |
+| C14 | oi_shock_vol | journal only (open interest not collected live) |
+| L01, L02 | l5 imbalance, microprice | journal only (needs book quantities) |
+| L03 | spread_predicts_vol | journal only (not implemented) |
+| X01, X02, E01, E02 | cross-feed features | journal only (needs a second feed per bar) |
 
-Bot work needed for any strategy other than the existing POC family:
+A strategy whose direction / confirm / filter role is a journal-only signal cannot be deployed unchanged: the deploy
+preview shows the bot's refusal ("cannot drive a role") until the owner overrides that role. A journal-only entry is
+logged as null and is the only gap the three catalog strategies have (C11 for XAUUSDT, C05 for BTCUSDT and ETHUSDT).
 
-1. A generic signal plug-in: role signals selected by key (direction / confirm / filter / size) instead of the
-   hard-wired poc / range / events_z (the unmerged feat/poc-family-deploy adds a confirm_signal choice only).
-2. Hold of h bars (min-hold) for horizons 5 and 15 (EXECUTION_PLAYBOOK lever 2 needs the same).
-3. A filter role (entry gate on a spread / activity z).
-4. New live inputs, by family: bn_agg_trade taker flow (C06-C08), bn_mark_price index / premium (C09, C10),
-   bn_book_l5 / bn_book_ticker quantities (L01, L02), open interest REST poll (C14), +-1 % depth from the local
-   book (C11, C15), a second feed join (Binance + cTrader for X01 / X02; BTCUSDT for ETHUSDT E01 / E02).
-5. Feature parity tests (research vs live), as autotrade/parity.py does for the POC features.
-
-Already live: returns / momentum / range features from the 10 s mids (C01-C04), realised-vol ratio (C13),
-Binance spread z (L03), the XAUUSDT -> XAUUSD Binance feed (ax15m-bn uses it).
+Remaining bot work: the live inputs above (bn_agg_trade taker flow, bn_mark_price, book quantities, +-1 % depth, open
+interest, a second feed join), and parity tests of any new feature against research.
 
 ## Risks and open questions
 

@@ -73,7 +73,19 @@ SCHEMA_VERSION = 3   # 1 = the original schema, 2 = execution-quality columns, i
 VERSION_NOTES = {
     2: "execution-quality columns, runs.instance, v_* views",
     3: "data_parity: shadow data-source parity per slot and symbol",
+    4: "strategy roles: signals.z_dir / z_confirm / roles_json, position_exits",
 }
+# Schema 4 (strategy roles, autotrade/roles.py) is applied only by an instance that configures roles or a hold > 1
+# bar (Journal.enable_roles); a journal of an instance without them stays at schema 3, unchanged.
+ROLES_SCHEMA_VERSION = 4
+ROLES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS position_exits (
+    position_id INTEGER PRIMARY KEY, run_id INTEGER, symbol_id INTEGER, client_order_id TEXT, signal_id TEXT,
+    exit_at_ms INTEGER, hold_bars INTEGER, updated_ms INTEGER);
+"""
+# position_exits: the scheduled time exit of an open position held for hold_bars > 1 (written at the fill and on
+# every rollover); a restart adopts the position with this exit_at_ms instead of "one bar after the open".
+ROLES_MIGRATIONS = (("signals", "z_dir", "REAL"), ("signals", "z_confirm", "REAL"), ("signals", "roles_json", "TEXT"))
 
 # Additive migration: (table, column, type). Applied at startup by Journal._migrate; never drop or rename.
 # Times are epoch ms; *_recv_ms / send_ms / decision_ms are the LOCAL clock, *_broker_ms / broker_* the broker's.
@@ -122,7 +134,8 @@ LABELLED_TABLES = ("signals", "orders", "fills", "trades", "risk_events", "trans
 
 SIGNAL_COLS = ("ts_ms", "symbol_id", "slot_end_ms", "z_poc", "z_range", "events_z", "spread", "approx_share",
                "decision", "reason", "taker_entry", "taker_exit", "taker_pnl_bps", "maker_outcome",
-               "maker_fill_price", "cf_return_bps", "bid", "ask", "quote_ms", "quote_age_ms")
+               "maker_fill_price", "cf_return_bps", "bid", "ask", "quote_ms", "quote_age_ms",
+               *(c for _, c, _ in ROLES_MIGRATIONS))    # written only after enable_roles()
 ORDER_COLS = ("ts_ms", "symbol_id", "side", "volume", "kind", "order_type", "limit_price", "expiry_ms",
               "stop_rel", "signal_id", "label", "order_id", "position_id", "status", "error_code",
               *(c for t, c, _ in MIGRATIONS if t == "orders"))
@@ -160,7 +173,10 @@ def pnl_net_window(conn, since_ms: int, until_ms: Optional[int] = None, account_
 def settings_to_json(settings: Any) -> str:
     """Settings as JSON without secrets (the `secrets` field is dropped)."""
     if dataclasses.is_dataclass(settings):
-        d = {f.name: getattr(settings, f.name) for f in dataclasses.fields(settings) if f.name != "secrets"}
+        from .config import ROLE_FIELDS
+        # strategy-role fields at their default are left out: the record of an instance without roles is unchanged
+        d = {f.name: getattr(settings, f.name) for f in dataclasses.fields(settings) if f.name != "secrets"
+             and not (f.name in ROLE_FIELDS and getattr(settings, f.name) == f.default)}
     else:
         d = {k: v for k, v in dict(settings).items() if k != "secrets"}
     return json.dumps(_scrub(d), sort_keys=True, default=str)
@@ -239,6 +255,51 @@ class Journal:
         for v in range(2, SCHEMA_VERSION + 1):
             db.execute("INSERT OR IGNORE INTO schema_version VALUES (?,?,?)", (v, self._now(), VERSION_NOTES[v]))
         db.commit()
+
+    def _add_columns(self, migrations) -> None:
+        db = self.db
+        have: dict[str, set] = {}
+        for table, col, typ in migrations:
+            if table not in have:
+                have[table] = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+            if col in have[table]:
+                continue
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            except sqlite3.OperationalError as e:    # another process added it between the check and now
+                if "duplicate column" not in str(e).lower():
+                    raise
+            have[table].add(col)
+
+    def enable_roles(self) -> None:
+        """Schema 4 (strategy roles): the signals role columns and position_exits. Idempotent, additive."""
+        if getattr(self, "_roles_on", False):
+            return
+        self.db.executescript(ROLES_SCHEMA)
+        self._add_columns(ROLES_MIGRATIONS)
+        self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (?,?,?)",
+                        (ROLES_SCHEMA_VERSION, self._now(), VERSION_NOTES[ROLES_SCHEMA_VERSION]))
+        self.db.commit()
+        self._roles_on = True
+
+    def record_position_exit(self, position_id: int, **fields) -> None:
+        """Scheduled time exit of an open position (hold_bars > 1): written at the fill and on every rollover."""
+        self.enable_roles()
+        cols = ("symbol_id", "client_order_id", "signal_id", "exit_at_ms", "hold_bars", "updated_ms")
+        self._insert("position_exits", cols, fields, replace=True,
+                     extra=dict(position_id=position_id, run_id=self.run_id))
+        self.log("position_exit", position_id=position_id, **fields)
+
+    def position_exit(self, position_id: Optional[int]) -> Optional[dict]:
+        """The journalled scheduled exit of a position (None: unknown)."""
+        if position_id is None:
+            return None
+        self.enable_roles()
+        r = self.db.execute("SELECT exit_at_ms, signal_id, client_order_id, hold_bars FROM position_exits "
+                            "WHERE position_id=?", (position_id,)).fetchone()
+        if r is None or r[0] is None:
+            return None
+        return dict(exit_at_ms=int(r[0]), signal_id=r[1], client_order_id=r[2], hold_bars=r[3])
 
     @classmethod
     def from_settings(cls, settings, **kw) -> "Journal":

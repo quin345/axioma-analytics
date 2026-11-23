@@ -1,0 +1,76 @@
+# TEST FIXTURE, not a deploy config: research/strategy_catalog/BTCUSDT-rev1-rng60 (card.json "strategy") rendered
+# for the 1-minute bot with the strategy-role keys (autotrade/roles.py, docs/STRATEGY_ARTIFACTS.md "Bot keys").
+# Verdict of the card: NOT DEPLOYABLE (test net -0.33 bp/trade on the CFD path). Loaded by tests/test_roles.py
+# (config.load and "autotrade check"); never installed as config.<name>.toml.
+symbols = ["BTCUSD"]
+host = "demo.ctraderapi.com"
+port = 5035
+state_dir = "state/sf-btc-rev1"
+log_dir = "logs/sf-btc-rev1"
+max_positions = 1
+
+[instance]
+name = "sf-btc-rev1"
+timeframe = "1m"
+
+[aliases]
+BTCUSD = ["BTCUSD.pro", "BITCOIN"]
+
+[signal]
+BTCUSD = { venue = "binance", symbol = "BTCUSDT" }
+
+[data]
+source = "questdb_binance"
+qdb_url = "http://127.0.0.1:9000"
+grace_s = 2
+retry_s = 1
+retries = 4
+deadline_s = 6
+timeout_s = 5
+freshness_s = 5
+gap_max_s = 30
+
+[strategy]                 # card strategy: roles, hold, z-window, entry_z, stop
+direction = "reversal_1m"          # C01, horizon 15
+confirm = "range_reversal_60m"     # C04, confirm_rule "sign"
+confirm_mode = "sign"
+journal = ["poc_reversion_60m"]    # C05: journal-unavailable in the bot (needs traded volume): null + reason
+size = "off"                       # the card has no size role (research size multiplier 1)
+zwindow_bars = 60                  # card zwindow 60, zmin_periods 15 (= 60 // 4)
+hold_bars = 15
+stop_sigma = "parkinson"           # research sigma_bar: median Parkinson vol of 12 bars (vol_bars 12)
+entry_z = 2.5
+vol_shrink_z = 2.0
+exec = "taker"
+limit_ttl_s = 45           # inside one 60 s slot (as ax1m)
+rollover_same_side = true  # research: a same-side signal while holding moves the exit to now + hold_bars
+exit_mode = "taker"
+stop_k = 4.0               # research STOP_K: stop = max(4 x sigma_bar x mid, 3 x spread, broker min)
+grace_s = 2
+warmup_hours = 3           # 120 bars x 1 min + 60 min VAP = 3 h (roles.history_bars = 60 + 60 for range_reversal_60m)
+
+[risk]
+base_size_x_min = 2
+max_trades_day = 1000
+max_orders_min = 10
+daily_loss_pct = 0
+daily_loss_bps = 0
+max_consec_losses = 15
+pause_after_losses_min = 60
+no_entry_before_close_min = 10   # research CLOSE_GUARD: no entries 10 bars before a CFD gap
+flat_before_close_min = 2
+spread_guard_x_median = 2.0
+stale_s = 30
+reject_breaker = [3, 10]
+flatten_after_disconnect_s = 120
+close_on_shutdown = true
+daily_reset = "00:00"
+daily_reset_tz = "UTC"
+
+[kill]
+enabled = true
+max_loss = 500
+profit_target = 1000
+profit_action = "kill"
+daily_max_loss = 0
+check_interval_s = 5

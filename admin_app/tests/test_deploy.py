@@ -1,8 +1,10 @@
-"""Strategy catalog and deploy: templates, rendering (accepted by the bot's own loader), the admin pages and the
-root helper's "deploy" action. Fakes only: no sudo, no systemctl, no network, temp dirs."""
+"""Strategy artifacts and deploy: the artifact catalog (legacy and research), parameter overrides, rendering
+(accepted by the bot's own loader), the admin pages and the root helper's "deploy" action. Fakes only: no sudo, no
+systemctl, no network, temp dirs."""
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -16,6 +18,11 @@ from admin_app.tests.test_instances import CONFIG_BN, CONFIG_DEFAULT, FakeRun, R
 HOST = "https://admin.axiomanalytics.info"
 PASSWORD = "correct horse battery"
 REPO = Path(__file__).resolve().parents[2]
+CATALOG = REPO / "research" / "strategy_catalog"
+GOLDEN = Path(__file__).resolve().parent / "golden"
+LEGACY = ["poc_reversion_1h-1m", "poc_reversion_4h-5m", "poc_reversion_4h-15m", "poc_reversion_4h-30m",
+          "poc_reversion_4h-1h"]
+RESEARCH = ["XAUUSDT-rng60-rev1", "BTCUSDT-rev1-rng60", "ETHUSDT-rev1-rng60"]
 dc = deploy.dc()
 DEMO, LIVE = "48664595", "48449283"
 STREAMS = dict([((DEMO, 41), "XAUUSD"), ((DEMO, 10026), "BTCUSD"), ((LIVE, 41), "XAUUSD"), ((LIVE, 114), "BTCUSD")])
@@ -60,37 +67,73 @@ class CatalogTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         write_account(Path(self.tmp.name) / "tok", DEMO, False)
 
-    def test_shipped_templates(self):
+    def test_shipped_artifacts(self):
         ts = dc.list_templates()
-        self.assertEqual([t.id for t in ts], ["poc_reversion_1h-1m", "poc_reversion_4h-5m", "poc_reversion_4h-15m",
-                                              "poc_reversion_4h-30m", "poc_reversion_4h-1h"])
+        self.assertEqual([t.id for t in ts if t.origin == "legacy"], LEGACY)
+        self.assertEqual(sorted(t.id for t in ts if t.origin == "research"), sorted(RESEARCH))
         by = dict((t.id, t) for t in ts)
         # scaled as the existing configs with two symbols: 1000, 200, 200, 100, 50 trades a day
-        self.assertEqual([by[i].risk_scaled(2)["max_trades_day"] for i in by],
-                         [1000, 200, 200, 100, 50])
+        self.assertEqual([by[i].risk_scaled(2)["max_trades_day"] for i in LEGACY], [1000, 200, 200, 100, 50])
         self.assertEqual(by["poc_reversion_4h-1h"].risk_scaled(3), dict(max_positions=3, max_trades_day=75))
         self.assertEqual(by["poc_reversion_1h-1m"].sections["strategy"]["limit_ttl_s"], 45)
-        for f in (REPO / "deploy" / "catalog").glob("*.toml"):
+        for t in ts:
+            self.assertTrue(t.grade and t.reason, t.id)
+        self.assertEqual(by["poc_reversion_4h-5m"].grade, "FORWARD TEST")
+        self.assertEqual(by["XAUUSDT-rng60-rev1"].grade, "NOT DEPLOYABLE")
+        self.assertEqual(by["XAUUSDT-rng60-rev1"].info["suggested_symbol"], "XAUUSDT->XAUUSD")
+        self.assertEqual(by["XAUUSDT-rng60-rev1"].info["signal_feed"], "binance:XAUUSDT")
+        for f in CATALOG.glob("*/strategy.toml"):
             text = f.read_text().lower()
             for word in ("account", "token", "secret", "symbols ="):
                 self.assertNotIn(word, text.split("[strategy]")[1], f.name)
 
-    def test_template_with_forbidden_keys_is_rejected(self):
-        src = (REPO / "deploy" / "catalog" / "poc_reversion_4h-5m.toml").read_text()
+    def test_artifact_with_forbidden_keys_is_rejected(self):
+        src = (CATALOG / "poc_reversion_4h-5m" / "strategy.toml").read_text()
         d = Path(self.tmp.name) / "cat"
-        d.mkdir()
+        (d / "poc_reversion_4h-5m").mkdir(parents=True)
         for bad in (src.replace("[risk]\n", "[risk]\nmax_positions = 9\n"),
                     src.replace("[data]", "[data]\nsource = \"kql\"\n#"),
                     src + "\n[execution]\naccount = \"1\"\n",
-                    src.replace('id = "poc_reversion_4h-5m"', 'id = "other"')):
-            (d / "poc_reversion_4h-5m.toml").write_text(bad)
+                    src.replace('name = "poc_reversion_4h-5m"', 'name = "other"'),
+                    src.replace('origin = "legacy"', 'origin = "mine"'),
+                    src.replace("[strategy]\n", "[strategy]\nnot_a_key = 1\n"),
+                    src.replace('timeframe = "5m"', 'timeframe = "5m"\nname = "x"')):
+            (d / "poc_reversion_4h-5m" / "strategy.toml").write_text(bad)
             with self.assertRaises(dc.CatalogError):
                 dc.get_template("poc_reversion_4h-5m", d)
         self.assertEqual(dc.list_templates(d), [])
-        with self.assertRaises(dc.CatalogError):
-            dc.get_template("../../etc/passwd")
+        for bad in ("../../etc/passwd", "..", "a/b", ""):
+            with self.assertRaises(dc.CatalogError):
+                dc.get_template(bad)
 
-    def test_every_template_renders_a_config_the_bot_loader_and_the_helper_accept(self):
+    def test_legacy_artifacts_render_byte_identical_to_the_template_renderer(self):
+        # golden/<id>.toml: the output of the 5-template renderer (before artifacts) for the same deploy choices
+        sigs = dict(BTCUSD=dc.binance_signal("BTCUSDT"), XAUUSD=dc.ctrader_signal(DEMO, 41))
+        for tid in LEGACY:
+            with self.subTest(t=tid):
+                t = dc.get_template(tid)
+                self.assertEqual(dc.render(t, "golden-bot", DEMO, ["BTCUSD", "XAUUSD"], sigs),
+                                 (GOLDEN / f"{tid}.toml").read_text())
+                self.assertEqual(dc.render(t, "golden-bin", DEMO, ["BTCUSD"], dict(BTCUSD=sigs["BTCUSD"])),
+                                 (GOLDEN / f"{tid}.bin.toml").read_text())
+
+    def test_research_artifacts_match_the_bot_config_fixtures(self):
+        fx = REPO / "ctrader_autotrade" / "tests" / "fixtures"
+        for name, fixture in zip(RESEARCH, ("strategy_XAUUSDT-rng60-rev1.toml", "strategy_BTCUSDT-rev1-rng60.toml",
+                                            "strategy_ETHUSDT-rev1-rng60.toml")):
+            with self.subTest(name=name):
+                t = dc.get_template(name)
+                want = tomllib.loads((fx / fixture).read_text())
+                self.assertEqual(t.sections["strategy"], want["strategy"])
+                self.assertEqual(t.sections["kill"], want["kill"])
+                risk = dict(want["risk"])
+                self.assertEqual(risk.pop("max_trades_day"), t.trades_per_symbol)
+                self.assertEqual(t.sections["risk"], risk)
+                self.assertEqual(want["instance"]["timeframe"], t.timeframe)
+                for k, v in t.sections["data"].items():
+                    self.assertEqual(want["data"][k], v, k)
+
+    def test_every_artifact_renders_a_config_the_bot_loader_and_the_helper_accept(self):
         sigs = dict(BTCUSD=dc.binance_signal("BTCUSDT"), XAUUSD=dc.ctrader_signal(DEMO, 41))
         for t in dc.list_templates():
             for case in ("mixed", "binance", "ctrader"):
@@ -110,6 +153,25 @@ class CatalogTests(unittest.TestCase):
                     self.assertEqual(st.data_source, "questdb_binance" if case == "binance" else "auto")
                     self.assertEqual(st.signal, s)
                     ctl.check_staged(text, "cat-test")
+                    self.assertIsNone(deploy.bot_validate(text))
+
+    def test_gap_tables_mirror_the_bots_signal_table(self):
+        sys.path.insert(0, str(REPO / "ctrader_autotrade"))
+        try:
+            from autotrade import roles
+        finally:
+            sys.path.pop(0)
+        from research.strategy_factory import deploy as RD
+        from research.strategy_factory import registry as R
+        by = dict((h.key, h.name) for h in R.hypotheses("BTCUSDT"))
+        bars = dict((d.code, d.lookback) for d in roles.SIGNALS.values() if d.kind == "bars")
+        self.assertEqual(RD.BOT_BARS, bars)
+        self.assertEqual(sorted(RD.BOT_UNAVAILABLE), sorted(d.code for d in roles.SIGNALS.values()
+                                                            if d.kind == "unavailable"))
+        for code, name in by.items():
+            if code in RD.BOT_BARS or code in RD.BOT_UNAVAILABLE:
+                self.assertIn(name, roles.SIGNALS, code)
+        self.assertEqual(ctl.STRATEGY_KEYS, frozenset(dc.SECTION_KEYS["strategy"]))
 
     def test_render_is_deterministic_and_maps_signals_to_the_signal_table(self):
         t = dc.get_template("poc_reversion_4h-5m")
@@ -194,6 +256,60 @@ class NameAndSignalTests(Tree):
         self.assertIn("not supported for trading yet", rows[LIVE]["note"])
         self.assertNotIn("SECRET", json.dumps(rows))
 
+
+
+class OverrideTests(unittest.TestCase):
+    def setUp(self):
+        self.t = dc.get_template("XAUUSDT-rng60-rev1")
+
+    def test_parse_keeps_only_real_changes_and_types_them(self):
+        raw = {"strategy.entry_z": "1", "strategy.hold_bars": "15", "strategy.stop_k": "5", "strategy.journal": "none",
+               "strategy.filter": "momentum_15m", "risk.reject_breaker": "4, 12", "kill.enabled": "FALSE",
+               "risk.daily_loss_pct": "1.5", "strategy.size": "  "}
+        ov, errors = dc.parse_overrides(self.t, raw)
+        self.assertEqual(errors, [])
+        # entry_z 1 == the artifact's 1.0 and hold_bars 15 are unchanged; a blank field keeps the artifact value
+        self.assertEqual(ov, {("strategy", "stop_k"): 5.0, ("strategy", "journal"): [],
+                              ("strategy", "filter"): "momentum_15m", ("risk", "reject_breaker"): [4, 12],
+                              ("kill", "enabled"): False, ("risk", "daily_loss_pct"): 1.5})
+        self.assertIsInstance(ov[("strategy", "stop_k")], float)
+
+    def test_parse_type_errors(self):
+        raw = {"strategy.hold_bars": "1.5", "strategy.entry_z": "abc", "strategy.rollover_same_side": "yes",
+               "risk.reject_breaker": "3;10", "strategy.stop_k": "nan", "risk.max_orders_min": "9" * 30,
+               "strategy.direction": 'x"y', "strategy.nope": "1", "data.grace_s": "1"}
+        ov, errors = dc.parse_overrides(self.t, raw)
+        self.assertEqual(ov, dict())
+        self.assertEqual(len(errors), len(raw))
+        self.assertTrue(any("strategy.hold_bars: must be a whole number" in e for e in errors), errors)
+        self.assertTrue(any("not an overridable key" in e and "data.grace_s" in e for e in errors), errors)
+
+    def test_render_overrides_replace_in_place_append_new_keys_and_record_a_header(self):
+        ov = {("strategy", "entry_z"): 2.0, ("strategy", "filter"): "momentum_15m", ("risk", "stale_s"): 45}
+        sigs = dict(XAUUSD=dc.binance_signal("XAUUSDT"))
+        base = dc.render(self.t, "xau-test", DEMO, ["XAUUSD"], sigs)
+        text = dc.render(self.t, "xau-test", DEMO, ["XAUUSD"], sigs, overrides=ov)
+        data = tomllib.loads(text)
+        self.assertEqual((data["strategy"]["entry_z"], data["strategy"]["filter"], data["risk"]["stale_s"]),
+                         (2.0, "momentum_15m", 45))
+        self.assertEqual(list(data["strategy"])[-1], "filter")           # appended
+        head = text.split("symbols =")[0]
+        self.assertIn("catalog template XAUUSDT-rng60-rev1", head)
+        self.assertIn("grade NOT DEPLOYABLE", head)
+        self.assertIn("#   strategy.entry_z: 1.0 -> 2.0", head)
+        self.assertIn("#   strategy.filter: (not set) -> \"momentum_15m\"", head)
+        self.assertIn("#   risk.stale_s: 30 -> 45", head)
+        self.assertNotIn("overrides", base)
+        # nothing but the three keys and the header differs
+        self.assertEqual(tomllib.loads(base)["strategy"]["direction"], data["strategy"]["direction"])
+
+    def test_param_rows_mark_the_changes(self):
+        rows = dict((r[0], r[1:]) for r in dc.param_rows(self.t, {("strategy", "stop_k"): 5.0,
+                                                                  ("strategy", "filter"): "momentum_15m"}))
+        self.assertEqual(rows["strategy.stop_k"], ("4.0", "5.0", True))
+        self.assertEqual(rows["strategy.filter"], ("(not set: bot default)", "momentum_15m", True))
+        self.assertEqual(rows["strategy.entry_z"], ("1.0", "1.0", False))
+        self.assertEqual(rows["strategy.journal"][0], "depth_imbalance_1pct")
 
 
 def rendered(name="bt-5m-demo", account=DEMO):
@@ -501,6 +617,149 @@ class RouteTests(Tree):
         self.assertEqual(r.status_code, 400)
         self.assertNotIn('name="token"', r.get_data(as_text=True))
         self.assertEqual(self.helper.calls, [])
+
+
+    # ---- artifacts: list, grade, overrides ----
+    def test_catalog_lists_legacy_and_research_artifacts_with_grade_and_gaps(self):
+        self.login()
+        page = self.c.get("/admin/catalog", base_url=HOST).get_data(as_text=True)
+        for tid in LEGACY + RESEARCH:
+            self.assertIn(f"/admin/deploy?strategy={tid}", page)
+        self.assertEqual(page.count("<button>Deploy...</button>"), 8)       # nothing is blocked
+        self.assertIn("NOT DEPLOYABLE", page)
+        self.assertIn("background:#b00", page)                                  # coloured as on /admin/research
+        self.assertIn("FORWARD TEST", page)
+        self.assertIn('href="/admin/research/XAUUSDT-rng60-rev1"', page)
+        self.assertIn("journal C11 depth_imbalance_1pct: journal only", page)  # a gap, informational
+        self.assertIn("legacy", page)
+        self.assertIn("research", page)
+
+    def test_form_prefills_every_override_with_the_artifacts_value(self):
+        self.login()
+        page = self.c.get("/admin/deploy?strategy=XAUUSDT-rng60-rev1", base_url=HOST).get_data(as_text=True)
+        self.assertIn('name="ov_strategy_entry_z" value="1.0"', page)
+        self.assertIn('name="ov_strategy_hold_bars" value="15"', page)
+        self.assertIn('name="ov_strategy_direction" value="range_reversal_60m"', page)
+        self.assertIn('name="ov_strategy_journal" value="depth_imbalance_1pct"', page)
+        self.assertIn('name="ov_strategy_filter" value=""', page)            # not set in the artifact
+        self.assertIn('name="ov_risk_reject_breaker" value="3, 10"', page)
+        self.assertIn('name="ov_kill_enabled" value="true"', page)
+        self.assertIn("NOT DEPLOYABLE", page)
+        self.assertIn("does not block the deploy", page)
+        legacy = self.c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
+        self.assertIn('name="ov_strategy_entry_z" value="1.0"', legacy)
+        self.assertIn('name="ov_strategy_hold_bars" value=""', legacy)
+
+    def xau(self, **kw):
+        f = dict(strategy="XAUUSDT-rng60-rev1", name="xau-rng", account=DEMO, sym1="XAUUSD", sig1="bn:XAUUSDT",
+                 sym2="", sig2="")
+        f.update(kw)
+        return f
+
+    def test_a_not_deployable_research_artifact_deploys_with_its_own_parameters(self):
+        self.login()
+        csrf = self.csrf()
+        r = self.preview(csrf, **self.xau())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        page = r.get_data(as_text=True)
+        self.assertIn("0 changed from the artifact", page)
+        self.assertIn("NOT DEPLOYABLE", page)
+        tok = self.token_of(r)
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        staged = (self.ct / "staging" / "xau-rng.toml").read_text()
+        want = dc.render(dc.get_template("XAUUSDT-rng60-rev1"), "xau-rng", DEMO, ["XAUUSD"],
+                         dict(XAUUSD=dc.binance_signal("XAUUSDT")))
+        self.assertEqual(staged, want)
+        st = load_with_bot(staged, self.tmp.name)
+        self.assertEqual((st.direction, st.confirm, st.confirm_mode, st.hold_bars, st.zwindow_bars, st.stop_sigma,
+                          st.size_signal, st.journal_signals, st.entry_z),
+                         ("range_reversal_60m", "reversal_1m", "sign", 15, 60, "parkinson", "off",
+                          ["depth_imbalance_1pct"], 1.0))
+        self.assertEqual(len(self.helper.calls), 1)
+
+    def test_overrides_show_in_the_preview_diff_and_reach_the_staged_config(self):
+        self.login()
+        csrf = self.csrf()
+        ov = dict(ov_strategy_entry_z="1.5", ov_strategy_hold_bars="10", ov_strategy_filter="momentum_15m",
+                  ov_strategy_stop_k="4.0", ov_risk_reject_breaker="4, 12", ov_strategy_journal="reversal_1m")
+        r = self.preview(csrf, **self.xau(**ov))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        page = r.get_data(as_text=True)
+        self.assertIn("5 changed from the artifact", page)
+        self.assertRegex(page, r'<tr style="background:#fff3b0"><td>strategy.entry_z</td><td>1.0</td><td><b>1.5</b></td></tr>')
+        self.assertRegex(page, r'background:#fff3b0"><td>strategy.hold_bars</td><td>15</td><td><b>10</b>')
+        self.assertRegex(page, r'background:#fff3b0"><td>strategy.filter</td><td>\(not set: bot default\)</td><td><b>momentum_15m</b>')
+        self.assertRegex(page, r'<tr><td>strategy.stop_k</td><td>4.0</td><td>4.0</td></tr>')   # unchanged: not marked
+        self.assertIn("Parameter overrides (artifact value -&gt; deployed value)", page)
+        tok = self.token_of(r)
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        staged = (self.ct / "staging" / "xau-rng.toml").read_text()
+        data = tomllib.loads(staged)
+        self.assertEqual((data["strategy"]["entry_z"], data["strategy"]["hold_bars"], data["strategy"]["filter"],
+                          data["strategy"]["journal"], data["risk"]["reject_breaker"]),
+                         (1.5, 10, "momentum_15m", ["reversal_1m"], [4, 12]))
+        self.assertIn("#   strategy.entry_z: 1.0 -> 1.5", staged)
+        st = load_with_bot(staged, self.tmp.name)
+        self.assertEqual((st.entry_z, st.hold_bars, st.filter_signal, st.reject_breaker_count), (1.5, 10, "momentum_15m", 4))
+        ctl.check_staged(staged, "xau-rng")
+
+    def test_override_errors_are_listed_and_nothing_is_staged(self):
+        self.login()
+        csrf = self.csrf()
+        cases = [dict(ov_strategy_entry_z="abc"), dict(ov_strategy_hold_bars="1.5"),
+                 dict(ov_strategy_hold_bars="5000"),                       # the bot's loader: 1..1440
+                 dict(ov_strategy_zwindow_bars="3"),
+                 dict(ov_strategy_direction="no_such_signal"),
+                 dict(ov_strategy_direction="poc_reversion_60m"),         # journal-only: cannot drive a role
+                 dict(ov_strategy_confirm_mode="maybe"),
+                 dict(ov_strategy_stop_sigma="garch"),
+                 dict(ov_risk_reject_breaker="3;10")]
+        wants = ["must be a number", "must be a whole number", "hold_bars must be an integer 1..1440",
+                 "zwindow_bars must be an integer 8..1440", "is not a signal key", "cannot drive a role",
+                 "confirm_mode must be", "stop_sigma must be", "must be whole numbers"]
+        for ov, want in zip(cases, wants):
+            with self.subTest(ov=ov):
+                r = self.preview(csrf, **self.xau(**ov))
+                self.assertEqual(r.status_code, 400)
+                page = r.get_data(as_text=True)
+                self.assertIn(want, page)
+                self.assertNotIn('name="token"', page)
+                k = next(iter(ov))
+                self.assertIn(f'name="{k}" value="{ov[k].replace(chr(34), "&#34;")}"', page)   # the input is kept
+        self.assertEqual(self.helper.calls, [])
+        self.assertFalse(list((self.ct / "staging").iterdir()))
+
+    def test_an_artifact_role_the_bot_cannot_run_is_refused_by_the_loader_not_by_the_grade(self):
+        # an artifact whose direction is a journal-only signal: the preview shows the bot's error
+        cat = Path(self.tmp.name) / "cat"
+        shutil.copytree(CATALOG / "XAUUSDT-rng60-rev1", cat / "XAUUSDT-rng60-rev1")
+        f = cat / "XAUUSDT-rng60-rev1" / "strategy.toml"
+        f.write_text(f.read_text().replace('direction = "range_reversal_60m"', 'direction = "taker_flow_1m"'))
+        res, errors = deploy.build(self.xau(), deploy.account_rows(str(self.tok)),
+                                   deploy.signal_choices(self.qdb, STREAMS), deploy.taken_names(self.ct, self.units),
+                                   str(cat), STREAMS)
+        self.assertIsNone(res)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("cannot drive a role", errors[0])
+
+    def test_confirm_rebuilds_the_overrides_from_the_preview_not_from_the_confirm_post(self):
+        self.login()
+        csrf = self.csrf()
+        tok = self.token_of(self.preview(csrf, **self.xau(ov_strategy_entry_z="2.0")))
+        r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok, ov_strategy_entry_z="9.0",
+                                                           name="other-name"), base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(tomllib.loads((self.ct / "staging" / "xau-rng.toml").read_text())["strategy"]["entry_z"], 2.0)
+        self.assertFalse((self.ct / "staging" / "other-name.toml").exists())
+
+    def test_helper_refuses_unknown_strategy_keys(self):
+        good = dc.render(dc.get_template("XAUUSDT-rng60-rev1"), "bt-5m-demo", DEMO, ["XAUUSD"],
+                         dict(XAUUSD=dc.binance_signal("XAUUSDT")))
+        ctl.check_staged(good, "bt-5m-demo")
+        with self.assertRaises(ctl.Refused):
+            ctl.check_staged(good.replace("[strategy]\n", "[strategy]\nshadow = \"x\"\n"), "bt-5m-demo")
 
     def test_questdb_is_only_read(self):
         self.login()

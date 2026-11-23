@@ -240,9 +240,72 @@ class TestCatalog(unittest.TestCase):
 
     def test_deploy_gaps(self):
         sp = _spec(hold=5, roles=("direction",))
-        gaps, _ = D.gaps(sp, "BTCUSDT")
-        self.assertTrue(any("C06" in g for g in gaps))
-        self.assertTrue(any("hold 5" in g for g in gaps))
+        gaps, live = D.gaps(sp, "BTCUSDT")
+        # C06 (taker flow) cannot drive a role in the bot; a 5-bar hold is a bot key now, not a gap
+        self.assertTrue(any("C06" in g and "cannot drive a role" in g for g in gaps))
+        self.assertFalse(any("hold" in g for g in gaps))
+        self.assertTrue(any("hold 5 bars" in g for g in live))
+
+    def test_journal_only_signals_are_informational_gaps(self):
+        sp = _spec(hold=15, roles=("direction",))
+        sp["roles"]["direction"].update(key="C04", name="range_reversal_60m")
+        sp["journal"] = ["C11", "C05", "C02"]
+        gaps, live = D.gaps(sp, "XAUUSDT")
+        self.assertEqual(len(gaps), 2)
+        self.assertTrue(all("journal only" in g for g in gaps))
+        self.assertTrue(any("journal C02" in g for g in live))
+        self.assertTrue(any("direction C04" in g for g in live))
+
+    def _card(self, **kw):
+        sp = _spec(hold=15, roles=("direction", "confirm"))
+        sp["roles"]["direction"].update(key="C04", name="range_reversal_60m")
+        sp["roles"]["confirm"].update(key="C01", name="reversal_1m")
+        sp.update(entry_z=1.0, journal=["C11"], tradeable=True)
+        sp.update(kw)
+        gaps, live = D.gaps(sp, "XAUUSDT")
+        return dict(name="XAUUSDT-rng60-rev1", symbol="XAUUSDT", run_id="r1", created_utc="2026-11-22T18:40:07Z",
+                    prereg=dict(sha256="ab" * 32), data=dict(segments=dict(discovery=["a", "b"], validation=["c", "d"],
+                                                                           test=["e", "f"]),
+                                                             costs=dict(cfd=dict(symbol="XAUUSD"))),
+                    strategy=sp, verdict=dict(grade="NOT DEPLOYABLE", reasons=["x <= 0", "y"]),
+                    deployability=dict(bot_gaps=gaps, live_ok=live))
+
+    def test_artifact_text_is_a_loadable_monolith(self):
+        import tomllib
+        a = tomllib.loads(D.artifact(self._card()))
+        self.assertEqual(a["artifact"]["origin"], "research")
+        self.assertEqual((a["artifact"]["research_grade"], a["artifact"]["signal_feed"],
+                          a["artifact"]["suggested_symbol"]), ("NOT DEPLOYABLE", "binance:XAUUSDT", "XAUUSDT->XAUUSD"))
+        self.assertEqual(len(a["artifact"]["bot_gaps"]), 1)
+        st = a["strategy"]
+        self.assertEqual((st["direction"], st["confirm"], st["confirm_mode"], st["size"], st["hold_bars"],
+                          st["zwindow_bars"], st["stop_sigma"], st["entry_z"], st["journal"], st["warmup_hours"]),
+                         ("range_reversal_60m", "reversal_1m", "sign", "off", 15, 60, "parkinson", 1.0,
+                          ["depth_imbalance_1pct"], 3))
+        self.assertEqual(a["instance"], dict(timeframe="1m"))
+        for sec in ("risk", "kill", "data"):
+            self.assertIn(sec, a)
+        self.assertNotIn("account", D.artifact(self._card()).split("[strategy]")[1])
+        # no direction role: nothing to deploy
+        self.assertIsNone(D.artifact(self._card(roles=dict(), tradeable=False)))
+
+    def test_write_card_emits_the_artifact_and_regenerate_keeps_the_results(self):
+        src = pathlib.Path(__file__).resolve().parents[2] / "strategy_catalog" / "XAUUSDT-rng60-rev1" / "card.json"
+        orig = json.loads(src.read_text())
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            C.write_card(orig, root)
+            out = root / orig["name"]
+            self.assertTrue((out / "strategy.toml").exists())
+            self.assertFalse((out / "family_stub.toml").exists())
+            (out / "strategy.toml").unlink()
+            stale = dict(orig, deployability=dict(bot_gaps=["stale"], live_ok=[]))
+            (out / "card.json").write_text(json.dumps(stale, indent=1) + "\n")
+            self.assertEqual(C.regenerate(root), [orig["name"]])
+            after = json.loads((out / "card.json").read_text())
+            self.assertEqual(dict(after, deployability=None), dict(orig, deployability=None))   # results untouched
+            self.assertEqual(after["deployability"], orig["deployability"])
+            self.assertTrue((out / "strategy.toml").exists())
 
 
 class TestEndToEnd(unittest.TestCase):

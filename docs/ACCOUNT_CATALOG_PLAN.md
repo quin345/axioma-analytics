@@ -22,7 +22,7 @@ Status: approved in principle (2026-11-22). Owner decisions:
 - The collector takes its account id and token from the account store (the copy in ctrader_collector/).
 
 ## Phase 4: strategy catalog and deploy page
-- Catalog: strategy templates (timeframe, strategy, risk defaults) as TOML under deploy/catalog/.
+- Catalog: strategy templates (timeframe, strategy, risk defaults) as TOML under deploy/catalog/ (since feat/strategy-artifacts: strategy artifacts research/strategy_catalog/<name>/strategy.toml, docs/STRATEGY_ARTIFACTS.md).
 - Deploy form: strategy, signal source (Binance symbol, or a collected cTrader account and symbol),
   execution account (from the connected accounts), traded symbols (resolved by name on that account),
   instance name (unique, validated), host (demo or live).

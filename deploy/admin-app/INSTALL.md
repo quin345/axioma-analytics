@@ -121,8 +121,11 @@ Notes:
 
 ## Strategy catalog and deploy (after feat/catalog-deploy is merged; none of this has been run)
 
-/admin/catalog lists the strategy templates (deploy/catalog/*.toml); /admin/deploy?strategy=<id> builds an instance
-(name, execution account, symbols, a signal source per symbol), POST /admin/deploy/preview shows the exact TOML,
+/admin/catalog lists the strategy artifacts (research/strategy_catalog/<name>/strategy.toml: the five legacy bots and the
+research strategies, with research grade and bot gaps as information only); /admin/deploy?strategy=<name> builds an instance
+(and may override any [strategy] / [risk] / [kill] parameter, validated with the bot's loader)
+(name, execution account, symbols, a signal source per symbol), POST /admin/deploy/preview shows the exact TOML and a
+parameter table (artifact value / deployed value),
 and POST /admin/deploy/confirm stages it as ctrader_autotrade/staging/<name>.toml and runs
 `sudo -n /usr/local/sbin/autotrade-ctl deploy <name>`. The helper validates the staged file (structure, then
 `autotrade --config <root-owned copy> check`), writes ctrader_autotrade/config.<name>.toml and
@@ -165,3 +168,21 @@ Notes:
 - A deploy log line goes to /var/log/axioma/autotrade-ctl.log (action=deploy instance=<name> outcome=...).
 - After a deploy the main checkout has an untracked ctrader_autotrade/config.<name>.toml: commit it (git add) so
   the instance's config is versioned like the others.
+
+### After feat/strategy-artifacts is merged (artifact catalog, parameter overrides)
+
+```bash
+cd /root/axioma-analytics
+# 1. the helper now also checks that [strategy] holds only known keys: re-install the root-owned copy
+install -o root -g root -m 0755 ctrader_autotrade/ops/autotrade_ctl.py /usr/local/sbin/autotrade-ctl
+/usr/local/sbin/autotrade-ctl deploy nothing-here; echo "exit $?"    # expect one "refused: ..." line, exit 1
+# 2. the admin app loads the new catalog, pages and the bot's config module (stdlib only)
+systemctl restart axioma-admin.service
+# 3. check: /admin/catalog lists 5 legacy + 3 research artifacts; /admin/deploy?strategy=poc_reversion_4h-5m shows the
+#    parameter table; preview a deploy without changing anything: "0 changed from the artifact"
+```
+
+The templates deploy/catalog/*.toml moved to research/strategy_catalog/<name>/strategy.toml (same values; a legacy
+artifact renders the same config as before). Nothing else on this machine changes: no running bot is restarted, no
+sudoers or nginx change. The bot code of phase A (the role keys) takes effect for an instance only when it sets one of
+them and is restarted.

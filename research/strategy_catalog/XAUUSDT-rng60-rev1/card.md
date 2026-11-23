@@ -65,10 +65,12 @@ hold 15 bars, entry_z 1.0 (chosen on discovery), z over 60 bars, stop 4.0 x sigm
 
 ## Deployability
 
-* needs bot work: direction C04 range_reversal_60m: bot role is hard-wired to another signal; feature computable from bars today
-* needs bot work: confirm C01 reversal_1m: bot role is hard-wired to another signal; feature computable from bars today
-* needs bot work: hold 15 bars: the bot exits after one bar (min-hold setting needed, EXECUTION_PLAYBOOK lever 2)
-* live today: signal feed: [data] source questdb_binance with binance_symbols XAUUSD = XAUUSDT exists (ax15m-bn)
+* bot gap (information, not a gate): journal C11 depth_imbalance_1pct: journal only, logged as null in the bot's journal (needs the +-1 % bookDepth notional; the bot reads top of book only)
+* live today: direction C04 range_reversal_60m: computed live from the bot's 1-minute bars
+* live today: confirm C01 reversal_1m: computed live from the bot's 1-minute bars
+* live today: hold 15 bars, z-window 60 bars, Parkinson stop: bot keys hold_bars, zwindow_bars, stop_sigma
+* live today: signal feed: Binance XAUUSDT as a [signal] source (deploy form: Binance source)
+* live today: input: the bot's 1-minute bars are built from 10 s mid buckets, the research used trade klines (docs/STRATEGY_ARTIFACTS.md, Input differences: range_reversal_60m differs most)
 
 ## Costs
 

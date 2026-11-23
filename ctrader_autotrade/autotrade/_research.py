@@ -57,3 +57,24 @@ def _import_research():
 
 analytics, export_flat = _import_webapp()
 clean, features, hypotheses, screen, timeframe = _import_research()
+_FACTORY = None
+
+
+def factory():
+    """(features, backtest) of research/strategy_factory, imported on first use only (an instance whose strategy
+    roles use the 1-minute factory signals; autotrade/roles.py). The package __init__ inserts research/ at
+    sys.path[0] for its sibling packages; sys.path is restored right after the import, so research/config.py can
+    never shadow webapp/config or the bot's modules. Only stdlib, numpy and pandas are imported at module level
+    (features._profile imports binance5m lazily: the POC feature is not used by the bot)."""
+    global _FACTORY
+    if _FACTORY is None:
+        saved_path = list(sys.path)
+        if str(REPO) not in sys.path:
+            sys.path.append(str(REPO))
+        try:
+            feats = importlib.import_module("research.strategy_factory.features")
+            backtest = importlib.import_module("research.strategy_factory.backtest")
+        finally:
+            sys.path[:] = saved_path
+        _FACTORY = (feats, backtest)
+    return _FACTORY

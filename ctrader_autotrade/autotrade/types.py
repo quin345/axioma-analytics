@@ -139,6 +139,14 @@ class FeatureRow:
     spread_median_48: float
     approx_share: float
     events_z_live_only: bool
+    # strategy roles (autotrade/roles.py): filled only on an instance whose roles need more than the fields above
+    # (None otherwise; the strategy then reads z_poc / z_range / events_z as before)
+    z_dir: Optional[float] = None        # z of the direction signal
+    z_confirm: Optional[float] = None    # z of the confirm signal
+    z_size: Optional[float] = None       # z of the size signal (size = signal key)
+    z_filter: Optional[float] = None     # z of the filter signal
+    sigma_park: Optional[float] = None   # stop_sigma = "parkinson": median per-bar Parkinson sigma of the last 12 bars
+    roles: Optional[dict] = None         # journal payload (signals.roles_json): values, z and unavailable reasons
 
 
 @dataclass(frozen=True)

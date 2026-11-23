@@ -3,6 +3,15 @@
 Price integers are Open API units (1/100000 of a price unit). Bar-level volatility is the
 research `realised_vol_pct` (annualised percent of 10 s mid returns). Slot length and the per-slot
 volatility scaling come from the instance timeframe (autotrade/timeframe.py; settings.instance_timeframe).
+
+Strategy roles (autotrade/roles.py): without role keys the direction is z_poc, the confirm z_range (gate when
+confirm_range = "sign"), the size events_z and every position is time-exited one bar later unless a same-side
+signal rolls it over. With roles the same rules read FeatureRow.z_dir / z_confirm / z_size / z_filter, and with
+hold_bars > 1 they follow research/strategy_factory backtest.simulate: a same-side signal while holding = rollover
+(exit at now + hold_bars bars), an opposite signal = flip (at any bar), otherwise the position is held until its
+exit time (PositionView.exit_at_ms) and then time-exited; a gated / missing signal never rolls over or flips.
+stop_sigma = "parkinson" sizes the stop from FeatureRow.sigma_park (the factory's per-bar sigma) instead of
+realised_vol_pct.
 """
 from __future__ import annotations
 
@@ -10,6 +19,7 @@ import math
 import statistics
 from typing import Optional, Sequence
 
+from . import roles as _roles
 from . import timeframe as _tf
 from .timeframe import TF_5M, BotTimeframe
 from .types import (ExecMode, FeatureRow, Intent, IntentKind, PositionView, Quote, Side,
@@ -47,23 +57,37 @@ def signal_side(feature: Optional[FeatureRow], settings) -> tuple[Optional[Side]
     """(side, reason). side None means no signal; reason says why."""
     if feature is None:
         return None, "no_feature"
-    z = feature.z_poc
+    r = _roles.of(settings)
+    z = direction_z(feature, r)
     if not _finite(z):
         return None, "nan_z"
     if not abs(z) > settings.entry_z:
         return None, "no_signal"
     s = _sign(z)
-    if settings.confirm_range == "sign":
-        zr = feature.z_range
+    if r.confirm_mode == "sign":
+        zr = feature.z_range if r.legacy_features else feature.z_confirm
         if not _finite(zr) or _sign(zr) != s:
-            return None, "range_confirm"
+            return None, "range_confirm" if r.legacy_features else "confirm"
+    if r.filter is not None and _finite(feature.z_filter) and feature.z_filter > r.filter_z:
+        return None, "filter"
     return (Side.BUY if s > 0 else Side.SELL), "signal"
 
 
+def direction_z(feature: Optional[FeatureRow], r) -> Optional[float]:
+    """The z of the direction role (z_poc without role keys)."""
+    if feature is None:
+        return None
+    return feature.z_poc if r.legacy_features else feature.z_dir
+
+
 def size_mult(feature: Optional[FeatureRow], settings) -> float:
-    if feature is None or not _finite(feature.events_z):
+    r = _roles.of(settings)
+    if feature is None or r.size == "off":
         return 1.0
-    return 0.5 if feature.events_z > settings.vol_shrink_z else 1.0
+    z = feature.events_z if r.size == "events_z" else feature.z_size
+    if not _finite(z):
+        return 1.0
+    return 0.5 if z > settings.vol_shrink_z else 1.0
 
 
 def sigma_bar(recent_vol: Optional[Sequence[float]], tf: BotTimeframe = TF_5M) -> Optional[float]:
@@ -92,14 +116,19 @@ def _broker_min_distance(spec: SymbolSpec, mid: float) -> float:
 
 
 def stop_distance(quote: Quote, spec: SymbolSpec, settings,
-                  recent_vol: Optional[Sequence[float]] = None) -> int:
+                  recent_vol: Optional[Sequence[float]] = None, sigma_park: Optional[float] = None) -> int:
     """Protective stop distance in price ints: max(stop_k*sigma_bar*mid, 3*spread, broker min).
 
     Fallback when there is no usable vol history: 60 bp of mid in place of the vol term.
     The vol term is capped at 200 bp of mid. The result is never below 1.
+    stop_sigma = "parkinson": sigma_bar is sigma_park (relative, per bar; strategy_factory backtest.sigma_bar),
+    fallback when it is missing or not > 0.
     """
     mid = (quote.bid + quote.ask) / 2.0
-    sb = sigma_bar(recent_vol, _tf.of(settings))
+    if _roles.of(settings).stop_sigma == "parkinson":
+        sb = sigma_park if _finite(sigma_park) and sigma_park > 0 else None
+    else:
+        sb = sigma_bar(recent_vol, _tf.of(settings))
     if sb is None:
         vol_term = FALLBACK_STOP_BP / 1e4 * mid
     else:
@@ -134,10 +163,12 @@ def decide(feature: Optional[FeatureRow], quote: Optional[Quote], position: Opti
     """
     sid = spec.symbol_id
     sig = signal_id(sid, slot_end_ms)
+    r = _roles.of(settings)
     side, why = signal_side(feature, settings)
     mult = size_mult(feature, settings)
 
-    z = feature.z_poc if feature is not None and _finite(feature.z_poc) else None
+    zd = direction_z(feature, r)
+    z = zd if _finite(zd) else None
 
     def mk(kind, s=None, reason="", **kw):
         return Intent(kind, sid, s, kw.get("size_mult", 1.0), kw.get("limit_price"),
@@ -153,13 +184,26 @@ def decide(feature: Optional[FeatureRow], quote: Optional[Quote], position: Opti
             expiry = now_ms + settings.limit_ttl_s * 1000
         return mk(kind, side, "flip" if kind is IntentKind.FLIP else "enter",
                   size_mult=mult, limit_price=limit, expiry_ms=expiry,
-                  stop_rel=stop_distance(quote, spec, settings, recent_vol))
+                  stop_rel=stop_distance(quote, spec, settings, recent_vol,
+                                         feature.sigma_park if feature is not None else None))
 
     if side is not None and not approx_ok:
         side, why = None, gate_reason
 
     if position is None:
         return entry(IntentKind.ENTER) if side is not None else mk(IntentKind.NONE, reason=why)
+
+    if r.hold_bars > 1:
+        # research/strategy_factory backtest.simulate: rollover on a same-side signal, flip on an opposite one,
+        # otherwise hold until the scheduled exit (exit_at_ms = entry / last rollover slot_end + hold_bars bars)
+        due = now_ms >= position.exit_at_ms
+        if side is None:
+            return mk(IntentKind.EXIT, reason=why) if due else mk(IntentKind.NONE, reason="not_due")
+        if side is position.side:
+            if settings.rollover_same_side:
+                return mk(IntentKind.HOLD, side, "rollover")
+            return mk(IntentKind.EXIT, reason="no_rollover") if due else mk(IntentKind.NONE, reason="not_due")
+        return entry(IntentKind.FLIP)
 
     if side is None:  # no (trusted) signal: time exit
         return mk(IntentKind.EXIT, reason=why)

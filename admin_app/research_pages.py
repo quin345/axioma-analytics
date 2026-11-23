@@ -1,5 +1,5 @@
 """Read-only pages of the research strategy catalog (research/strategy_catalog/, written by the 1-minute strategy
-factory). Nothing here writes, deploys or runs anything; deployment goes through the family registry / deploy page.
+factory). Nothing here writes, deploys or runs anything; deploying an artifact (strategy.toml) is the deploy page.
 Names are matched against the folder pattern and resolved inside the catalog dir only."""
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ def _page(body: str) -> str:
 
 LIST_HTML = _page("""<h1>Research strategy catalog</h1>
 <p>Research runs of the 1-minute strategy factory under pre-registration sf1m-v1.1. A strategy becomes deployable
-only with grade DEPLOYABLE and no bot gaps; deployment still goes through the family registry / deploy page. This page
-is read-only.</p>
+only with grade DEPLOYABLE; the grade and the bot gaps are the research outcome, shown to inform you: every strategy
+is an artifact (strategy.toml) you can deploy at your own discretion on the artifacts page. This page is read-only.</p>
 <table border="1" cellpadding="5"><tr><th>Name</th><th>Symbol</th><th>Run</th><th>Grade</th><th>Primary cost path</th>
 <th>Test trades</th><th>Test net bp/trade</th><th>Top 3 (role)</th><th>Bot gaps</th></tr>
 {% for r in rows %}<tr><td><a href="/admin/research/{{ r.name }}">{{ r.name }}</a></td><td>{{ r.symbol }}</td>
@@ -33,10 +33,10 @@ is read-only.</p>
 <td style="{{ r.style }}"><b>{{ r.grade }}</b></td><td>{{ r.primary_path }}</td><td>{{ r.test_trades }}</td>
 <td>{{ r.net }}</td><td>{{ r.top3 }}</td><td>{{ r.bot_gaps }}</td></tr>{% endfor %}</table>
 {% if not rows %}<p>No strategies in the catalog.</p>{% endif %}
-<p><a href="/admin/catalog">Strategy catalog (deploy)</a> | <a href="/admin/">Dashboard</a></p>""")
+<p><a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/">Dashboard</a></p>""")
 
 DETAIL_HTML = _page("""<h1>{{ name }}</h1>
-<p><b style="{{ style }}">{{ grade }}</b> - read-only research card. Deployment goes through the family registry / deploy page.</p>
+<p><b style="{{ style }}">{{ grade }}</b> - read-only research card. <a href="/admin/deploy?strategy={{ name }}">Deploy this artifact...</a> (your decision; the grade does not block it).</p>
 <h2>Run</h2>
 <table border="1" cellpadding="4">{% for k, v in run %}<tr><th align="left">{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
 <h2>Data window</h2>
@@ -44,7 +44,7 @@ DETAIL_HTML = _page("""<h1>{{ name }}</h1>
 <h2>Verdict</h2>
 <p><b style="{{ style }}">{{ grade }}</b> (primary path {{ primary_path }})</p>
 <ul>{% for x in reasons %}<li>{{ x }}</li>{% endfor %}</ul>
-<h2>Bot gaps ({{ gaps|length }})</h2>
+<h2>Bot gaps ({{ gaps|length }}, information only)</h2>
 {% if gaps %}<ul>{% for g in gaps %}<li>{{ g }}</li>{% endfor %}</ul>{% else %}<p>None.</p>{% endif %}
 <h2>Top 3 and roles</h2>
 <table border="1" cellpadding="4"><tr><th>Rank</th><th>Key</th><th>Name</th><th>Role</th><th>Feature</th><th>Horizon</th>
@@ -66,7 +66,7 @@ DETAIL_HTML = _page("""<h1>{{ name }}</h1>
 {% for h in hyps %}<tr><td>{{ h.key }}</td><td>{{ h.name }}</td><td>{{ h.family }}</td><td>{{ h.tier }}</td><td>{{ h.status }}</td>
 <td>{{ h.h }}</td><td>{{ h.disc }}</td><td>{{ h.val }}</td><td>{{ h.test }}</td><td>{{ h.q }}</td><td>{{ h.passed }}</td></tr>{% endfor %}</table>
 {% if extra %}<h2>Other fields</h2><pre>{{ extra }}</pre>{% endif %}
-<h2>family_stub.toml</h2>
+<h2>strategy.toml (the deploy artifact)</h2>
 {% if stub is none %}<p>Not present.</p>{% else %}<pre>{{ stub }}</pre>{% endif %}
 <p><a href="/admin/research">Back to the research catalog</a> | <a href="/admin/">Dashboard</a></p>""")
 
@@ -138,7 +138,7 @@ def load_card(root: str, name: str):
     if not isinstance(card, dict):
         return None
     try:
-        with open(os.path.join(d, "family_stub.toml"), encoding="utf-8") as f:
+        with open(os.path.join(d, "strategy.toml"), encoding="utf-8") as f:
             stub = f.read()
     except OSError:
         stub = None

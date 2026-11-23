@@ -17,9 +17,19 @@ research functions get tf=research TF_1M, so live == research for each timeframe
 events_z uses live bars only: a bar counted non-live (`live=False`, default
 `approx_share >= 1`) contributes NaN events. `events_z_live_only` is True when every bar in the
 events_z window (the last 48 slots) is live (missing slots are not approximations).
+
+Strategy roles (autotrade/roles.py): an instance whose roles need more than the fields above gets FeatureRow.z_dir /
+z_confirm / z_size / z_filter / sigma_park / roles on top of them. Pipeline keys (the timeframe's poc / range) come
+from the same research frame (z over zwindow_bars with research _rolling_z when it differs from the timeframe's);
+the 1-minute strategy-factory keys from research/strategy_factory/features.build run on the held bars
+(close = mid_close, high = mid_high, low = mid_low of the bot's 1m bar; has_data = 0 and missing slots are NaN rows of
+the minute grid, as the factory's reindexed klines) and z = strategy_factory rz(feature, zwindow_bars,
+zwindow_bars // 4); keys the bot cannot compute are journalled as null with the reason. sigma_park (stop_sigma =
+"parkinson") is strategy_factory backtest.sigma_bar of the bars' Parkinson vol (median of 12 bars, >= 6 valid).
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import deque
 from datetime import timedelta
@@ -28,6 +38,8 @@ from typing import Iterable, Optional
 import numpy as np
 import pandas as pd
 
+from . import _research
+from . import roles as _roles
 from ._research import features as _feat
 from ._research import hypotheses as _hyp
 from .timeframe import TF_5M, BotTimeframe
@@ -55,9 +67,12 @@ class _Symbol:
 
 
 class FeatureEngine:
-    def __init__(self, history: Optional[int] = None, tf: BotTimeframe = TF_5M):
+    def __init__(self, history: Optional[int] = None, tf: BotTimeframe = TF_5M, roles=None):
         self.tf = tf
-        self.history = tf.history_bars if history is None else history
+        # roles that need only the legacy fields are not computed again (the pre-roles engine, unchanged)
+        self.roles = roles if roles is not None and not roles.legacy_features else None
+        base = tf.history_bars if self.roles is None else self.roles.history_bars(tf)
+        self.history = base if history is None else history
         self._s: dict[int, _Symbol] = {}
 
     @staticmethod
@@ -166,7 +181,7 @@ class FeatureEngine:
         cutoff = pd.Timestamp(bar.slot_end) - tf.zwindow * pd.Timedelta(minutes=tf.slot_minutes)
         live_only = all(live for b, live in items
                         if pd.Timestamp(b.slot_end) > cutoff and b.has_data)
-        return FeatureRow(
+        row = FeatureRow(
             symbol_id=symbol_id, slot_end=bar.slot_end,
             poc_dist_240=float(last[tf.poc_col]), range_pos_12=float(last["range_pos_12"]),
             events_z=float(last["events_z"]),
@@ -174,3 +189,71 @@ class FeatureEngine:
             sig_range=float(last[f"hyp_{tf.range_key}"]), z_range=float(last["z_range"]),
             realised_vol_pct=bar.realised_vol_pct, spread_median_48=self._spread_median(st, tf.zwindow),
             approx_share=bar.approx_share, events_z_live_only=bool(live_only))
+        if self.roles is None:
+            return row
+        return dataclasses.replace(row, **self.role_fields(f, items, self.roles, tf))
+
+    @staticmethod
+    def factory_frame(items) -> pd.DataFrame:
+        """research/strategy_factory/features.build on (Bar, live) items of 1-minute bars: bucket m = slot_end
+        minute - 1 (bar close T = (m + 1) min), a gap-free minute grid, close / high / low = the bar's mid close /
+        high / low (NaN for has_data = 0 bars and missing slots); volume, taker-buy volume and count are NaN (the
+        features that read them are journal-unavailable, roles.py)."""
+        feats, _ = _research.factory()
+        ms, close, high, low = [], [], [], []
+        for b, _live in items:
+            ms.append(int(pd.Timestamp(b.slot_end).timestamp()) // 60 - 1)
+            ok = bool(b.has_data)
+            close.append(b.mid_close if ok else NAN)
+            high.append(b.mid_high if ok else NAN)
+            low.append(b.mid_low if ok else NAN)
+        grid = np.arange(ms[0], ms[-1] + 1, dtype="int64")
+        kl = pd.DataFrame(dict(open=close, high=high, low=low, close=close, volume=NAN, tbv=NAN, count=NAN),
+                          index=pd.Index(ms, dtype="int64")).reindex(grid).astype(float)
+        return feats.build(dict(m=grid, kl=kl), "bot", horizons=(), with_poc=False)
+
+    @staticmethod
+    def role_fields(f: pd.DataFrame, items, roles, tf: BotTimeframe = TF_5M) -> dict:
+        """FeatureRow role fields at the last bar. f: the research_features frame of the same items."""
+        last = f.iloc[-1]
+        fac = None
+        vals: dict = {}
+        for key in roles.computed_keys():
+            d = _roles.signal_def(key, tf)
+            if d.kind == "unavailable":
+                vals[key] = dict(v=None, z=None, unavailable=d.reason)
+                continue
+            if d.kind == "events_z":
+                v = z = float(last["events_z"])
+            elif d.kind == "pipeline":
+                s = f[f"hyp_{key}"].astype(float)
+                v = float(s.iloc[-1])
+                if roles.zwindow == tf.zwindow:
+                    z = float(last["z_" + _roles.pipeline_keys(tf)[key]])
+                else:
+                    z = float(_feat._rolling_z(s, roles.zwindow).iloc[-1])
+            else:
+                if fac is None:
+                    fac = FeatureEngine.factory_frame(items)
+                feats, _ = _research.factory()
+                s = fac[d.column].astype(float)
+                v = float(s.iloc[-1])
+                z = float(feats.rz(s, roles.zwindow, roles.min_periods).iloc[-1])
+            vals[key] = dict(v=v, z=z)
+        out = dict(z_dir=vals[roles.direction]["z"], z_confirm=vals[roles.confirm]["z"])
+        if roles.size not in _roles.SIZE_SPECIAL:
+            out["z_size"] = vals[roles.size]["z"]
+        if roles.filter is not None:
+            out["z_filter"] = vals[roles.filter]["z"]
+        payload = {role: dict(key=k, **vals[k]) for role, k in roles.role_keys().items()}
+        if roles.journal:
+            payload["journal"] = {k: vals[k] for k in roles.journal}
+        if roles.stop_sigma == "parkinson":
+            if fac is None:
+                fac = FeatureEngine.factory_frame(items)
+            _, bt = _research.factory()
+            sp = float(bt.sigma_bar(fac["park"].to_numpy(float), _roles.PARK_BARS, _roles.PARK_MIN_BARS)[-1])
+            out["sigma_park"] = sp
+            payload["sigma_park"] = sp
+        out["roles"] = payload
+        return out

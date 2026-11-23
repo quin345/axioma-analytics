@@ -41,6 +41,7 @@ from twisted.internet.defer import inlineCallbacks
 
 from ctrader_open_api.messages import OpenApiMessages_pb2 as oa
 
+from . import roles as _roles
 from . import timeframe as _tf
 from .bars import BarBuilder, Bucketiser, replay_bars, retain_ms
 from .book import Stamper
@@ -100,6 +101,28 @@ def _finite(x) -> bool:
     return x is not None and not math.isnan(x) and not math.isinf(x)
 
 
+def _jnum(x):
+    """A float for the journal: NaN / inf / None -> None."""
+    return float(x) if _finite(x) else None
+
+
+def _jclean(o):
+    """roles payload for JSON: non-finite floats -> null."""
+    if isinstance(o, dict):
+        return dict((k, _jclean(v)) for k, v in o.items())
+    if isinstance(o, float):
+        return _jnum(o)
+    return o
+
+
+def _f(x) -> float:
+    return x if _finite(x) else NAN
+
+
+def _fmt(x) -> str:
+    return "nan" if not _finite(x) else f"{x:.4g}"
+
+
 class AccountGuardError(RefusedError):
     """This instance must not trade on this account (NETTED account shared with another bot)."""
 
@@ -111,19 +134,24 @@ class Bot:
                  kql=None, shadow=None):
         self.settings = dataclasses.replace(settings, exec=exec_mode.value)
         self.tf = tf = _tf.of(self.settings)
+        # strategy roles (roles.py): without role keys exactly the pre-roles bot; the history covers the longest
+        # window the configured signals read (roles.history_bars, = tf.history_bars without roles)
+        self.roles = _roles.of(self.settings)
         self.slot_ms = tf.slot_ms
         self.repair_slots = tf.repair_slots
         if history_slots is None:
-            history_slots = tf.history_bars
+            history_slots = self.roles.history_bars(tf)
         self.mode, self.exec_mode = mode, exec_mode
         self.clock = clock
         self.hours = hours
         self.history_slots = history_slots
         self.journal = journal or Journal.from_settings(self.settings)
         self.journal.use_daily_reset(self.settings)
+        if not self.roles.legacy:
+            self.journal.enable_roles()
         self.session = Session(self.settings, transport, clock)
         self.risk = RiskManager(self.settings)
-        self.engine = engine or FeatureEngine(tf=tf)
+        self.engine = engine or FeatureEngine(tf=tf, roles=self.roles)
         if self.engine.tf is not tf:
             raise ValueError(f"FeatureEngine timeframe {self.engine.tf.key} != instance {tf.key}")
         self.stamper = Stamper()
@@ -952,7 +980,7 @@ class Bot:
                 decision, reason = self._handle(intent, spec, q, now)
             elif busy:
                 reason = f"busy:{self.om.state_of(sid).value}"
-            elif position is not None and position.exit_at_ms > now:
+            elif position is not None and position.exit_at_ms > now and self.roles.hold_bars == 1:
                 decision, reason = "hold", "not_due"
             else:
                 intent = decide(row, q, position, spec, self.settings, now, slot_end_ms,
@@ -971,6 +999,8 @@ class Bot:
                     else:
                         intent = dataclasses.replace(intent, size_mult=mult)
                 decision, reason = self._handle(intent, spec, q, now)
+                if self.roles.hold_bars > 1 and position is not None and intent.kind is IntentKind.NONE:
+                    decision = "hold"        # hold_bars > 1: held until the scheduled exit (reason not_due)
 
         shadow_side, _ = signal_side(row, self.settings)
         taker_entry = None
@@ -979,17 +1009,25 @@ class Bot:
             lim = q.bid if shadow_side is Side.BUY else q.ask
             self._shadows[sid] = _Shadow(sig, shadow_side, q, lim,
                                          now + self.settings.limit_ttl_s * 1000)
+        extra = {}
+        if row.roles is not None:       # strategy roles: the role z values and the journalled signals
+            extra = dict(z_dir=_jnum(row.z_dir), z_confirm=_jnum(row.z_confirm),
+                         roles_json=json.dumps(_jclean(row.roles), sort_keys=True))
         self.journal.record_signal(
             sig, ts_ms=now, symbol_id=sid, slot_end_ms=slot_end_ms, z_poc=row.z_poc, z_range=row.z_range,
             events_z=row.events_z, spread=None if q is None else (q.ask - q.bid) / PRICE_SCALE,
             approx_share=row.approx_share, decision=decision, reason=reason, taker_entry=taker_entry,
             **({} if q is None else {"bid": q.bid / PRICE_SCALE, "ask": q.ask / PRICE_SCALE, "quote_ms": q.ts_ms,
-                                     "quote_age_ms": now - q.ts_ms}))
+                                     "quote_age_ms": now - q.ts_ms}), **extra)
         spread_bp = NAN if q is None else (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 1e4
         log.info("slot %s %s mid=%.5g z_poc=%.2f z_range=%.2f events_z=%.2f spread_bp=%.2f approx=%.2f "
                  "data=%s -> %s (%s)", slot_dt.strftime("%H:%M"), spec.name, bar.mid_close, row.z_poc, row.z_range,
                  row.events_z, spread_bp, row.approx_share,
                  (gate or self.data_tag) if self.kql_mode else "ctrader", decision, reason or "-")
+        if row.roles is not None:
+            log.info("slot %s %s roles: %s=%s z_dir=%.2f %s=%s z_confirm=%.2f", slot_dt.strftime("%H:%M"), spec.name,
+                     self.roles.direction, _fmt(row.roles["direction"]["v"]), _f(row.z_dir), self.roles.confirm,
+                     _fmt(row.roles["confirm"]["v"]), _f(row.z_confirm))
 
     def _handle(self, intent: Intent, spec, q, now: int) -> tuple[str, str]:
         self.om.handle(intent, spec, q, now)
