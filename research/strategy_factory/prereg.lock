@@ -1,0 +1,9 @@
+{
+  "version": "sf1m-v1.1",
+  "date": "2026-11-22",
+  "sha256": "83e3f7e2e91bacd6f3b8e0267f1e04a7099182c7fb8c55724861099c37582532",
+  "files": [
+    "registry.py",
+    "PREREGISTRATION.md"
+  ]
+}

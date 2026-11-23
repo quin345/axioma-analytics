@@ -5,6 +5,26 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-22
 
+### Research catalog visible in the admin app, read-only (branch `research/strategy-factory-1m`)
+- New `admin_app/research_pages.py` and two login-protected GET routes in `admin_app/app.py`: `/admin/research` (table of index.json: grade colour, primary cost path, test trades and net bp, top 3 with roles, bot gaps) and `/admin/research/<name>` (run, data window, pre-registration hash, verdict, bot gaps, top 3, parameters, backtest incl. 90% CI for both cost paths, 20 hypotheses, unknown keys as JSON, family_stub.toml). Dashboard links to it. No write route, no deploy button; deployment still goes through the family registry / deploy page.
+- `<name>` must match the folder pattern and resolve inside the catalog dir (config key `research_dir`, default `research/strategy_catalog`), else 404. Additive: `deploy*.py` untouched so `feat/poc-family-deploy` merges cleanly. Tests: `admin_app/tests/test_research.py`.
+
+### 1-minute strategy factory, phase 2: three real runs, all NOT DEPLOYABLE (branch `research/strategy-factory-1m`)
+- Runs under lock sf1m-v1.1 (sha256 83e3f7e2e91b, verified by each run), one run per symbol, no reruns, no code changes. 233 s to 262 s each; the catalog index is rebuilt from the card folders, so the two concurrent runs could not lose a card.
+- XAUUSDT-rng60-rev1: direction C04 range_reversal_60m (h 15), confirm C01 reversal_1m, journal C11. entry_z 1.0. Test, CFD path: 3161 trades, gross +0.55 / net -1.16 bp per trade (90% lower bound -1.43); validation net -1.03. NOT DEPLOYABLE.
+- BTCUSDT-rev1-rng60: direction C01 reversal_1m (h 15), confirm C04, journal C05. entry_z 2.5. Test, CFD path: 1304 trades, gross +1.10 / net -0.33 bp (lower bound -1.00); validation net -1.16. NOT DEPLOYABLE.
+- ETHUSDT-rev1-rng60: direction C01, confirm C04, journal C05. entry_z 2.5. Test, Binance path (primary): 1295 trades, gross +1.37 / net -8.11 bp (lower bound -8.86); CFD path -17.68 bp. NOT DEPLOYABLE.
+- Finding: the block IC (0.09 to 0.33 for the reversal / range / POC family, same sign in discovery, validation and test) is large, but the gross edge of the 15-bar trade is only +0.3 to +1.4 bp, below any cost path. IC significance does not translate into a tradable edge at 1 minute. Collector (L01-L03) and BTCUSDT X01/X02 hypotheses stayed insufficient_sample.
+- Catalog entries: `research/strategy_catalog/{XAUUSDT-rng60-rev1,BTCUSDT-rev1-rng60,ETHUSDT-rev1-rng60}`.
+
+### 1-minute strategy factory, phase 1: pre-registration, framework, data inventory (branch `research/strategy-factory-1m`)
+- Owner request: per symbol (XAUUSDT, ETHUSDT, BTCUSDT) 20 hypotheses on 1-minute bars, top 3, a strategy named `SYMBOL-strat-name`, a catalog visible to the deployment side.
+- Pre-registration committed before any outcome: `research/strategy_factory/registry.py` + `PREREGISTRATION.md`, lock `prereg.lock` (sf1m-v1, then amendment sf1m-v1.1 at 18:30 UTC before any run: the forward window from 2026-11-20 is sealed for the archive and CFD-tick tiers and the backtest only, because the collector tiers exist only there). 15 shared core hypotheses, 3 collector L1/L2, 2 symbol-specific (cTrader cross-venue for XAUUSDT / BTCUSDT, BTC cross-asset for ETHUSDT).
+- Protocol: fixed split discovery 2025-12-11..2026-07-31 / validation 08-02..09-30 / test 10-02..11-19; minimum 40/15/15 valid days (70 on their own split for late tiers); partial block IC with day clusters + HAC; Simes + BH q 0.10; validation veto; best direction survivor first; NO EDGE rule; roles direction / confirm / filter / size; costs Binance taker 4.5 bp per side and icmarketssc CFD (XAUUSD from ct_tick, BTCUSD 0.84 bp, ETHUSD 17.6 bp from the journals).
+- Framework `research/strategy_factory/` (reuses binance_wide.archive / stats, common.fabric, binance5m.bars), CLI `python -m research.strategy_factory run --symbol S [--dry-run]`, 22 tests on synthetic data; empty catalog `research/strategy_catalog/INDEX.md`. Dry runs on one day for each symbol: machinery only, no IC computed.
+- Data finding: collector L1/L2 history is 1-2 days (Fabric `market.bn_*` from 2026-11-20/21) and the BTCUSD CFD depth about 2.5 days, so L01-L03 and BTCUSDT X01/X02 are refused until about 2027-01-30. Archive history (klines, index, premium, bookDepth, metrics) and XAUUSD ct_tick cover 2025-12-11..2026-11-19. ETHUSDT has no cTrader stream; ETHUSD costs about 17.6 bp per round trip in the journals. Details: `docs/STRATEGY_FACTORY_DATA.md`.
+- SYSTEM_MAP: added ax15m-bn (deployed 11:44 via the admin page, Binance XAUUSDT -> XAUUSD, 15m) and the 48449283 collectors, which were running but not listed.
+
 ### Strategy catalog and deploy page; per-account tokens live
 - Per-account token store migrated (07:35 UTC): `/etc/axioma/tokens/accounts/48664595.json` (demo, login 10112539) and `48449283.json` (live, login 6176637). The account-listing call worked against the real cTrader server. One daily `token-refresh-accounts.timer` replaces the two per-consumer timers (disabled).
 - All seven bots now run the stop-mode code. The last one, ax1m-bn, was restarted flat at 07:59:22 UTC.
