@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 06:00 UTC
+Last updated: 2026-11-23 09:00 UTC
 
 ---
 
@@ -64,7 +64,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m, ax15m, ax30m, ax1h | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 | every 5 min | `python -m tools.trade_warehouse sync`: all journals → QuestDB `at_*` and Fabric `trading.*` (`TW_FABRIC=0` turns Fabric off) | `/etc/cron.d/axioma-trade-warehouse` = `deploy/axioma-trade-warehouse.cron` |
 | Monday 06:00 | `python -m tools.trade_warehouse scorecard --source fabric` → `/var/log/axioma/execution-scorecard.log` | same file |
-| 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc 48664595 XAUUSD (its collector env file; read-only Open API, one connection) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
+| 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc 48449283 XAUUSD (live host; its collector env file for app credentials, access token from the account store; read-only Open API, one connection; runs as root) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
 | 00:00 daily + up to 1 h random delay | `token-refresh-accounts.timer` (user axioma): `python -m token_refresh --accounts` refreshes every `/etc/axioma/tokens/accounts/<id>.json` pair with less than 72 h left (`admin_app/account_tokens.py` `THRESHOLD_S`, raised from 24 h on `fix/collector-token-store`: runs can be 25 h apart) | `/etc/systemd/system/token-refresh-accounts.timer` = `deploy/token-refresh-accounts.timer` |
 
 ## 4. Data stores
@@ -79,7 +79,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
 | Strategy catalog | `research/strategy_catalog/` (committed): **every strategy artifact** `<name>/strategy.toml` (parameters baked in; origin `research` or `legacy`; deploy status DEPLOYABLE, research verdict, bot gaps); research folders `SYMBOL-strat-name` also hold card.json and card.md, the five legacy artifacts (`poc_reversion_4h-5m/-15m/-30m/-1h`, `poc_reversion_1h-1m`, = today's bots, values unchanged) have no card; `INDEX.md`, `index.json` | strategies, research results, verdicts, deploy artifacts | `research/strategy_factory` runs (card + artifact on every run; `python -m research.strategy_factory artifacts` regenerates them from the cards) | admin deploy page `/admin/catalog` and `/admin/deploy` (code in this branch, live after merge, helper re-install and an admin restart); read-only pages `/admin/research` and `/admin/research/<name>` (card + strategy.toml + link to deploy) |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
-| Account token store | `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json` (axioma 0600; `.lock`, `.prev`, `.status.json` beside it) | one cTrader token pair per account (48449283 live, 48664595 demo) | admin page (OAuth callback), `token-refresh-accounts.timer`, a bot after a rejected token | bots with `[execution] account`; collectors (read only, at every start) once `fix/collector-token-store` is deployed |
+| Account token store | `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json` (axioma 0600; `.lock`, `.prev`, `.status.json` beside it) | one cTrader token pair per account (48449283 live, 48664595 demo) | admin page (OAuth callback), `token-refresh-accounts.timer`, a bot after a rejected token | all bots (`[execution] account = "48664595"` in every `config*.toml`), collectors (read only, at every start), the tick backfill (read only) once `chore/token-store-only` is deployed |
 
 **Host capacity (2026-11-21 13:46, after commit batching, with ETHUSDT):** load ≈ 12.5 on 8 cores (was ≈ 20), QuestDB ≈ 4.2 cores (was ≈ 6), CPU pressure ≈ 45 % (was 78 %), ≈ 2.7 k QuestDB commits/min (was ≈ 12 k). Writer visibility 20–280 ms in steady state. The 2-minute stalls came from the BTCUSDT collector being throttled at `CPUQuota=50%` (publisher fell 230 k msgs behind in bursts); fixed by the 150 % drop-in and pipelined acks. Remaining levers: P3 cutover (ends the direct double write, ≈ 45 % of commits); QuestDB log level ERROR + docker log rotation (log ≈ 14 GB/day, 6 GB now; 516 GB free); P9 hourly partitions.
 
@@ -149,7 +149,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: none. Merged 2026-11-23: `fix/collector-token-store` (collectors read the account token store, deployed 05:48 UTC; refresh threshold 72 h), `feat/all-strategies-deployable`, `feat/ct-source-48449283` (cTrader source = 48449283 via QuestDB for bots, export_flat, webapp and status; es_forwarder consumer deleted; history verify tool) and `chore/check-p5-skip-no-reference` (check_p5 lists bus-only streams as "no reference"; kept as a tool, the P5 gate itself is moot after the cutover). Next: the P7c research follow-ups, then the owner's OK for P10 deletion. (Two `worktree-bridge-cse_*` worktrees predate this work.)
+`main` = what is deployed. Pending: `chore/token-store-only` (all bots and the tick backfill take their token pair from the account store; then the static token copies can be deleted, see CHANGELOG 2026-11-23). Merged 2026-11-23: `fix/collector-token-store` (collectors read the account token store, deployed 05:48 UTC; refresh threshold 72 h), `feat/all-strategies-deployable`, `feat/ct-source-48449283` (cTrader source = 48449283 via QuestDB for bots, export_flat, webapp and status; es_forwarder consumer deleted; history verify tool) and `chore/check-p5-skip-no-reference` (check_p5 lists bus-only streams as "no reference"; kept as a tool, the P5 gate itself is moot after the cutover). Next: the P7c research follow-ups, then the owner's OK for P10 deletion. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
 

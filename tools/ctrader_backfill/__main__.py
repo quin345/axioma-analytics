@@ -39,6 +39,7 @@ def main(argv=None):
     from .session import ReadOnlySession
 
     creds = load_creds(a.env_file)
+    log.info("access token source=%s fingerprint=%s", creds.token_source, creds.token_fp)
     days = list(days_between(dt.date.fromisoformat(a.first), dt.date.fromisoformat(a.last)))
     if a.newest_first:
         days.reverse()

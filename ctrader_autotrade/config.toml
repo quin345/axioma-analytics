@@ -11,6 +11,10 @@ name = "ax5m"              # the default instance: cTrader label on every order,
 timeframe = "5m"           # 5-minute bars, 240 min POC window (config.1m.toml: the 1-minute instance "ax1m")
 claim_unlabelled = false   # true: also adopt/flatten positions WITHOUT a label (manual ones too); default instance only
 
+[execution]               # the DEMO account the bot trades: its token pair comes from the account store
+                           # (/etc/axioma/tokens/accounts/48664595.json), not from .env
+account = "48664595"
+
 [aliases]
 XAUUSD = ["XAUUSD.pro", "GOLD"]
 BTCUSD = ["BTCUSD.pro", "BITCOIN"]

@@ -339,7 +339,10 @@ resolved by name on the `.env` account's broker, and orders, quotes, stops and P
 - With the table, the account id and the token pair come from the per-account token file written by the admin app
   (fields accessToken, refreshToken, expiresIn, obtained_at_epoch, account_id, is_live, ...). `clientID` and
   `clientSecret` (the application's credentials) still come from `.env`; `.env`'s account id and tokens are not
-  used. Without the table nothing changes (every config in the repo today).
+  used, so `.env` needs only `clientID`, `clientSecret` (and `KUSTO_*` / `AZURE_*` for a `kql` data source) and its
+  `access_token`, `refresh_token`, `access_token_expires_in`, `obtained_at_epoch`, `ctidTradeAccountId` lines can be
+  deleted. Every config in the repo has the table (account 48664595) since 2026-11-23; without it the bot reads the
+  token pair and account id from `.env` as before.
 - **Live accounts are refused** (`is_live: true` in the file): the bot is demo-only. The handshake refuses an
   account listed with `isLive == true` (`autotrade/session.py`, `_handshake_once`), `DemoBroker` refuses every send
   unless `verified_demo` (`autotrade/execution.py`), and `config.load` refuses any host but `demo.ctraderapi.com`.

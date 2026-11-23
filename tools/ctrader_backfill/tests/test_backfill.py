@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -129,16 +130,65 @@ class CheckpointTest(unittest.TestCase):
 
 
 class ConfigTest(unittest.TestCase):
-    def test_load_and_no_secret_in_repr(self):
+    ENV = ("ctrader_client_id=CID\nctrader_client_secret=SECRETVAL\n"
+           "ctidTraderAccountId=7\nCTRADER_HOST=live\nbroker=bb\n")
+
+    def _write(self, d, extra=""):
+        p = os.path.join(d, "x.env")
+        with open(p, "w") as f:
+            f.write("# c\n" + self.ENV + extra)
+        return p
+
+    def _store(self, d, account=7, token="STORETOK"):
+        os.makedirs(os.path.join(d, "tok", "accounts"))
+        with open(os.path.join(d, "tok", "accounts", f"{account}.json"), "w") as f:
+            json.dump({"accessToken": token, "refreshToken": "R", "account_id": str(account), "is_live": True}, f)
+        return {"TOKEN_DIR": os.path.join(d, "tok")}
+
+    def test_env_fallback_and_no_secret_in_repr(self):
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "x.env")
-            with open(p, "w") as f:
-                f.write("# c\nctrader_client_id=CID\nctrader_client_secret=SECRETVAL\naccess_token=TOKVAL\n"
-                        "ctidTraderAccountId=7\nCTRADER_HOST=live\nbroker=bb\n")
-            c = load_creds(p)
-            self.assertEqual((c.account_id, c.host, c.broker), (7, "live", "bb"))
+            c = load_creds(self._write(d, "access_token=TOKVAL\n"), environ={"TOKEN_DIR": d})
+            self.assertEqual((c.account_id, c.host, c.broker, c.token_source), (7, "live", "bb", "env"))
+            self.assertEqual(c.access_token, "TOKVAL")
             self.assertNotIn("SECRETVAL", repr(c))
             self.assertNotIn("TOKVAL", repr(c))
+
+    def test_store_wins_over_env_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = self._store(d)
+            c = load_creds(self._write(d, "access_token=OLDTOK\n"), environ=env)
+            self.assertEqual((c.access_token, c.token_source), ("STORETOK", "store"))
+            self.assertEqual(len(c.token_fp), 16)
+            self.assertNotIn("STORETOK", repr(c))
+
+    def test_store_without_env_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = load_creds(self._write(d), environ=self._store(d))
+            self.assertEqual(c.token_source, "store")
+
+    def test_store_for_another_account_is_an_error_not_a_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = self._store(d)
+            p = os.path.join(d, "tok", "accounts", "7.json")
+            rec = json.load(open(p))
+            rec["account_id"] = "8"
+            json.dump(rec, open(p, "w"))
+            with self.assertRaises(RuntimeError) as cm:
+                load_creds(self._write(d, "access_token=OLDTOK\n"), environ=env)
+            self.assertNotIn("STORETOK", str(cm.exception))
+            self.assertNotIn("OLDTOK", str(cm.exception))
+
+    def test_no_store_and_no_env_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RuntimeError) as cm:
+                load_creds(self._write(d), environ={"TOKEN_DIR": d})
+            self.assertIn("access_token", str(cm.exception))
+
+    def test_token_source_env_forces_env_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(self._store(d), TOKEN_SOURCE="env")
+            c = load_creds(self._write(d, "access_token=OLDTOK\n"), environ=env)
+            self.assertEqual((c.access_token, c.token_source), ("OLDTOK", "env"))
 
     def test_missing_keys_named_only(self):
         with tempfile.TemporaryDirectory() as d:
@@ -146,7 +196,7 @@ class ConfigTest(unittest.TestCase):
             open(p, "w").write("broker=bb\n")
             with self.assertRaises(RuntimeError) as cm:
                 load_creds(p)
-            self.assertIn("access_token", str(cm.exception))
+            self.assertIn("ctidTraderAccountId", str(cm.exception))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 # stop_k 4) on BTCUSD and ETHUSD, but the bars/features are computed from Binance USD-M BTCUSDT (top-of-book
 # updates in local QuestDB, binance-collector@BTCUSDT) instead of the cTrader depth feed. Orders, quotes,
 # stops, spread guard and P&L are cTrader BTCUSD as for every other instance. Label/clientOrderId "ax5m-bn".
-symbols = ["BTCUSD", "ETHUSD"]   # cTrader symbols this instance trades (on the .env account); each signal from its Binance symbol below
+symbols = ["BTCUSD", "ETHUSD"]   # cTrader symbols this instance trades (on the [execution] account); each signal from its Binance symbol below
 host = "demo.ctraderapi.com"
 port = 5035
 state_dir = "state/ax5m-bn"   # own journal, KILL/PAUSE/PARITY_OK, kill baseline, risk counters
@@ -16,6 +16,10 @@ log_dir = "logs/ax5m-bn"
 name = "ax5m-bn"           # cTrader label on every order (so on its positions) and clientOrderId prefix
 timeframe = "5m"           # 5-minute bars, 240 min POC window, z over 48 bars (as ax5m)
 # never set claim_unlabelled or the 5-minute bot's labels here: config validation refuses them
+
+[execution]               # the DEMO account the bot trades: its token pair comes from the account store
+                           # (/etc/axioma/tokens/accounts/48664595.json), not from .env
+account = "48664595"
 
 [aliases]
 BTCUSD = ["BTCUSD.pro", "BITCOIN"]

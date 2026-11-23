@@ -7,7 +7,7 @@
 # BTCUSDT (top-of-book updates in local QuestDB, binance-collector@BTCUSDT) instead of the cTrader depth feed.
 # Orders, quotes, stops, spread guard and P&L are cTrader BTCUSD. Label/clientOrderId "ax1m-bn".
 # Expected P&L: the ax1m research holdout was negative (taker net -0.84 bp/trade). A forward test of the signal.
-symbols = ["BTCUSD", "ETHUSD"]   # cTrader symbols this instance trades (on the .env account); each signal from its Binance symbol below
+symbols = ["BTCUSD", "ETHUSD"]   # cTrader symbols this instance trades (on the [execution] account); each signal from its Binance symbol below
 host = "demo.ctraderapi.com"
 port = 5035
 state_dir = "state/ax1m-bn"   # own journal, KILL/PAUSE/PARITY_OK, kill baseline, risk counters
@@ -17,6 +17,10 @@ log_dir = "logs/ax1m-bn"
 name = "ax1m-bn"           # cTrader label on every order (so on its positions) and clientOrderId prefix
 timeframe = "1m"           # 1-minute bars, 60 min POC window, z over 60 bars (as ax1m)
 # never set claim_unlabelled or another bot's labels here: config validation refuses them
+
+[execution]               # the DEMO account the bot trades: its token pair comes from the account store
+                           # (/etc/axioma/tokens/accounts/48664595.json), not from .env
+account = "48664595"
 
 [aliases]
 BTCUSD = ["BTCUSD.pro", "BITCOIN"]
