@@ -130,10 +130,13 @@ def qdb_query(sql: str, url: str = QDB_URL, timeout: float = QDB_TIMEOUT_S) -> l
     return rows
 
 
-def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None) -> dict:
-    """binance: [symbol], ctrader: [(account, symbol_id, name or None)] collected in the last 24 h; error: the
-    failure class when QuestDB could not be asked (the lists are then empty)."""
+def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None, retired: Optional[set] = None) -> dict:
+    """binance: [symbol], ctrader: [(account, symbol_id, name or None)] collected in the last 24 h and not marked
+    retired in deploy/ctrader_streams.toml; error: the failure class when QuestDB could not be asked (the lists
+    are then empty)."""
     d = dc()
+    if retired is None:     # the file's retired marks go with the file's labels (tests pass both explicitly)
+        retired = d.retired_streams() if streams is None else set()
     streams = d.load_streams() if streams is None else streams
     out = dict(binance=[], ctrader=[], error=None)
     try:
@@ -141,7 +144,8 @@ def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None) 
         ct = set()
         for r in query(CT_SQL):
             if len(r) >= 2 and d.ACCOUNT_RE.match(str(r[0])) and str(r[1]).isdigit() and int(r[1]) > 0:
-                ct.add((str(r[0]), int(r[1])))
+                if (str(r[0]), int(r[1])) not in retired:
+                    ct.add((str(r[0]), int(r[1])))
         out["ctrader"] = [(a, sid, streams.get((a, sid))) for a, sid in sorted(ct)]
     except Exception as exc:
         out.update(binance=[], ctrader=[], error=type(exc).__name__)
@@ -207,7 +211,8 @@ def resolve_choice(choice: str, symbol: str, account: str, choices: dict) -> dic
         hit = [x for x in choices["ctrader"] if x[0] == account and x[2] == symbol]
         if not hit:
             raise d.CatalogError(f"{symbol}: the execution account {account} has no collected {symbol} stream in "
-                                 f"the last 24 h (or its name is not in deploy/ctrader_streams.toml)")
+                                 f"the last 24 h (or its name is not in deploy/ctrader_streams.toml, or it is retired there): "
+                                 f"choose a collected account's stream")
         return d.ctrader_signal(account, hit[0][1])
     raise d.CatalogError(f"{symbol}: choose a signal source")
 

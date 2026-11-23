@@ -54,7 +54,8 @@ daily_reset = "00:00"
 daily_reset_tz = "UTC"
 
 [data]                     # 1-minute decision budget (DESIGN.md section 4): decide by slot_end + 6 s at worst
-source = "auto"             # switched from "kql" 2026-11-22 (docs/DATA_SOURCE_TRANSITIONS.md)
+source = "questdb"         # QuestDB ct_depth only, no KQL fallback: the signal stream (account 48449283, see the
+                           # signal table below) never reached KQL. Was "auto" 2026-11-22..23 (docs/DATA_SOURCE_TRANSITIONS.md)
 env_file = "../.env"
 grace_s = 2                # first query 2 s after the slot end (ingestion < 1 s; the 5m bot uses 3)
 retry_s = 1
@@ -72,3 +73,10 @@ profit_target = 1000
 profit_action = "kill"
 daily_max_loss = 0            # 0 = off (information discovery, owner decision 2026-11-20)
 check_interval_s = 5
+
+[signal]                   # signal bars from the collected account 48449283 (icmarketssc, live login, bus-only
+                           # collectors; owner decision 2026-11-23). Orders, quotes, stops and the spread guard's
+                           # quote stay on the .env (DEMO) account; same prices as its own feed (10 s mid diff
+                           # mean 0.00 bp, sd 0.3-0.6 bp; docs/DATA_SOURCE_TRANSITIONS.md)
+XAUUSD = { venue = "ctrader", account = "48449283", symbol_id = 41 }
+BTCUSD = { venue = "ctrader", account = "48449283", symbol_id = 114 }

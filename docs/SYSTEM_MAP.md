@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 00:00 UTC
+Last updated: 2026-11-23 05:00 UTC (cTrader source = 48449283; state after the cutover runbook)
 
 ---
 
@@ -11,44 +11,47 @@ Last updated: 2026-11-23 00:00 UTC
 
 ```mermaid
 flowchart LR
-  subgraph Brokers["cTrader (live feed)"]
-    ICM[icmarketssc 48664595<br/>XAUUSD 41, BTCUSD 10026]
+  subgraph Brokers["cTrader (collected feed)"]
+    ICM[icmarketssc 48449283 live login<br/>XAUUSD 41, BTCUSD 114]
   end
-  subgraph Binance["Binance USDⓈ-M futures"]
-    BN[XAUUSDT · XAGUSDT<br/>PAXGUSDT · XAUTUSDT]
+  subgraph Binance["Binance USD-M futures"]
+    BN[XAUUSDT · XAUTUSDT<br/>BTCUSDT · ETHUSDT]
   end
-  DEMO[cTrader DEMO account<br/>icmarketssc, hedged]
+  DEMO[cTrader DEMO 48664595<br/>icmarketssc, hedged: execution only]
 
-  ICM -->|ctrader-collector@| EH[Azure Event Hub] --> KQL[(Kusto dom_ctrader<br/>agg_dom)]
-  BN -->|binance-collector@| QDB[(QuestDB local<br/>bn_* tables)]
-  KQL -->|export_flat cron| SQL[(SQLite axioma.db<br/>metrics_1m…1h)]
-  KQL -->|10 s buckets| BOT[autotrade instances<br/>ax1m · ax5m · ax15m · ax30m · ax1h]
+  ICM -->|ctrader-collector@ SINK=bus| BUS[(NATS JetStream)]
+  BN -->|binance-collector@ SINK=bus| BUS
+  BUS -->|qdb-writer| QDB[(QuestDB 47 h<br/>ct_depth ct_spot bn_*)]
+  BUS -->|fabric-shipper| FAB[(Fabric SQL<br/>market.* bars.* trading.*)]
+  QDB -->|export_flat cron| SQL[(SQLite axioma.db<br/>metrics_1m…1h)]
+  QDB -->|10 s buckets, signal 48449283| BOT[autotrade instances<br/>ax1m · ax5m · ax15m · ax30m · ax1h · *-bn]
   BOT -->|orders| DEMO
   BOT --> JRN[(journals<br/>state/*/autotrade.db)]
-  JRN -->|trades-report cron, now with symbols| REP[reports/*.json] --> WEB[webapp /analytics /status]
+  JRN -->|trades-report cron| REP[reports/*.json] --> WEB[webapp /analytics /status]
+  QDB --> WEB
+  FAB --> WEB
   SQL --> RES[research/]
-  QDB --> RES
-  KQL --> RES
+  FAB --> RES
+  KQL[(Kusto agg_dom<br/>history only, no new rows)] -.-> RES
 ```
 
 ## 2. Running services
 
 | Service | What it does | Code | Writes to | Status |
 |---|---|---|---|---|
-| `ctrader-collector@icmarketssc-48664595-XAUUSD` | Live XAUUSD depth → Event Hub **and** the bus (`SINK=both` since 2026-11-21 18:19, P5 parallel run) | `/root/data-mining-project/collector/` (`bus_sink.py`) | Kusto `agg_dom` (icmarketssc/41); QuestDB `ct_depth`/`ct_spot`; Fabric `market.ct_depth` | running |
-| `ctrader-collector@icmarketssc-48664595-BTCUSD` | Live BTCUSD depth, same as XAUUSD (`SINK=both` since 18:19) | same | `agg_dom` (icmarketssc/10026); `ct_depth`/`ct_spot` | running |
-| `ctrader-collector@icmarketssc-48449283-{XAUUSD,BTCUSD}` | Live depth of the second icmarketssc account (live login; symbol ids 41 and 114), **bus only** (`SINK=bus`, no Event Hub, so no Kusto `agg_dom` rows) | same | QuestDB `ct_depth`; Fabric `market.ct_depth` | running since 2026-11-22 05:51 |
+| `ctrader-collector@icmarketssc-48449283-{XAUUSD,BTCUSD}` | Live depth and spots of account 48449283 (icmarketssc, live login; symbol ids 41 and 114), **bus only** (`SINK=bus`); since 2026-11-23 the **only collected cTrader account** (owner decision) | `/root/axioma-analytics/ctrader_collector/` (vendored; same code as `/root/data-mining-project/collector/`) | QuestDB `ct_depth`/`ct_spot`; Fabric `market.ct_depth` | running since 2026-11-22 05:51 |
+| `ctrader-collector@icmarketssc-48664595-{XAUUSD,BTCUSD}` | DEMO account feed (was `SINK=both`: Event Hub → Kusto `agg_dom` and the bus) | same | — | **stopped and disabled 2026-11-23** (cutover runbook); env files kept (the tick backfill uses the XAUUSD one); streams marked `retired` in `deploy/ctrader_streams.toml` |
 | `binance-collector@{XAUUSDT,XAUTUSDT,BTCUSDT,ETHUSDT}` (XAGUSDT, PAXGUSDT stopped and disabled 2026-11-21; their history stays in Fabric) | top 5 book levels, top of book, trades, mark/index/funding (BTCUSDT and ETHUSDT: `CPUQuota=150%` drop-in, others 50%) | `binance_collector/` | the bus only (`SINK=bus`, since 2026-11-21 18:13) | running |
-| `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper, es_forwarder | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running |
+| `nats` (docker) | Local event bus, NATS JetStream 2.15.2, 127.0.0.1:4222 (monitor 8222); streams MD_CTRADER, MD_BINANCE (72 h / 150 GB), OPS, TR; `max_file_store` 200 GB, consumers qdb_writer, fabric_shipper (the never-used `es_forwarder` durable is retired: deleted by hand, OPERATIONS.md section 5) | `dataplane/`, `deploy/nats/` (conf in `/etc/nats/`) | `/var/lib/nats` | running |
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
 | `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS, MD_CTRADER via `SHIP_STREAMS` in `/etc/dataplane/fabric-shipper.env`) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
-| `ctrader-autotrade` (ax5m) | 5-min bot, DEMO | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
-| `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
-| `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
-| `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
-| `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
-| `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; drop-in `axioma.service.d/fabric.conf` sets `FABRIC_SERVER`/`FABRIC_DATABASE`) | `webapp/` | — | running |
+| `ctrader-autotrade` (ax5m) | 5-min bot, DEMO; signal 48449283 via QuestDB | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
+| `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO; signal 48449283 via QuestDB | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
+| `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO; signal 48449283 via QuestDB | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
+| `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO; signal 48449283 via QuestDB | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
+| `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO; signal 48449283 via QuestDB | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
+| `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; cTrader reads **never touch Kusto**: `WEBAPP_RAW_SOURCE=platform` = QuestDB `ct_depth` ≤ 47 h + Fabric `market.ct_depth` (instrument list, series, book, ticks, activity, VAP, status stream freshness); drop-ins `axioma.service.d/fabric.conf` (`FABRIC_SERVER`/`FABRIC_DATABASE`) and `raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`, installed at the cutover)) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
 All services run from the **main checkout** `/root/axioma-analytics` (never from a worktree).
@@ -57,19 +60,19 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 
 | Schedule (UTC) | Job | File |
 |---|---|---|
-| every 1 / 5 / 15 / 30 / 60 min | `export_flat.py --timeframe {1m,5m,15m,30m,1h}` KQL → SQLite **and** Fabric `bars.*` (`EXPORT_FLAT_FABRIC=1`, `FABRIC_SERVER`/`FABRIC_DATABASE` set in the cron file, since the job runs as `axioma` and cannot read `.env`) | `/etc/cron.d/axioma-flat` = `deploy/axioma-flat.cron` |
+| every 1 / 5 / 15 / 30 / 60 min | `export_flat.py --timeframe {1m,5m,15m,30m,1h}` QuestDB `ct_depth` (`EXPORT_FLAT_SOURCE=questdb`; every collected stream, i.e. 48449283/41 and /114) → SQLite **and** Fabric `bars.*` (`EXPORT_FLAT_FABRIC=1`, `FABRIC_SERVER`/`FABRIC_DATABASE` set in the cron file, since the job runs as `axioma` and cannot read `.env`) | `/etc/cron.d/axioma-flat` = `deploy/axioma-flat.cron` |
 | 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m, ax15m, ax30m, ax1h | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 | every 5 min | `python -m tools.trade_warehouse sync`: all journals → QuestDB `at_*` and Fabric `trading.*` (`TW_FABRIC=0` turns Fabric off) | `/etc/cron.d/axioma-trade-warehouse` = `deploy/axioma-trade-warehouse.cron` |
 | Monday 06:00 | `python -m tools.trade_warehouse scorecard --source fabric` → `/var/log/axioma/execution-scorecard.log` | same file |
-| 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc only (read-only Open API, one connection) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
+| 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc 48664595 XAUUSD (its collector env file; read-only Open API, one connection) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
 
 ## 4. Data stores
 
 | Store | Location | Holds | Written by | Read by |
 |---|---|---|---|---|
-| Kusto `dom_ctrader` | Fabric Eventhouse (URI in `.env`) | `agg_dom` (top of book + depth per event; acgmarkets/136 history 2026-11-05 → 2026-11-21 08:20, collector retired), `dom_book_snapshot`, `metrics_5m` | Event Hub → Eventstream | bots, export_flat, research, webapp |
+| Kusto `dom_ctrader` | Fabric Eventhouse (URI in `.env`) | **history only, no new rows since the 2026-11-23 cutover**: `agg_dom` (acgmarkets 49208255/136 2026-11-05 → 11-20, 48449283/114 2026-11-07 → 11-15, 48664595/41 and /10026 2026-11-20 → cutover), `dom_book_snapshot`, `metrics_5m` (no readers); every `agg_dom` row is in Fabric `market.ct_depth` (verified per stream-day) | nothing (Event Hub ingestion stopped with the 48664595 collectors) | no live path; leftover research/tool readers (DATA_PLATFORM.md §13); deletion awaits the owner's final OK |
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
-| QuestDB | `/var/lib/questdb` | `bn_book_ticker`, `bn_agg_trade`, `bn_book_l5` (top 5 levels, a row only when they change; HOUR partitions, TTL 23 h), `bn_depth_snapshot` (top 5 levels per side), `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); every collected symbol, XAUUSDT included, has this shape: top 5 levels + trades; `bn_depth_update` and `bn_book_l2` are no longer written (old tables age out); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | binance collectors, tick backfill, trade-warehouse sync | research, scorecard, execution report |
+| QuestDB | `/var/lib/questdb` | `ct_depth` / `ct_spot` (cTrader depth and spots from the bus, account 48449283 since 2026-11-23; HOUR TTL 47 h), `bn_book_ticker`, `bn_agg_trade`, `bn_book_l5` (top 5 levels, a row only when they change; HOUR partitions, TTL 23 h), `bn_depth_snapshot` (top 5 levels per side), `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); every collected symbol, XAUUSDT included, has this shape: top 5 levels + trades; `bn_depth_update` and `bn_book_l2` are no longer written (old tables age out); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | qdb-writer (bus), tick backfill, trade-warehouse sync | bots (`ct_depth`, `bn_book_ticker`), export_flat, webapp, research, scorecard, execution report |
 | Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
 | Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache`, `research/strategy_factory/cache` (new archive downloads: BTCUSDT/ETHUSDT bookDepth, metrics, ETHUSDT klines; Fabric chunk cache) (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
@@ -82,7 +85,7 @@ Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; n
 
 ## 5. Autotrade instances
 
-All: one DEMO account (icmarketssc, hedged), **daily loss limits off** (information discovery; still on: cumulative kill 500 ccy per instance, 15-loss pause, reject breaker, trade cap, spread guard), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
+All: one DEMO account (icmarketssc 48664595, hedged; orders, quotes, stops and the spread guard's quote); the five CFD-sourced bots take their **signal from account 48449283** (`[signal]`, `[data] source = "questdb"`, no KQL; since the 2026-11-23 cutover, docs/DATA_SOURCE_TRANSITIONS.md), **daily loss limits off** (information discovery; still on: cumulative kill 500 ccy per instance, 15-loss pause, reject breaker, trade cap, spread guard), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
 
 | Instance | Timeframe | Signal | Max trades per day | Experiment question | State |
 |---|---|---|---|---|---|
@@ -132,25 +135,30 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Platform P2 bus | NATS JetStream container + `dataplane/` (envelope v1, streams, publisher/consumer, row builders) | merged | **gate passed**: 1.2 M msgs at 10 k/s, 0 loss; kill tests 0 loss | — |
 | Platform P3 Binance via bus | Collectors publish to the bus only; `dataplane-qdb-writer` writes `bn_*` | merged, **cut over 2026-11-21 18:13** | gate passed 17:52–18:11 (counts and keys equal on 6 tables, p99 320 ms, 0 gaps; restart tests 13:48 equal); shadow `bn_*_v2` tables unused, to be dropped in P9 | — |
 | Platform P4 Fabric shipper | `dataplane-fabric-shipper` | merged, running | backlog shipped; legacy depth/L2 replay (`dataplane.tools.replay_legacy`) running for 08:00–13:15 | gate: `python -m dataplane.check_p4 --hours 72` (3 days of equal hourly counts) + 2 h forced-stop catch-up |
-| Platform P5 cTrader via bus | collector `BusSink` (`SINK=both`), qdb-writer → `ct_depth`/`ct_spot` (HOUR TTL 23), shipper → `market.ct_depth`; `dataplane-es-forwarder` built, **not installed** (only at cutover with `ES_FROM_SEQ`) | merged both repos, **SINK=both since 2026-11-21 18:19** | agg_dom history 2026-11-05…11-21 in Fabric `market.ct_depth` (11-21 loaded 2026-11-22: 172,116 rows, BTCUSD only, 0 mismatch); XAUUSD reopened 2026-11-22 23:02 UTC and reaches `ct_depth`; `check_p5` must be run with `--streams 48664595-10026,48664595-41` (the 48449283 streams are bus-only and always mismatch against `agg_dom`) | gate: scoped `check_p5` ≥ every 20 h over 48 h of open market (from 2026-11-22 23:02), then cutover (d) |
+| Platform P5 cTrader via bus | collector `BusSink`, qdb-writer → `ct_depth`/`ct_spot` (HOUR TTL 47), shipper → `market.ct_depth` | merged, **cut over 2026-11-23** (owner decision): the bus is the only cTrader path; collected account 48449283 only; the 48664595 collectors (`SINK=both`) stopped; es-forwarder never installed and retired | every `agg_dom` stream-day 2026-11-05 → 11-22 equal in `market.ct_depth` (`ct_depth_history --verify-only`, 0 gaps); the P5 gate is moot (`check_p5` kept as a tool, no role) | verify the cutover day once the 48664595 collectors are stopped |
 | Platform P7a/b trading + backfill | trade_warehouse dual-writes Fabric `trading.*`; backfill writes Fabric `market.ct_tick` | merged, live | gates passed: scorecard W47 identical from both sources; 7-day backfill re-run 1,726,390 fetched / 0 inserted | — |
-| Platform P7c research loaders | `research/common/fabric.py`; leadlag, binance_wide, binance1m read Fabric for data > 20 h old (`AXIOMA_RESEARCH_SOURCE`, `--live-source`) | merged | gate: 49/49 loader windows identical; D10 frozen extract (349 MB, manifest `research/binance_wide/FROZEN_MANIFEST.json`), `DEVIATION_fabric.md` | rerun `research/common/equiv_check.py` once Fabric has `bn_book_l5` and icmarketssc agg_dom history |
-| Platform P7d bars + webapp | export_flat dual sink SQLite + Fabric `bars.*`; optional QuestDB/Fabric depth sources (`EXPORT_FLAT_SOURCE`, `WEBAPP_RAW_SOURCE`, default Kusto) | merged, dual sink live | gate: re-export of 2026-11-12 and 11-19 equal to SQLite (0 cells differ) | switch sources to QuestDB after P5 |
-| Platform P6 bots on QuestDB | `qdb_source.py`, `[data] source = kql|questdb|auto`, `shadow = "questdb"` → journal table `data_parity`, `autotrade qdb-check` | merged; shadow on ax1m, ax5m, ax15m, ax30m, ax1h (restarted when flat, 2026-11-21 ~19:05) | BTCUSD parity 149/149 buckets equal (18:19–18:44) | gate: 100 % parity ≥ 3 trading days incl. a full XAUUSD session; then `source = "auto"` ax1m → ax5m → rest |
-| Platform P10 Eventhouse | owner 2026-11-21: retire the Eventhouse once everything is set (bots, webapp, export, research, collectors off Kusto); deleting the Fabric items needs a final owner OK | planned | checklist in the 2026-11-24 gate review | — |
+| Platform P7c research loaders | `research/common/fabric.py`; leadlag, binance_wide, binance1m read Fabric for data > 20 h old (`AXIOMA_RESEARCH_SOURCE`, `--live-source`) | merged | gate: 49/49 loader windows identical; D10 frozen extract | **follow-up (before Eventhouse deletion):** `leadlag/kusto.py` still falls back to Kusto for days not in `archive.kusto_agg_dom_*`; `binance1m/cfd.py`, `strategy_factory/sources.py` are pinned to 48664595 (no new rows): repoint to `market.ct_depth` 48449283 |
+| Platform P7d bars + webapp | export_flat dual sink SQLite + Fabric `bars.*`; QuestDB/Fabric depth sources | merged; **switched 2026-11-23**: `EXPORT_FLAT_SOURCE=questdb`, `WEBAPP_RAW_SOURCE=platform` (no Kusto) | QuestDB-built bars equal the Kusto-built SQLite rows (3 880 cells, 0 differ) | optional backfill of the 48449283 bars 2026-11-22 05:20 → cutover from Fabric (`docs/flat-export.md`) |
+| Platform P6 bots on QuestDB | `qdb_source.py`, `[data] source = questdb`, `[signal]` per symbol | merged; ax1m, ax5m, ax15m, ax30m, ax1h on `source = "questdb"` with `[signal]` 48449283/41 and /114 since the cutover restart (2026-11-23) | parity gate moot (no KQL copy of 48449283); QuestDB path primary since 2026-11-22 02:12 | watch `data_source` / `qdb_stale` / `qdb_gap` risk events for a week |
+| Platform P10 Eventhouse | owner 2026-11-23: retire; Event Hub ingestion stops with the 48664595 collectors | **decided: retire**; nothing on the live path reads Kusto | all `agg_dom` history in `market.ct_depth` (verified) | owner: final OK to delete the Eventstream / Eventhouse items, after the research/tool follow-ups (P7c row, DATA_PLATFORM.md §13) |
 | Platform P8 status | data-platform sections in `webapp/status.py` (`RETENTION_ENFORCED = True`) | merged, live | — | — |
 | Platform P9 QuestDB hot store | **48 h** (owner 2026-11-21, supersedes 24 h): every hot table HOUR TTL 47 WAL, source of truth `dataplane/p9.py` `QDB_RETENTION_HOURS`; `dataplane-qdb-retention.timer` keeps 47 h and drops only hours Fabric holds; `ct_tick`/`ct_backfill_log` Fabric only | done; 48 h live since 2026-11-21 23:55 (fills back to 48 h by ≈ 11-23) | `*_old` rollback copies dropped 2026-11-22 21:3x UTC (17 tables, each Fabric-covered; `check_p9` PASS) | bots fine for a week (to 2026-11-28) |
 | Data platform redesign | QuestDB = hot store (24 h max); Fabric = permanent research platform; streams written once, fanned out event-driven | merged (`docs/DATA_PLATFORM.md`) | designed: local NATS JetStream as the single write → QuestDB (24 h), Fabric SQL (60 s batches), existing Eventstream; phases P0–P10 | D1–D10 approved 2026-11-21; P0 verify + P2 bus running |
 
 ## 7. Branches and merge order
 
-`main` = what is deployed. Pending: none (`research/strategy-factory-1m`, `feat/strategy-artifacts` and `chore/docs-system-map` merged 2026-11-23). Next: P5 gate + cutover (d), P6 gate + `source = "auto"`, P10 — order and gates in `docs/DATA_PLATFORM.md` §10. The QuestDB 24 h limit is applied only after the Fabric copy is verified **and** the
-fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` worktrees predate this work.)
+`main` = what is deployed. Pending: `feat/ct-source-48449283` (cTrader source = 48449283 via QuestDB for bots,
+export_flat, webapp and status; es_forwarder consumer retired; history verify tool), merged and deployed by the
+2026-11-23 cutover runbook. `chore/check-p5-skip-no-reference` (check_p5 tolerates bus-only streams): **drop it**:
+the P5 gate is moot after the cutover and nothing runs `check_p5`. Next: the P7c research follow-ups, then the
+owner's OK for P10 deletion. (Two `worktree-bridge-cse_*` worktrees predate this work.)
 
 ## 8. Open decisions
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
+| **Delete the Eventhouse / Eventstream (P10)** | `agg_dom` history is fully in `market.ct_depth` (verified); first repoint the remaining Kusto readers (research leadlag/binance1m/strategy_factory, trade_warehouse `--quotes kusto`, build_vap, kql-check/qdb-check `--against-kql`, check_p5), then delete in the Fabric UI | owner | after the follow-ups |
+| **Execution-quote reference for the scorecard** | `tools.trade_warehouse` `--quotes kusto` (default of `scorecard`) reads `agg_dom` of the execution account 48664595, which has no rows after the cutover (delay legs fall back to journal bars). Options: a `market.ct_depth` quote source keyed to 48449283 (same prices, mean diff 0.00 bp) or `--quotes none` | owner / implementer | before the next Monday scorecard (2026-11-30) |
 | **Live collector refresh token** | the refresh token is in `ctrader_autotrade/.env` (key `refresh_token`) and both live collector env files, but the collector code does not read it yet, so the live units run on the access token. Token timing is stored as `access_token_expires_in=2628000` and `obtained_at_epoch=1793620496`: the access token is expected to expire about 2026-12-02 21:54 UTC. Needs a collector change to refresh before then (owner approval) | owner | before 2026-12-02 21:54 UTC |
 | **Install the ax1m-bn report cron lines** | `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report` and `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` (the session guard declined them; adds the ax1m-bn daily and 2-minute report jobs) | owner | any time |
 | **Install the live trades-report cron** | run `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` and the same for `axioma-trades-live.logrotate` into `/etc/logrotate.d/axioma-trades-live` (the session guard declined it); until then the analytics page is current only to the nightly run | owner | any time |
@@ -173,8 +181,8 @@ fan-out to Fabric is live, so no data is lost. (Two `worktree-bridge-cse_*` work
 - The 1m bot's base signal loses ≈ −0.8 to −1.05 bp per trade after costs in simulation.
 - Screens on 15m/30m agree in sign with 5m/1m (reversal / POC reversion) but no edge survives costs; 1h has too few blocks.
 - Execution (first live day): controllable costs ≈ −1.4 bp/trade (ax1m: entry delay −0.42, spread −0.50, slippage −0.23, commission −0.44) against a per-trade sd of 25–50 bp; outcome is driven by the edge and stop-outs. Levers are worth ≤ ~1 bp each and need paired tests. Maker entry/exit lose to adverse selection in replay.
-- Only icmarketssc is collected live (the acgmarkets collector was retired 2026-11-21; its `agg_dom` and `ct_tick` history remain for research).
-- The `agg_dom` icmarketssc feed is the same DEMO account the bots trade (collectors use the demo host); it agrees with the bots' own quotes (mean −0.07 bp).
+- Only icmarketssc account 48449283 is collected live (acgmarkets retired 2026-11-21, 48664595 on 2026-11-23); their `agg_dom` history is in Fabric `market.ct_depth`, `ct_tick` history in `market.ct_tick`.
+- The collected feed is account 48449283 (live host) since 2026-11-23; the bots trade DEMO 48664595. Both carry the same quotes: 10 s bucket mids differ by mean +0.002 bp (XAUUSD) / +0.006 bp (BTCUSD), sd 0.28 / 0.57 bp, identical median spreads (0.252 / 0.824 bp); the demo feed is a throttled copy with about half the depth events (one per ~0.37 s vs ~0.17 s).
 - The bot's Binance 1m bars (10 s mids) reproduce the factory's archive-kline reversal_1m almost exactly (z corr ≥ 0.9998) but not range_reversal_60m (z corr 0.84 XAUUSDT, 0.98–0.99 BTC/ETH: bucket mids span ~70 % of the trade high-low); XAUUSDT-rng60-rev1 entries agree on 2 of 3 bars (`docs/STRATEGY_ARTIFACTS.md`).
 
 ## 10. Where to look

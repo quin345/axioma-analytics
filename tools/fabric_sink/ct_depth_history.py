@@ -1,7 +1,7 @@
 """One-off (re-runnable) copy of the Kusto agg_dom history into Fabric market.ct_depth (phase P5, section 3.2).
 
     venv/bin/python -m tools.fabric_sink.ct_depth_history --since 2026-11-05 --until 2026-11-23 [--days 1]
-        [--streams 48664595-41,...] [--dry-run]
+        [--streams 48664595-41,...] [--dry-run] [--verify-only]
 
 Same layout as the live path (dataplane.rows.arrow.SPECS['ct_depth'], the qdb-writer/fabric-shipper rows):
 ts = agg_dom.timestamp (the last spot time), event_seq = eventSeq, bids/asks = the level arrays as compact JSON
@@ -225,6 +225,18 @@ def load_day(kql, fab, day, streams, log, dry_run=False):
     return summary
 
 
+def verify_day(kql, fab, day, streams):
+    """Read-only: per stream, distinct agg_dom keys vs market.ct_depth rows of `day`. Status per stream: "ok"
+    (equal), "extra" (Fabric has more: rows that only took the bus path, e.g. the bus-only 48449283 streams),
+    "GAP" (Fabric has fewer: agg_dom rows missing in Fabric; reload the day without --verify-only)."""
+    src, tgt = day_counts_kql(kql, day, streams), day_counts_fabric(fab, day, streams)
+    per = dict()
+    for k in sorted(set(src) | set(tgt)):
+        a, b = src.get(k, 0), tgt.get(k, 0)
+        per["%s-%s" % k] = [a, b, "ok" if a == b else ("extra" if b > a else "GAP")]
+    return per
+
+
 def parse_day(s):
     return dt.datetime.strptime(s[:10], "%Y-%m-%d")
 
@@ -236,6 +248,9 @@ def main(argv=None):
     ap.add_argument("--days", type=int, default=None, help="load at most this many days (smoke test: 1)")
     ap.add_argument("--streams", default="", help="comma list <account>-<symbolId> (default: all)")
     ap.add_argument("--dry-run", action="store_true", help="query Kusto and convert, write nothing")
+    ap.add_argument("--verify-only", action="store_true",
+                    help="read-only completeness check per day and stream (agg_dom keys vs Fabric rows); no load, "
+                         "no meta.load_log row; exit 1 if any stream of any day has a GAP")
     a = ap.parse_args(argv)
 
     def log(msg):
@@ -256,6 +271,19 @@ def main(argv=None):
     fab = Fabric(cfg, log)
     bad_days = 0
     n = 0
+    if a.verify_only:
+        try:
+            while day < until and (a.days is None or n < a.days):
+                per = verify_day(kql, fab, day, streams)
+                gap = any(v[2] == "GAP" for v in per.values())
+                log("%s  %s  %s" % (day.strftime("%Y-%m-%d"), "GAP" if gap else "ok", json.dumps(per)))
+                bad_days += gap
+                day += DAY
+                n += 1
+        finally:
+            fab.close()
+        log("verify-only: %d day(s), %d with a gap" % (n, bad_days))
+        return 1 if bad_days else 0
     try:
         if not a.dry_run:
             init(fab)

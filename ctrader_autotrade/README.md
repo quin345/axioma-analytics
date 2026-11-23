@@ -593,6 +593,12 @@ and run `qdb-check --against-kql --hours 44` at least every 44 h (QuestDB keeps 
 `events`-only differences explained by Kusto duplicates are a KQL artefact, not a QuestDB miss. Also: no rise in
 skipped slots or `kql_error`, and `autotrade parity` drift unchanged.
 
+**Step 3 (done 2026-11-23, owner decision): `source = "questdb"` with `[signal]` from account 48449283.** The five
+CFD instances read their signal from the collected account 48449283 (`XAUUSD` 41, `BTCUSD` 114) in QuestDB only:
+Kusto receives nothing new, and with `auto` an empty KQL answer for the history before QuestDB's horizon would build
+bars from a partial window without flagging them. Steps 1-2 below are the history of how the bots got there
+(docs/DATA_SOURCE_TRANSITIONS.md).
+
 **Step 2: `source = "auto"`, one instance at a time:** `ax1m` first, then `ax5m` after a day without
 `qdb_error` / unexpected `data_source` events on ax1m, then `ax15m`, `ax30m` and `ax1h`. For each, in its config:
 `source = "auto"`, remove `shadow` (shadow needs `kql`), merge, restart when flat. Check:

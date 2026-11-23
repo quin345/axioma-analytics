@@ -1384,7 +1384,7 @@ def test_status_platform_healthy_world_items_and_reasons():
     assert bus["consumer MD_BINANCE/fabric_shipper"]["status"] == "ok"      # 20000 in flight but floor moved 30 s ago
     assert bus["consumer OPS/qdb_writer"]["detail"] == "caught up"
     assert bus["stream MD_CTRADER"]["status"] == "n/a" and bus["stream MD_CTRADER"]["detail"] == "no messages yet"
-    assert bus["consumer MD_CTRADER/es_forwarder"]["status"] == "n/a"
+    assert "consumer MD_CTRADER/es_forwarder" not in bus                    # retired 2026-11-23, never reported
     assert not any("gbXo33XD" in name for name in bus)                      # ephemeral consumers are ignored
     w = pl["qdb_writer"]
     assert w["dataplane-qdb-writer.service"]["status"] == "ok"
@@ -3737,3 +3737,151 @@ if __name__ == "__main__":
         t()
         print("PASS", t.__name__)
     print(f"{len(tests)} passed")
+
+
+# --- WEBAPP_RAW_SOURCE=platform: QuestDB + Fabric, never Kusto (2026-11-23) ------------------------------
+
+PL_NOW = _dt(2026, 11, 23, 12, 0, tzinfo=_tz.utc)
+
+
+class FakeStore:
+    """A QuestDepth / FabricDepth stand-in: records (method, args); newest None = no row; down raises."""
+
+    def __init__(self, name, newest=None, down=False):
+        self.name, self.newest, self.down, self.calls = name, newest, down, []
+
+    def _rec(self, what, *args):
+        self.calls.append((what,) + args)
+        if self.down:
+            raise depth_source.DepthSourceError(f"{self.name} down")
+
+    def newest_tick(self, account, symbol_id, since):
+        self._rec("newest", account, symbol_id, since)
+        return self.newest if self.newest is not None and self.newest >= since else None
+
+    def series(self, account, symbol_id, start, end, bin_seconds):
+        self._rec("series", start, end)
+        return [{"bucket": start.isoformat(), "best_bid": 100, "best_ask": 102, "events": 1, "src": self.name}]
+
+    def ticks(self, account, symbol_id, start, end):
+        self._rec("ticks", start, end)
+        return [{"epoch_ms": 1000, "events": 3}, {"epoch_ms": 1003, "events": 1}]
+
+    def hour_counts(self, account, symbol_id, start, end):
+        self._rec("hours", start, end)
+        return [{"hour": 10, "events": 5}]
+
+    def day_counts(self, account, symbol_id, start, end):
+        self._rec("days", start, end)
+        return [{"day": _dt(2026, 11, 22, tzinfo=_tz.utc), "events": 9}]
+
+    def latest_book(self, account, symbol_id, since):
+        self._rec("book", since)
+        if self.newest is None:
+            return None
+        return {"timestamp": self.newest.isoformat(), "best_bid": 100, "best_ask": 102, "total_bid": 1,
+                "total_ask": 1, "bids": "[[100,1]]", "asks": "[[102,1]]"}
+
+    def recent(self, account, symbol_id, limit, since):
+        self._rec("recent", limit)
+        return [] if self.newest is None else [{"timestamp": self.newest.isoformat(), "eventSeq": 1,
+                                                "best_bid": 100, "best_ask": 102, "total_bid": 1, "total_ask": 1}]
+
+    def symbols(self, start, end):
+        self._rec("symbols", start, end)
+        return [{"broker": "icmarketssc", "ctidTraderAccountId": "48449283", "symbolId": "41", "events": 5,
+                 "last_seen": PL_NOW.isoformat()}]
+
+
+def _platform(q_newest=PL_NOW - _td(seconds=2), f_newest=PL_NOW - _td(seconds=30), q_down=False):
+    q, f = FakeStore("qdb", q_newest, q_down), FakeStore("fabric", f_newest)
+    return depth_source.PlatformDepth(q, f, now=lambda: PL_NOW), q, f
+
+
+def test_platform_routes_by_horizon_with_kusto_window_semantics():
+    pl, q, f = _platform()
+    rows = pl.series("48449283", "41", 60, 10)
+    assert rows[0]["src"] == "qdb" and not [c for c in f.calls if c[0] == "series"]
+    _, start, end = q.calls[-1]
+    assert end - start == _td(minutes=60) and end == q.newest + _td(microseconds=1)   # (end - m, end]
+    # a window reaching past QuestDB's 47 h: Fabric, anchored on Fabric's newest row
+    with mock.patch.object(depth_source, "QUESTDB_HORIZON_HOURS", 12):
+        assert pl.series("48449283", "41", 1440, 10)[0]["src"] == "fabric"
+    # a stream QuestDB no longer holds (retired collector, weekend gold): Fabric
+    pl, q, f = _platform(q_newest=None)
+    assert pl.series("48664595", "41", 60, 10)[0]["src"] == "fabric"
+    # no row anywhere in the anchor lookback: nothing
+    pl, q, f = _platform(q_newest=None, f_newest=PL_NOW - _td(days=40))
+    assert pl.series("48664595", "41", 60, 10) == [] and pl.ticks("48664595", "41", 60) == []
+    # QuestDB failing: Fabric
+    pl, q, f = _platform(q_down=True)
+    assert pl.series("48449283", "41", 60, 10)[0]["src"] == "fabric"
+
+
+def test_platform_activity_book_recent_and_days():
+    pl, q, f = _platform()
+    assert pl.activity("48449283", "41", 1) == [{"hour": 10, "events": 5}] and q.calls[-1][0] == "hours"
+    pl.activity("48449283", "41", 7)
+    assert f.calls[-1][0] == "hours"                                  # 7 days: beyond QuestDB -> Fabric
+    pl.activity_days("48449283", "41", 1)
+    assert q.calls[-1][0] == "days"
+    pl.activity_days("48449283", "41", 42)
+    assert f.calls[-1][0] == "days" and f.calls[-1][1] == PL_NOW - _td(days=42)
+    assert pl.book("48449283", "41")["timestamp"] == q.newest.isoformat()
+    assert pl.recent("48449283", "41", 15)[0]["eventSeq"] == 1 and q.calls[-1] == ("recent", 15)
+    pl, q, f = _platform(q_newest=None)
+    assert pl.book("48664595", "41")["timestamp"] == f.newest.isoformat()     # QuestDB has none: Fabric
+    pl, q, f = _platform(q_newest=None, f_newest=None)
+    assert pl.book("48664595", "41") is None and pl.recent("48664595", "41", 5) == []
+
+
+def test_platform_symbols_add_catalogue_streams_fabric_saw_this_week():
+    pl, q, f = _platform()
+    cat = [("icmarketssc", "48449283", "41"), ("icmarketssc", "48664595", "41"), ("x", "1;drop", "2")]
+    rows = pl.symbols(cat)
+    keys = [(r["ctidTraderAccountId"], r["symbolId"]) for r in rows]
+    assert keys == [("48449283", "41"), ("48664595", "41")]          # seen in QuestDB once; bad ids skipped
+    assert rows[1]["last_seen"] == f.newest.isoformat() and rows[1]["events"] is None
+    pl, q, f = _platform(f_newest=PL_NOW - _td(days=8))
+    assert [(r["ctidTraderAccountId"]) for r in pl.symbols(cat)] == ["48449283"]   # older than 7 days: not listed
+
+
+def test_webapp_platform_mode_never_queries_kusto():
+    fake = FakeReader()
+    now = _dt.now(_tz.utc)
+    pl = depth_source.PlatformDepth(FakeStore("qdb", now - _td(seconds=2)), FakeStore("fabric", now - _td(seconds=30)))
+    urls = ["/api/series?symbol=41&account=48449283&minutes=60", "/api/book?symbol=41&account=48449283",
+            "/api/kpis?symbol=41&account=48449283", "/api/activity?symbol=41&account=48449283&days=1",
+            "/api/activity-days?symbol=41&account=48449283&days=42", "/api/tick-gaps?symbol=41&account=48449283",
+            "/api/ticks?symbol=41&account=48449283&limit=5", "/api/volume-at-price?symbol=41&account=48449283",
+            "/api/symbols", "/api/series?symbol=41&minutes=60"]
+    with mock.patch.object(app_module, "reader", fake), mock.patch.object(app_module, "plat", pl), \
+            mock.patch.object(app_module, "qdb", None):
+        client = app_module.app.test_client()
+        for url in urls:
+            assert client.get(url).status_code == 200, url
+        book = client.get("/api/book?symbol=41&account=48449283").get_json()
+        assert book["best_bid"] == 1.0 and book["bids"] == [[1.0, 1]]           # raw / PRICE_SCALE (100)
+        assert client.get("/api/activity-days?symbol=41&account=48449283&days=42").get_json() == \
+            [{"day": "2026-11-22", "events": 9}]
+        assert client.get("/api/series?symbol=41&minutes=60").get_json() == []   # no account: no rows
+    assert fake.calls == []
+
+
+def test_status_streams_from_questdb_and_retired_streams_are_na():
+    world = _StWorld()
+    rows = [["icmarketssc", "48449283", "41", "2026-11-18T11:59:59.500000Z", "2026-11-18T11:59:59.630000Z", 2300],
+            ["icmarketssc", "48664595", "10026", "2026-11-18T08:00:00.000000Z", None, 0]]
+    base = world.platform.qdb
+
+    def qdb(sql):
+        return [list(r) for r in rows] if sql == status_mod.QDB_STREAMS_SQL else base(sql)
+    src = dataclasses.replace(world.sources(), kusto=None, qdb=qdb, streams_source="questdb",
+                              retired=lambda: {("48664595", "10026"): "2026-11-23"})
+    sec = status_mod.collect(src)["sections"]["kql"]
+    assert sec["name"] == "ct_depth" and sec["status"] == "ok"
+    by = {(s["account"], s["symbolId"]): s for s in sec["streams"]}
+    assert by[("48449283", "41")]["ingestion_lag_s"] == 0.13 and by[("48449283", "41")]["rows_15m"] == 2300
+    assert by[("48664595", "10026")]["status"] == "n/a" and "retired 2026-11-23" in by[("48664595", "10026")]["detail"]
+    assert status_mod.retired_streams()[("48664595", "41")] == "2026-11-23"      # the repo file
+    assert status_mod.retired_streams("/no/such/file") == {}

@@ -54,7 +54,7 @@ daily_max_loss = 0
 check_interval_s = 5
 
 [data]
-source = "auto"
+source = "questdb"
 qdb_url = "http://127.0.0.1:9000"
 grace_s = 3
 retry_s = 2

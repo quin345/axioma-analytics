@@ -1,10 +1,18 @@
-# Flat bar export from KQL dom_ctrader.agg_dom into webapp/data/axioma.db
-# (metrics_5m, metrics_1m, metrics_15m, metrics_30m and metrics_1h; the 1-minute job was stopped on 2026-11-20 and resumed the same day
-# for the 1-minute forward-test bot, see docs/findings-1m-screen.md). Runs as root only to read the root-only .env, then
-# drops to the axioma user (owner of axioma.db) with runuser. flock -n skips a
-# run if the previous one is still going. --recent re-exports a few closed slots,
-# so one missed or failed run heals itself on the next (idempotent upsert).
+# Flat bar export into webapp/data/axioma.db (metrics_5m, metrics_1m, metrics_15m, metrics_30m and metrics_1h) and
+# Fabric bars.metrics_<tf>. Raw depth since 2026-11-23: QuestDB ct_depth (EXPORT_FLAT_SOURCE=questdb; the live
+# window is far inside its 47 h), i.e. every stream the collectors publish to the bus - only account 48449283
+# (icmarketssc) since the 48664595 collectors stopped. Kusto agg_dom is no longer read (it receives nothing new).
+# A backfill older than 47 h: EXPORT_FLAT_SOURCE=fabric (market.ct_depth), see docs/flat-export.md.
+# Runs as root only to read the root-only .env, then drops to the axioma user (owner of axioma.db) with runuser.
+# flock -n skips a run if the previous one is still going. --recent re-exports a few closed slots, so one missed
+# or failed run heals itself on the next (idempotent upsert).
 # Logs: /var/log/axioma/flat-{5m,1m,15m,30m,1h}.log (rotated by /etc/logrotate.d/axioma-flat).
+# Install (root): install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-flat.cron /etc/cron.d/axioma-flat
+# The variables below are not secrets (the Fabric host/database are also in the axioma.service drop-in).
+EXPORT_FLAT_SOURCE=questdb
+EXPORT_FLAT_FABRIC=1
+FABRIC_SERVER=fhfvfrbmgnsefmb4zhszgcb6qe-2ufy5ahlkr5ephu52va2lfsbsi.database.fabric.microsoft.com
+FABRIC_DATABASE=axioma-research-65ad708d-903b-4df5-bb05-43d88aea65b1
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 APP=/root/axioma-analytics

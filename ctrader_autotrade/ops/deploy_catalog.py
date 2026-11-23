@@ -204,6 +204,20 @@ def load_streams(path=None) -> dict:
     return out
 
 
+def retired_streams(path=None) -> set:
+    """{(account str, symbol_id int)} of the streams marked `retired = "<date>"` in deploy/ctrader_streams.toml:
+    their collectors are stopped, so the deploy page never offers them as a signal source (their label stays)."""
+    try:
+        data = tomllib.loads(Path(path or STREAMS_FILE).read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    out = set()
+    for e in data.get("stream") or ():
+        if isinstance(e, dict) and e.get("retired") and isinstance(e.get("symbol_id"), int):
+            out.add((str(e.get("account", "")), e["symbol_id"]))
+    return out
+
+
 def validate_name(name, taken=()) -> str:
     if not isinstance(name, str) or not DEPLOY_NAME_RE.match(name):
         raise CatalogError("instance name: lowercase letters, digits and '-', starting with a letter or digit, "
@@ -251,9 +265,9 @@ def validate_symbols(symbols) -> list:
 
 
 def data_source(signals: dict) -> str:
-    """Only Binance signals: questdb_binance; any collected cTrader stream: auto (QuestDB ct_depth, KQL for the
-    warm-up beyond QuestDB's horizon and as fallback), as the existing cTrader configs."""
-    return "auto" if any(e["venue"] == "ctrader" for e in signals.values()) else "questdb_binance"
+    """Only Binance signals: questdb_binance; any collected cTrader stream: questdb (QuestDB ct_depth only, as the
+    cTrader configs since 2026-11-23: Kusto agg_dom receives nothing new and no collected stream has a KQL copy)."""
+    return "questdb" if any(e["venue"] == "ctrader" for e in signals.values()) else "questdb_binance"
 
 
 # ---- parameter overrides ----

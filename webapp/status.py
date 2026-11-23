@@ -63,6 +63,9 @@ STREAM_LIVE_S = 60              # last depth event younger than this -> ok
 STREAM_IDLE_S = 30 * 60         # up to this -> warn "idle / market closed?"; older -> down
 STREAM_RECENT = "15m"           # "rows in 15 min"
 STREAM_LOOKBACK = "24h"         # streams seen in this window are expected to keep flowing
+# Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page
+STREAMS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy",
+                            "ctrader_streams.toml")
 
 AUTOTRADE_STALE_SLOTS = 3       # active bot, last decision older than 3 slots (+60 s) -> warn
 AUTOTRADE_DEFAULT_SLOT_S = 300
@@ -110,7 +113,8 @@ FABRIC_CACHE_S = 60.0           # Fabric is queried at most this often (the page
 RETENTION_CACHE_S = 300.0       # the per-table partition scan changes slowly
 BUS_BYTES_WARN, BUS_BYTES_DOWN = 0.5, 0.8     # stream bytes / max_bytes (section 3.6)
 # durable consumer -> (warn, down) seconds since its ack floor last moved while it has work pending
-BUS_CONSUMERS = {"qdb_writer": (60, 300), "fabric_shipper": (900, 7200), "es_forwarder": (900, 7200)}
+# (es_forwarder is retired since 2026-11-23: a leftover durable of that name is not reported)
+BUS_CONSUMERS = {"qdb_writer": (60, 300), "fabric_shipper": (900, 7200)}
 QDB_SUFFIX = ""                 # qdb-writer TABLE_SUFFIX of the live bn_* tables
 VISIBILITY_WINDOW_MIN = 15
 VISIBILITY_P99_WARN_MS = 500    # p99 (row queryable - recv_ts) above this -> warn
@@ -188,6 +192,10 @@ class Sources:
     http_json: Optional[Callable] = None
     qdb: Optional[Callable] = None
     fabric: Optional[Callable] = None
+    # where the depth-stream freshness comes from: "kql" (Kusto agg_dom, before 2026-11-23) or "questdb" (ct_depth,
+    # every collector publishes to the bus); retired() -> {(account, symbol_id): date} of stopped collectors
+    streams_source: str = "kql"
+    retired: Callable = lambda: {}
 
 
 # --- Default (real) sources -------------------------------------------------------
@@ -340,8 +348,21 @@ def _questdb():
     return lambda sql: (slow if "table_partitions(" in sql or "tables()" in sql else qdb_query)(sql)
 
 
-def default_sources(kusto, kql_table, kql_database, app_db, symbol_names, broker=lambda n: n, reports_dir=None):
-    return Sources(run=run_command, read_text=read_text, listdir=os.listdir,
+def retired_streams(path=STREAMS_FILE):
+    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml."""
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    return {(str(e.get("account")), str(e.get("symbol_id"))): str(e["retired"])
+            for e in data.get("stream") or () if isinstance(e, dict) and e.get("retired")}
+
+
+def default_sources(kusto, kql_table, kql_database, app_db, symbol_names, broker=lambda n: n, reports_dir=None,
+                    streams_source="kql"):
+    return Sources(streams_source=streams_source, retired=retired_streams,
+                   run=run_command, read_text=read_text, listdir=os.listdir,
                    mtime=os.path.getmtime, exists=os.path.exists, now=time.time,
                    kusto=kusto, sqlite=sqlite_query, symbol_names=symbol_names,
                    kql_table=kql_table, kql_database=kql_database, app_db=app_db, broker=broker,
@@ -638,25 +659,71 @@ def kql_section(sources, names, now):
     status = OK if latency < KQL_SLOW_S else WARN
     detail = f"query ok in {latency:.2f} s" + ("" if status == OK else " (slow)")
     streams = {}
+    retired = _retired(sources)
     for row in rows:
         triple = (sources.broker(str(row.get("broker"))), str(row.get("ctidTraderAccountId")),
                   str(row.get("symbolId")))
-        last = parse_time(row.get("last_event"))
-        ingested = parse_time(row.get("last_ingested"))
-        age = None if last is None else max(0.0, now - last)
-        name = names.get(triple)
-        st, det = classify_stream(age, None, expected_quiet(name, now))
-        streams[triple] = item(
-            f"{triple[0]}/{triple[1]}/{triple[2]}" + (f" {name}" if name else ""), st, det,
-            broker=triple[0], account=triple[1], symbolId=triple[2], symbol=name,
-            rows_15m=_int(row.get("rows_15m")), last_event=iso(last),
-            last_event_age_s=None if age is None else round(age, 1),
-            ingestion_lag_s=None if last is None or ingested is None else round(ingested - last, 3),
-            collector=None,
-        )
+        streams[triple] = _stream_item(triple, names, now, row.get("rows_15m"), parse_time(row.get("last_event")),
+                                       parse_time(row.get("last_ingested")), retired)
     kql = dict(base, status=status, detail=detail + f", {len(streams)} streams in {STREAM_LOOKBACK}",
                latency_s=round(latency, 3), streams=list(streams.values()))
     return kql, streams
+
+
+def _retired(sources):
+    try:
+        return sources.retired() or {}
+    except Exception:  # noqa: BLE001 - a broken file only loses the retired marks
+        return {}
+
+
+def _stream_item(triple, names, now, rows_15m, last, ingested, retired):
+    """One depth stream. ingestion_lag_s: Kusto ingestion_time() (kql) or the collector's receive stamp
+    ts_recv (questdb) minus the event stamp. A retired stream (collector stopped) is n/a, never down."""
+    age = None if last is None else max(0.0, now - last)
+    name = names.get(triple)
+    if (triple[1], triple[2]) in retired:
+        st, det = NA, f"collector retired {retired[(triple[1], triple[2])]} (history only)"
+    else:
+        st, det = classify_stream(age, None, expected_quiet(name, now))
+    return item(
+        f"{triple[0]}/{triple[1]}/{triple[2]}" + (f" {name}" if name else ""), st, det,
+        broker=triple[0], account=triple[1], symbolId=triple[2], symbol=name,
+        rows_15m=_int(rows_15m), last_event=iso(last),
+        last_event_age_s=None if age is None else round(age, 1),
+        ingestion_lag_s=None if last is None or ingested is None else round(ingested - last, 3),
+        collector=None, retired=(triple[1], triple[2]) in retired,
+    )
+
+
+# QuestDB ct_depth (bus path): the same per-stream facts as kql_query
+QDB_STREAMS_SQL = ("SELECT broker, account, symbol_id, max(ts) last_event, max(ts_recv) last_recv, "
+                   "sum(CASE WHEN ts > dateadd('m', -15, now()) THEN 1 ELSE 0 END) rows_15m "
+                   "FROM ct_depth WHERE ts > dateadd('h', -24, now())")
+
+
+def qdb_streams_section(sources, qdb, names, now):
+    """(section dict, {triple: stream item}) from QuestDB ct_depth; the section keeps the "kql" key's shape."""
+    base = {"name": "ct_depth", "store": "QuestDB", "table": "ct_depth"}
+    if qdb is None:
+        return dict(base, status=UNKNOWN, detail="no QuestDB reader configured", streams=[]), {}
+    started = sources.now()
+    try:
+        rows = qdb(QDB_STREAMS_SQL)
+    except Exception as exc:  # noqa: BLE001 - class name only
+        return dict(base, status=DOWN, detail=f"query failed: {type(exc).__name__}", error=type(exc).__name__,
+                    latency_s=round(sources.now() - started, 3), streams=[]), {}
+    latency = sources.now() - started
+    retired = _retired(sources)
+    streams = {}
+    for row in rows:
+        broker, account, sid, last, recv, n15 = (list(row) + [None] * 6)[:6]
+        triple = (sources.broker(str(broker)), str(account), str(sid))
+        streams[triple] = _stream_item(triple, names, now, n15, parse_time(last), parse_time(recv), retired)
+    section = dict(base, status=OK, detail=f"query ok in {latency:.2f} s, {len(streams)} streams in "
+                                           f"{STREAM_LOOKBACK}", latency_s=round(latency, 3),
+                   streams=list(streams.values()))
+    return section, streams
 
 
 # --- Collectors -------------------------------------------------------------------
@@ -708,7 +775,7 @@ def collectors_section(sources, units, streams, names, kql_ok, env_instances, no
             out.append(item(instance, NA, u["detail"], data_status=NA, **fields))
             continue
         if not kql_ok:
-            data_status, data_detail = UNKNOWN, "KQL unavailable"
+            data_status, data_detail = UNKNOWN, "stream store (KQL / QuestDB) unavailable"
         elif sid is None:
             data_status, data_detail = UNKNOWN, "symbol not in the catalogue"
         else:
@@ -716,6 +783,10 @@ def collectors_section(sources, units, streams, names, kql_ok, env_instances, no
             quiet = expected_quiet(symbol, now)
             if stream is None:
                 data_status, data_detail = classify_stream(None, active, quiet)
+            elif stream.get("retired"):
+                # deploy/ctrader_streams.toml marks it retired: nothing reads it, its freshness is not a fault
+                stream["collector"] = instance
+                data_status, data_detail = NA, stream["detail"]
             else:
                 stream["collector"] = instance
                 data_status, data_detail = classify_stream(stream["last_event_age_s"], active, quiet)
@@ -1629,8 +1700,14 @@ def collect(sources):
 
     guarded("units", units_list, True)
     streams, kql_ok = {}, False
+    qdb = guard_qdb(sources.qdb)
     try:
-        kql, streams = kql_section(sources, symbol_names, now)
+        # the "kql" key is the depth-stream store: Kusto agg_dom, or QuestDB ct_depth since the bus is the
+        # only path (streams_source = "questdb", 2026-11-23)
+        if sources.streams_source == "questdb":
+            kql, streams = qdb_streams_section(sources, qdb, symbol_names, now)
+        else:
+            kql, streams = kql_section(sources, symbol_names, now)
         kql_ok = kql["status"] in (OK, WARN)
         sections["kql"] = kql
     except Exception as exc:  # noqa: BLE001
@@ -1652,8 +1729,6 @@ def collect(sources):
     def app():
         need_units()
         return app_section(sources, units, now)
-
-    qdb = guard_qdb(sources.qdb)
 
     def need_units_then(build):
         def run():

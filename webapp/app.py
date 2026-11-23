@@ -52,6 +52,12 @@ reader = KustoReader(cfg)
 RAW_SOURCE = os.environ.get("WEBAPP_RAW_SOURCE", "").strip().lower() or "kusto"
 qdb = depth_source.make_source(RAW_SOURCE, os.environ.get("QUESTDB_URL", "").strip() or None) \
     if RAW_SOURCE == "questdb" else None
+# WEBAPP_RAW_SOURCE=platform (since 2026-11-23, Kusto agg_dom receives nothing new): EVERY cTrader read - instrument
+# list, series and its analytics, book, ticks, tick gaps, activity, volume-at-price, the status page's stream
+# freshness - comes from QuestDB ct_depth (<= 47 h) and Fabric market.ct_depth (older, or a stream QuestDB no longer
+# holds); Kusto is never queried. Requests without an account get no rows (the UI always sends it).
+plat = depth_source.make_platform(os.environ.get("QUESTDB_URL", "").strip() or None,
+                                  log=lambda msg: app.logger.warning(msg)) if RAW_SOURCE == "platform" else None
 # The Binance USD-M venue (broker "binance", account "usdm"): QuestDB bn_* for the last 23 h, Fabric market.bn_*
 # for older ranges; see binance_source.py. On by default; WEBAPP_BINANCE=0 removes the venue (its requests 400).
 bn = binance_source.make_source(os.environ.get("QUESTDB_URL", "").strip() or None)
@@ -359,6 +365,13 @@ def _collected_instruments():
     so an outage is visible in the journal rather than hidden by the fallback.
     """
     try:
+        if plat is not None:
+            conn = db.connect(cfg.db_path)
+            try:
+                catalogue = list(_mapping_by_triple(conn))
+            finally:
+                conn.close()
+            return plat.symbols(catalogue)
         return reader.run(queries.symbols(cfg.table))
     except Exception:
         app.logger.warning("feed unreachable; listing instruments from the local catalogue",
@@ -570,7 +583,10 @@ def _qdb_window(symbol_id, minutes, account):
     return newest - timedelta(minutes=minutes) + one, newest + one
 
 
-def _series_rows(symbol_id, minutes, account=None, bin_seconds=BIN_SECONDS):
+def _raw_series(symbol_id, minutes, account=None, bin_seconds=BIN_SECONDS):
+    """Buckets with raw (x PRICE_SCALE) prices: QuestDB/Fabric (platform), else QuestDB with Kusto fallback."""
+    if plat is not None:
+        return plat.series(account, symbol_id, minutes, bin_seconds) if account else []
     rows = None
     window = _qdb_window(symbol_id, minutes, account)
     if window is not None:
@@ -580,6 +596,11 @@ def _series_rows(symbol_id, minutes, account=None, bin_seconds=BIN_SECONDS):
             app.logger.warning("QuestDB series failed; reading from Kusto", exc_info=True)
     if rows is None:
         rows = reader.run(queries.series(cfg.table, symbol_id, minutes, bin_seconds, account))
+    return rows
+
+
+def _series_rows(symbol_id, minutes, account=None, bin_seconds=BIN_SECONDS):
+    rows = _raw_series(symbol_id, minutes, account, bin_seconds)
     for row in rows:
         row["best_bid"] = _scale(row["best_bid"])
         row["best_ask"] = _scale(row["best_ask"])
@@ -601,7 +622,11 @@ def book():
     symbol_id, account = _instrument_args()
     if _is_binance(account):
         return _binance(lambda: bn.book(symbol_id))
-    rows = reader.run(queries.latest_book(cfg.table, symbol_id, account))
+    if plat is not None:
+        one = plat.book(account, symbol_id) if account else None
+        rows = [one] if one else []
+    else:
+        rows = reader.run(queries.latest_book(cfg.table, symbol_id, account))
     if not rows:
         return jsonify(None)
 
@@ -666,6 +691,8 @@ def activity():
     days = _int_arg("days", 1, 1, 30)
     if _is_binance(account):
         return _binance(lambda: bn.activity(symbol_id, days))
+    if plat is not None:
+        return jsonify(plat.activity(account, symbol_id, days) if account else [])
     return jsonify(reader.run(queries.activity(cfg.table, symbol_id, days, account)))
 
 
@@ -676,7 +703,10 @@ def activity_days():
     days = _int_arg("days", 42, 1, 120)
     if _is_binance(account):
         return _binance(lambda: bn.activity_days(symbol_id, days))
-    rows = reader.run(queries.activity_days(cfg.table, symbol_id, days, account))
+    if plat is not None:
+        rows = plat.activity_days(account, symbol_id, days) if account else []
+    else:
+        rows = reader.run(queries.activity_days(cfg.table, symbol_id, days, account))
     return jsonify([{"day": str(r["day"])[:10], "events": r["events"]} for r in rows])
 
 
@@ -687,7 +717,9 @@ def tick_gaps():
     if _is_binance(account):
         return _binance(lambda: bn.tick_gaps(symbol_id, minutes))
     rows = None
-    window = _qdb_window(symbol_id, minutes, account)
+    if plat is not None:
+        rows = plat.ticks(account, symbol_id, minutes) if account else []
+    window = _qdb_window(symbol_id, minutes, account) if rows is None else None
     if window is not None:
         try:
             rows = qdb.ticks(account, symbol_id, window[0], window[1])
@@ -730,7 +762,10 @@ def ticks():
     if _is_binance(account):
         # Trades (aggressor side from Binance's buyer-maker flag) with the prevailing top of book.
         return _binance(lambda: bn.trades(symbol_id, limit))
-    rows = reader.run(queries.recent_ticks(cfg.table, symbol_id, limit, account))
+    if plat is not None:
+        rows = plat.recent(account, symbol_id, limit + 1) if account else []
+    else:
+        rows = reader.run(queries.recent_ticks(cfg.table, symbol_id, limit, account))
     return jsonify(analytics.raw_ticks(rows, cfg.price_scale)[:limit])
 
 
@@ -767,7 +802,10 @@ def _compute_vap(symbol_id, account=None):
     stored bins are in display units and match `/api/series`. The record is
     keyed on `db.instrument_key`, so two brokers sharing an id never collide.
     """
-    rows = reader.run(queries.vap_ticks(cfg.table, symbol_id, _vap_scan_minutes(), account))
+    if plat is not None:     # the same 10 s buckets (raw prices, event counts) as queries.vap_ticks
+        rows = _raw_series(symbol_id, _vap_scan_minutes(), account, 10)
+    else:
+        rows = reader.run(queries.vap_ticks(cfg.table, symbol_id, _vap_scan_minutes(), account))
     profiles = analytics.profiles_by_window(rows, cfg.price_scale, WINDOWS)
     as_of = _vap_as_of(rows)
 
@@ -967,8 +1005,9 @@ def _status_secrets():
 
 def _collect_status():
     sources = system_status.default_sources(
-        kusto=reader.run, kql_table=cfg.table, kql_database=cfg.database, app_db=cfg.db_path,
-        symbol_names=_status_symbol_names, broker=canonical_broker, reports_dir=cfg.analytics_dir)
+        kusto=None if plat is not None else reader.run, kql_table=cfg.table, kql_database=cfg.database,
+        app_db=cfg.db_path, symbol_names=_status_symbol_names, broker=canonical_broker,
+        reports_dir=cfg.analytics_dir, streams_source="questdb" if plat is not None else "kql")
     try:
         payload = system_status.collect(sources)
     except Exception as exc:  # collect() should not raise; never 500 the status page

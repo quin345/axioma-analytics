@@ -161,3 +161,17 @@ def test_reused_event_seq_after_a_restart_is_kept_not_dropped():
     s = h.load_day(FakeKql(rows), fab, day, [], log=lambda *_: None)
     assert s["status"] == "ok" and len(fab.table) == 2
     assert s["streams"] == dict([("49208255-136", [2, 2])])
+
+
+def test_verify_day_is_read_only_and_flags_gaps_not_bus_only_extras():
+    day = dt.datetime(2026, 11, 20)
+    rows = [kusto_row(seq=i, ts=dt.datetime(2026, 11, 20, 1, i, tzinfo=UTC)) for i in range(3)]
+    kql, fab = FakeKql(rows), FakeFab()
+    acct, sid = rows[0]["ctidTraderAccountId"], rows[0]["symbolId"]
+    assert h.verify_day(kql, fab, day, []) == {"%s-%s" % (acct, sid): [3, 0, "GAP"]}
+    for i in range(3):                                   # Fabric holds the three keys, plus a bus-only stream
+        fab.table[(acct, sid, i, i)] = dict()
+    fab.table[("48449283", "41", 1, 1)] = dict()
+    per = h.verify_day(kql, fab, day, [])
+    assert per["%s-%s" % (acct, sid)] == [3, 3, "ok"] and per["48449283-41"] == [0, 1, "extra"]
+    assert not fab.logs
