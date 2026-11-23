@@ -1,0 +1,53 @@
+# bn-writer: NATS JetStream MD_BINANCE (durable bn_writer) -> QuestDB bn_* tables, in Rust (rust/bn-qdb-writer).
+# Takes MD_BINANCE over from dataplane-qdb-writer, which then runs with WRITER_EXCLUDE_STREAMS=MD_BINANCE and keeps
+# OPS and MD_CTRADER. Full cutover / rollback: rust/bn-qdb-writer/README.md ("Cutover runbook").
+#   cd /root/axioma-analytics/rust/bn-qdb-writer && cargo build --release --locked
+#   install -m 0755 target/release/bn-qdb-writer /usr/local/bin/bn-qdb-writer
+#   cp /root/axioma-analytics/deploy/dataplane-bn-writer.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now dataplane-bn-writer
+#   journalctl -u dataplane-bn-writer -f
+# Overrides (NATS_URL, QUESTDB_HTTP, TABLE_PREFIX, TABLE_SUFFIX, LAG_CAP_S, LAG_CAP_PENDING, QDB_LINGER_MS, ...) go in
+# /etc/dataplane/bn-writer.env (its own file: the Python writer env is not read). The durable is created on the first
+# start with BN_DELIVER_POLICY (default new: no backlog); later starts resume from its cursor.
+#
+# CPUQuota=50%: measured 103 k msgs per CPU-second end to end (NATS pull + decode + rows + ILP/HTTP + ack, 2026-11-23,
+# live MD_BINANCE mix), so half a core is about 50 k msgs/s: ~17x the average of the 13:15-14:15 burst hour
+# (~2.9 k msgs/s) and 10x what the Python writer reached with a full core. The cap keeps the writer from taking more
+# of a CPU-starved host; if the flow ever exceeds it, the lag cap (LAG_CAP_S, 120 s) drops the backlog instead of
+# letting it grow. Raise it in a drop-in if the metrics line shows lag_skips with QuestDB answering quickly.
+# Nice=0: the live hot path wins over batch work (same as the dataplane-qdb-writer priority drop-in).
+# TimeoutStopSec=30: on SIGTERM the batch in hand is written and acked within STOP_TIMEOUT_S (20 s) or left unacked.
+
+[Unit]
+Description=Data platform bn-writer (NATS JetStream MD_BINANCE -> QuestDB, Rust)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/dataplane/bn-writer.env
+ExecStart=/usr/local/bin/bn-qdb-writer
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+Nice=0
+MemoryMax=256M
+CPUQuota=50%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

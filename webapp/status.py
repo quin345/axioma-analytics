@@ -117,7 +117,8 @@ RETENTION_CACHE_S = 300.0       # the per-table partition scan changes slowly
 BUS_BYTES_WARN, BUS_BYTES_DOWN = 0.5, 0.8     # stream bytes / max_bytes (section 3.6)
 # durable consumer -> (warn, down) seconds since its ack floor last moved while it has work pending
 # (es_forwarder is retired since 2026-11-23: a leftover durable of that name is not reported)
-BUS_CONSUMERS = {"qdb_writer": (60, 300), "fabric_shipper": (900, 7200)}
+# bn_writer: the Rust MD_BINANCE writer (rust/bn-qdb-writer, unit dataplane-bn-writer); its lag cap keeps the floor moving
+BUS_CONSUMERS = {"qdb_writer": (60, 300), "bn_writer": (60, 300), "fabric_shipper": (900, 7200)}
 QDB_SUFFIX = ""                 # qdb-writer TABLE_SUFFIX of the live bn_* tables
 VISIBILITY_WINDOW_MIN = 15
 VISIBILITY_P99_WARN_MS = 500    # p99 (row queryable - recv_ts) above this -> warn
@@ -136,7 +137,9 @@ RETENTION_TARGET_S = 48 * 3600
 RETENTION_ENFORCED = True
 RETENTION_TABLE_RE = re.compile(r"^(bn|ct|dp)_[a-z0-9_]+$")
 RETENTION_SKIP = ("ct_backfill_log",)   # permanent bookkeeping, not market data
-PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-fabric-shipper.service")
+PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-bn-writer.service", "dataplane-fabric-shipper.service")
+BN_WRITER_UNIT = "dataplane-bn-writer.service"    # optional: n/a until installed (then MD_BINANCE moves to it)
+LAG_SKIP_SRC = "lagskip:"       # dp_gap.src prefix of the bn-writer's lag-cap skips (from/to = stream sequences)
 BN_COLLECTOR_PREFIX = "binance-collector@"
 
 # --- Unit whitelist ---------------------------------------------------------------
@@ -1508,8 +1511,17 @@ def _percentile(sorted_values, p):
     return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (k - lo)
 
 
+def _bn_writer_item(units, now):
+    """The Rust MD_BINANCE writer: n/a while not installed (the Python writer still has MD_BINANCE)."""
+    props = units.get(BN_WRITER_UNIT)
+    if props and props.get("LoadState") == "not-found":
+        return item(BN_WRITER_UNIT, NA, "not installed (MD_BINANCE is written by dataplane-qdb-writer)",
+                    LoadState="not-found")
+    return _unit_or_missing(units, BN_WRITER_UNIT, now)
+
+
 def qdb_writer_section(sources, units, qdb, now):
-    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now)]
+    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now), _bn_writer_item(units, now)]
     if qdb is None:
         return out + [item("visibility", NA, "QuestDB not configured"), item("gaps", NA, "QuestDB not configured")]
     try:
@@ -1528,12 +1540,25 @@ def qdb_writer_section(sources, units, qdb, now):
     except Exception as exc:  # noqa: BLE001
         out.append(item("visibility", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
     try:
-        gaps = int(qdb(f"SELECT count() FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now())")[0][0])
+        gaps = int(qdb(f"SELECT count() FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now()) "
+                       f"AND src NOT LIKE '{LAG_SKIP_SRC}%'")[0][0])
         out.append(item("gaps", OK if gaps == 0 else DOWN,
                         f"no confirmed gaps in {GAP_WINDOW_H} h" if gaps == 0
                         else f"{gaps} confirmed gap(s) in {GAP_WINDOW_H} h (see dp_gap)", gaps=gaps))
     except Exception as exc:  # noqa: BLE001
         out.append(item("gaps", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
+        return out
+    try:
+        # the bn-writer's lag cap drops a backlog on purpose (bounded lag over completeness): warn, not down
+        row = qdb(f"SELECT count(), sum(to_pseq - from_pseq + 1) FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now()) "
+                  f"AND src LIKE '{LAG_SKIP_SRC}%'")[0]
+        skips, skipped = int(row[0] or 0), int(row[1] or 0)
+        out.append(item("lag skips", OK if skips == 0 else WARN,
+                        f"no lag-cap skips in {GAP_WINDOW_H} h" if skips == 0
+                        else f"{skips} lag-cap skip(s) in {GAP_WINDOW_H} h, {_count(skipped)} messages not written "
+                             f"(see dp_gap src {LAG_SKIP_SRC}*)", skips=skips, skipped_msgs=skipped))
+    except Exception as exc:  # noqa: BLE001
+        out.append(item("lag skips", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
     return out
 
 

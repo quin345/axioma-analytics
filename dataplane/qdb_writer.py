@@ -16,6 +16,10 @@ the collector's own bn_* tables; empty writes bn_* (after the cutover). The suff
 only: the cTrader tables ct_depth / ct_spot (P5) are new, nobody else writes them, so they never get the
 shadow suffix (TABLE_PREFIX still applies, for scratch tests).
 
+WRITER_EXCLUDE_STREAMS = comma list of streams to leave out of WRITER_CONSUMERS (default: none). The cutover to
+the Rust writer of MD_BINANCE (rust/bn-qdb-writer, unit dataplane-bn-writer, durable MD_BINANCE/bn_writer) sets
+WRITER_EXCLUDE_STREAMS=MD_BINANCE: this writer then keeps OPS and MD_CTRADER only.
+
 QDB_SKIP = comma list of SYMBOL:table pairs (e.g. BTCUSDT:bn_agg_trade): matching rows are not
 written; the message is still acked, so the bus cursor advances (counted as skipped_rows). Other
 symbols and tables are untouched. Mirrors the collector's QDB_SKIP_TABLES for the P3 comparison. Retired tables
@@ -142,10 +146,29 @@ def _pos_int(e, name, default):
 DEFAULT_CONSUMERS = "MD_BINANCE:qdb_writer,OPS:qdb_writer,MD_CTRADER:qdb_writer"
 
 
+def exclude_streams(pairs, text):
+    """WRITER_EXCLUDE_STREAMS: drop the (stream, durable) pairs of these streams, e.g. "MD_BINANCE" once the
+    Rust bn-qdb-writer (rust/bn-qdb-writer, unit dataplane-bn-writer) writes the bn_* tables. Empty = keep all.
+    SystemExit if a name is not among the consumers (a typo would silently keep two writers on the stream)
+    or nothing would be left."""
+    drop = {s.strip() for s in (text or "").split(",") if s.strip()}
+    if not drop:
+        return pairs
+    have = [s for s, _ in pairs]
+    unknown = sorted(drop - set(have))
+    if unknown:
+        raise SystemExit(f"WRITER_EXCLUDE_STREAMS: {unknown} not among the writer's streams {have}")
+    left = tuple(p for p in pairs if p[0] not in drop)
+    if not left:
+        raise SystemExit("WRITER_EXCLUDE_STREAMS excludes every stream: nothing left to consume")
+    return left
+
+
 def load_config(env=None):
     e = os.environ if env is None else env
     pairs = tuple(tuple(p.strip().split(":", 1)) for p in
                   e.get("WRITER_CONSUMERS", DEFAULT_CONSUMERS).split(",") if p.strip())
+    pairs = exclude_streams(pairs, e.get("WRITER_EXCLUDE_STREAMS", ""))
     return Config(
         nats_url=e.get("NATS_URL", "nats://127.0.0.1:4222"),
         questdb_http=e.get("QUESTDB_HTTP", "http://127.0.0.1:9000").rstrip("/"),
