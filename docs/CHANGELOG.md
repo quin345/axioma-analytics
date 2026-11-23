@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Admin: read-only collector status page
+- New page `/admin/collectors` ("Collector status", `admin_app/static/collectors.html`) on `feat/admin-collectors-page`: summary counts by status, a table of the cTrader depth collectors (unit state, uptime, restarts, last-event age, rows in 15 min, ingestion lag, detail) and one of the Binance collectors, worst status first, auto-refresh every 15 s with a stale-data banner. It reads the existing `/admin/api/status` JSON (no new data source or proxy), shows no start/stop buttons, and has a dark mode. Linked from the dashboard and from `/admin/status`. Goes live after merge and `systemctl restart axioma-admin`.
+- `admin_app/tests/test_deploy.py::test_the_repo_streams_file_retires_the_demo_streams` fails on `main` too (not caused by this change).
+
 ### collector-ctl refused an empty streams overlay
 - "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
 

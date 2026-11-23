@@ -193,6 +193,11 @@ def create_app(config: dict | None = None) -> Flask:
     def status_page():
         return send_from_directory(STATIC_DIR, "status.html")
 
+    @app.get("/admin/collectors")
+    @login_required
+    def collectors_page():
+        return send_from_directory(STATIC_DIR, "collectors.html")
+
     @app.get("/admin/api/status")
     def status_api():
         if not session.get("admin_user"):

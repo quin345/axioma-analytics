@@ -57,7 +57,7 @@ Earliest expiry: {{ c.expires_at or "-" }} | Days left: {{ c.days_left if c.days
 <p><small>Token files without a cTrader ID (created before the unified login). Identify asks cTrader which ID owns them (read-only).</small></p>
 <form method="post" action="/admin/accounts/adopt"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Identify</button></form>
 {{ table(unassigned, none) }}{% endif %}
-<p><a href="/admin/status">System status</a> | <a href="/admin/instances">Autotrade instances</a> |
+<p><a href="/admin/status">System status</a> | <a href="/admin/collectors">Collector status</a> | <a href="/admin/instances">Autotrade instances</a> |
 <a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 
