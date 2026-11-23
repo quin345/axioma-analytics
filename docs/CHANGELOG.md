@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Finding: Binance qdb-writer backlog from a market burst (not from stopping a collector)
+- From 13:56 UTC every Binance symbol in QuestDB looked stopped (newest rows minutes old) right after XAUTUSDT was stopped/removed and SOLUSDT created from the admin page. Cause: BTCUSDT/ETHUSDT trades jumped ~40x at 13:55 (≈ 1.3 k → ≈ 50 k per minute each); `dataplane-qdb-writer` could not keep up on the CPU-starved host (load ≈ 20 on 8 cores, CPU pressure ≈ 65 %, QuestDB ≈ 3.8 cores), so its MD_BINANCE backlog grew from 0 to > 1 M messages (lag > 100 s and rising at 14:02). The collectors, SOLUSDT included, kept publishing and the bus acked everything; nothing is lost (MD_BINANCE keeps 72 h). The cTrader path was unaffected. The XAUTUSDT stop was coincidental; SOLUSDT adds a little load.
+
 ### Helper log rotation; system map brought up to date
 - New `deploy/axioma-helpers.logrotate`, installed as `/etc/logrotate.d/axioma-helpers`: weekly, 26 kept, compressed, `create 0640 root root` for the collector-ctl, binance-collector-ctl and autotrade-ctl audit logs (no copytruncate: each helper opens its log per write). Dry run clean; a forced rotation of a scratch copy renamed the log and created an empty 0640 one.
 - SYSTEM_MAP corrections (checked against the host 13:50 UTC): no autotrade bot is deployed (the test-btc-eurusd / test-ct-btcusd rows and the timeframe-experiment description removed; all bots archived in `/root/axioma-archive/`); cTrader collectors are 48449283 XAUUSD/BTCUSD/EURUSD and 21643149 GBPUSD, the 48664595 ones removed 11:51; Binance XAGUSDT/PAXGUSDT removed from the admin page 13:00; the token store row describes the two cTrader IDs and six accounts; `feat/ctid-login`, `chore/token-store-only` and `feat/delete-default-instance` were already merged, so nothing is pending.
