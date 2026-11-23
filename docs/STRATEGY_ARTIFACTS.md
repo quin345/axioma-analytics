@@ -18,9 +18,10 @@ Work is split in two phases:
 
 1. **Research.** `python -m research.strategy_factory run --symbol S` writes the card folder
    `research/strategy_catalog/<SYMBOL-strat-name>/` (card.json, card.md) and, for a card with a direction role,
-   `strategy.toml` (`research/strategy_factory/deploy.artifact`, called by `catalog.write_card`). The card's research
-   grade (DEPLOYABLE / FORWARD TEST / NOT DEPLOYABLE ...) and the bot gaps are copied into the artifact. No deploy
-   decision is taken here. `python -m research.strategy_factory artifacts` rewrites the derived files (`deployability`
+   `strategy.toml` (`research/strategy_factory/deploy.artifact`, called by `catalog.write_card`). Two separate things are
+   written into the artifact: the **deploy status** (always `DEPLOYABLE`, purpose "forward test / discretionary") and the
+   **research verdict** (the card's grade as a wording, e.g. "no edge after costs", with its reason; the card itself is
+   unchanged), plus the bot gaps. No deploy decision is taken here. `python -m research.strategy_factory artifacts` rewrites the derived files (`deployability`
    of card.json, card.md, strategy.toml, INDEX) of every existing card from its card.json, without rerunning research.
 2. **Artifact.** A monolith: the strategy with its parameters baked in, everything needed to run it except the
    instance name, the execution account, the traded symbols and where each symbol's signal comes from (chosen at deploy,
@@ -29,8 +30,11 @@ Work is split in two phases:
    and `poc_reversion_1h-1m`, have no card). The admin loader (`ctrader_autotrade/ops/deploy_catalog.py`) reads
    `<name>/strategy.toml`; a file with an unknown table, key or origin is not listed.
 3. **Deploy** (admin page `/admin/catalog`, then `/admin/deploy?strategy=<name>`): choose the instance name, execution
-   account, symbols and a signal source per symbol; optionally change parameters. The research grade and the bot gaps
-   are shown, in colour as on `/admin/research`, and never block anything. Preview shows the exact config and a table
+   account, symbols and a signal source per symbol; optionally change parameters. The deploy status
+   (green `DEPLOYABLE`, "forward test / discretionary") is shown big; the research verdict and the bot gaps are shown
+   beside it in neutral colour, as on `/admin/research`, and never block anything. A legacy artifact reads a cTrader
+   signal: the form notes the collected data account (48449283; the demo execution account 48664595 is retired as a
+   stream) and offers "same as execution account" only when a tradable account has a collected stream. Preview shows the exact config and a table
    "parameter / artifact value / deployed value" (changed rows highlighted); confirm stages it and the root helper
    installs it after `autotrade check`. Flow, CSRF, single-use preview token and the live-account refusal are as before.
 
@@ -48,7 +52,9 @@ run_id = "XAUUSDT-20261122T184007Z"    # optional: run id, created, prereg_sha25
 created = "2026-11-22T18:40:07Z"
 prereg_sha256 = "83e3f7e2..."
 card = "research/strategy_catalog/XAUUSDT-rng60-rev1/card.json"
-research_grade = "NOT DEPLOYABLE"      # the research outcome; legacy bots: "FORWARD TEST"
+deploy_status = "DEPLOYABLE"           # every artifact; the loader refuses any other value
+deploy_purpose = "forward test / discretionary"
+research_grade = "no edge after costs" # the research verdict (information); legacy bots: "no factory verdict"
 research_reason = "test net -1.16 bp/trade on cfd (3161 trades), ...; test net <= 0 after costs"
 provenance = "..."                     # optional; legacy: the screen and design documents
 signal_feed = "binance:XAUUSDT"        # hint for the signal source (the form still decides)
@@ -74,7 +80,8 @@ entry_z = 1.0
 
 Required in `[artifact]`: name, title, description, origin, strategy, research_grade, research_reason,
 max_trades_day_per_symbol. The rest is optional (symbol, run_id, created, prereg_sha256, card, provenance, signal_feed,
-suggested_symbol, bot_gaps). The factory maps the card to the bot keys as in "The catalog strategies as bot configs"
+suggested_symbol, bot_gaps, deploy_status, deploy_purpose; both default to DEPLOYABLE / forward test /
+discretionary). The factory maps the card to the bot keys as in "The catalog strategies as bot configs"
 below (`deploy.strategy_block`); a research artifact's `[strategy]`, `[risk]`, `[kill]` equal the test fixtures
 `ctrader_autotrade/tests/fixtures/strategy_*.toml` (test `test_research_artifacts_match_the_bot_config_fixtures`).
 
@@ -109,7 +116,7 @@ applies).
   below, range checks of `config.validate`) are shown as `the bot's loader refuses this configuration: <message>`.
 - **Preview**: the table "parameter / artifact value / deployed value" with changed rows highlighted; the config text
   starts with the header comments `# Instance <name>: catalog template <artifact> (<title>).`, for a research artifact
-  `# Research artifact: grade ... run ...`, and, with overrides, `# Parameter overrides (artifact value -> deployed value):`
+  `# Research artifact: research verdict ... run ...`, and, with overrides, `# Parameter overrides (artifact value -> deployed value):`
   and one line per override. The bot does not accept extra `[instance]` keys, so no metadata is added there (the helper
   allows exactly `name` and `timeframe`). A legacy artifact without overrides renders with no extra header line.
 - **Confirm** rebuilds everything from the previewed choices stored in the session (typed text of the changed fields);

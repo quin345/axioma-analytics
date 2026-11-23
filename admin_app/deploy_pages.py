@@ -9,13 +9,14 @@ def _page(body: str) -> str:
 
 CATALOG_HTML = _page("""<h1>Strategy artifacts</h1>
 <p>Each artifact is one strategy with its parameters baked in: the output of the research pipeline, or a bot that ran
-before it (origin legacy). The research grade and the bot gaps are information about the research outcome; they never
-block a deploy. Deploy picks the symbols, a signal source per symbol and the execution account, and lets you change any
+before it (origin legacy). Every artifact is DEPLOYABLE (forward test / discretionary); the research verdict (grey)
+and the bot gaps are information about the research outcome and never block a deploy. Deploy picks the symbols, a signal source per symbol and the execution account, and lets you change any
 parameter. max_positions = number of symbols.</p>
-<table border="1" cellpadding="5"><tr><th>Artifact</th><th>Origin</th><th>TF</th><th>Research grade</th><th>Bot gaps</th>
+<table border="1" cellpadding="5"><tr><th>Artifact</th><th>Origin</th><th>TF</th><th>Deploy status</th><th>Research verdict</th><th>Bot gaps</th>
 <th>Description</th><th>Trades/day per symbol</th><th></th></tr>
 {% for t in templates %}<tr><td><b>{{ t.title }}</b><br><small>{{ t.id }}</small></td><td>{{ t.origin }}</td><td>{{ t.timeframe }}</td>
-<td><b style="{{ styles[t.id] }}">{{ t.grade }}</b><br><small>{{ t.reason }}</small>
+<td><b style="{{ dstyle }}">{{ t.deploy_status }}</b><br><small>{{ t.deploy_purpose }}</small></td>
+<td><span style="{{ style }}">{{ t.grade }}</span><br><small>{{ t.reason }}</small>
 {% if t.id in card_names %}<br><a href="/admin/research/{{ t.id }}">research card</a>{% elif t.info.provenance %}<br><small>{{ t.info.provenance }}</small>{% endif %}</td>
 <td>{% if t.gaps %}<ul style="margin:0;padding-left:1.2em">{% for g in t.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% else %}none{% endif %}</td>
 <td>{{ t.description }}</td><td>{{ t.trades_per_symbol }}</td>
@@ -25,7 +26,8 @@ parameter. max_positions = number of symbols.</p>
 
 DEPLOY_HTML = _page("""<h1>Deploy {{ t.title }}</h1>
 <p><small>{{ t.id }} (origin {{ t.origin }}) - {{ t.description }}</small></p>
-<p>Research grade: <b style="{{ style }}">{{ t.grade }}</b> <small>{{ t.reason }}</small> (information only, it does not block the deploy)
+<p>Deploy status: <b style="{{ dstyle }}">{{ t.deploy_status }}</b> <small>{{ t.deploy_purpose }}</small><br>
+Research verdict: <span style="{{ style }}">{{ t.grade }}</span> <small>{{ t.reason }}</small> (information only, it does not block the deploy)
 {% if t.gaps %}<br>Bot gaps:<ul style="margin:0">{% for g in t.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% endif %}</p>
 {% if errors %}<div style="color:#b00"><p>Not deployable yet:</p><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 {% if choices.error %}<p style="color:#b00">QuestDB could not be asked for the collected streams ({{ choices.error }}): no signal source can be chosen.</p>{% endif %}
@@ -41,10 +43,13 @@ DEPLOY_HTML = _page("""<h1>Deploy {{ t.title }}</h1>
 <table border="1" cellpadding="4"><tr><th>#</th><th>Symbol</th><th>Signal source</th></tr>
 {% for i in rows %}<tr><td>{{ i }}</td><td><input name="sym{{ i }}" value="{{ form.get('sym' ~ i, '') }}" maxlength="20" placeholder="e.g. BTCUSD"></td>
 <td><select name="sig{{ i }}"><option value="">-</option>
-<option value="same"{% if form.get('sig' ~ i) == 'same' %} selected{% endif %}>Same as execution account (its collected stream)</option>
-<optgroup label="Binance USD-M (QuestDB bn_book_ticker)">{% for b in choices.binance %}<option value="bn:{{ b }}"{% if form.get('sig' ~ i) == 'bn:' ~ b %} selected{% endif %}>Binance {{ b }}</option>{% endfor %}</optgroup>
+{% if same_ok or form.get('sig' ~ i) == 'same' %}<option value="same"{% if form.get('sig' ~ i) == 'same' %} selected{% endif %}>Same as execution account (its collected stream)</option>
+{% endif %}<optgroup label="Binance USD-M (QuestDB bn_book_ticker)">{% for b in choices.binance %}<option value="bn:{{ b }}"{% if form.get('sig' ~ i) == 'bn:' ~ b %} selected{% endif %}>Binance {{ b }}</option>{% endfor %}</optgroup>
 <optgroup label="cTrader collected streams (QuestDB ct_depth)">{% for a, sid, nm in choices.ctrader %}<option value="ct:{{ a }}:{{ sid }}"{% if form.get('sig' ~ i) == 'ct:' ~ a ~ ':' ~ sid %} selected{% endif %}>account {{ a }} symbol id {{ sid }}{% if nm %} ({{ nm }}){% endif %}</option>{% endfor %}</optgroup>
 </select></td></tr>{% endfor %}</table>
+{% if t.info.suggested_symbol %}<p><small>Suggested for this artifact: {{ t.info.suggested_symbol }} (traded symbol on the execution account) with the signal feed {{ t.info.signal_feed }}.</small></p>
+{% elif t.origin == "legacy" %}<p><small>Legacy artifacts read a cTrader signal. The collected cTrader account{% if data_accounts|length != 1 %}s are{% else %} is{% endif %}
+{{ data_accounts | join(", ") or "(none collected in the last 24 h)" }}: choose its stream (e.g. XAUUSD, BTCUSD) under "cTrader collected streams" or a Binance source; the execution account may be a different (demo) account.</small></p>{% endif %}
 <p><small>Only sources with data in the last 24 h are offered. Live accounts can be chosen as cTrader signal sources.</small></p>
 <h3>Parameters</h3>
 <p>The artifact's own values are filled in; change any of them to deploy with different parameters. A blank field keeps the
@@ -59,7 +64,8 @@ the bot's loader checks the values (keys and limits: docs/STRATEGY_ARTIFACTS.md 
 PREVIEW_HTML = _page("""<h1>Preview: deploy {{ s.name }}</h1>
 <table border="1" cellpadding="5">
 <tr><th>Strategy artifact</th><td>{{ s.strategy }} ({{ s.timeframe }} bars, origin {{ s.origin }})</td></tr>
-<tr><th>Research grade</th><td><b style="{{ style }}">{{ s.grade }}</b> <small>{{ s.reason }}</small> (information only)
+<tr><th>Deploy status</th><td><b style="{{ dstyle }}">{{ s.deploy_status }}</b> <small>{{ s.deploy_purpose }}</small></td></tr>
+<tr><th>Research verdict</th><td><span style="{{ style }}">{{ s.grade }}</span> <small>{{ s.reason }}</small> (information only)
 {% if s.gaps %}<ul style="margin:0">{% for g in s.gaps %}<li><small>{{ g }}</small></li>{% endfor %}</ul>{% endif %}</td></tr>
 <tr><th>Execution account</th><td>{% if s.live %}<b style="color:#b00">LIVE</b> {% else %}demo {% endif %}{{ s.account }}{% if s.broker %} ({{ s.broker }}){% endif %}</td></tr>
 <tr><th>Host</th><td>{{ s.host }}</td></tr>

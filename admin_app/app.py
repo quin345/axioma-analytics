@@ -389,14 +389,18 @@ def create_app(config: dict | None = None) -> Flask:
         accounts, choices, _, _ = deploy_inputs()
         return render_template_string(deploy_pages.DEPLOY_HTML, t=t, form=form, errors=errors, accounts=accounts,
                                       choices=choices, rows=range(1, deploy.FORM_ROWS + 1),
-                                      ovrows=deploy.override_rows(t, form), style=research_pages.grade_style(t.grade),
-                                      csrf=csrf_token()), status
+                                      ovrows=deploy.override_rows(t, form), style=research_pages.VERDICT_STYLE,
+                                      dstyle=research_pages.DEPLOY_STYLE, csrf=csrf_token(),
+                                      same_ok=any(c[0] == a["account_id"] for c in choices["ctrader"] for a in accounts if a["tradable"]),
+                                      data_accounts=sorted(set(c[0] for c in choices["ctrader"]))), status
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")
     @login_required
     def research_list():
-        return render_template_string(research_pages.LIST_HTML,
+        return render_template_string(research_pages.LIST_HTML, deploy_status=research_pages.DEPLOY_STATUS,
+                                      deploy_purpose=research_pages.DEPLOY_PURPOSE,
+                                      deploy_style=research_pages.DEPLOY_STYLE,
                                       rows=research_pages.list_rows(research_pages.catalog_root(cfg["research_dir"])))
 
     @app.get("/admin/research/<name>")
@@ -412,7 +416,7 @@ def create_app(config: dict | None = None) -> Flask:
     def catalog_page():
         ts = deploy.dc().list_templates(cfg["catalog_dir"])
         return render_template_string(deploy_pages.CATALOG_HTML, templates=ts,
-                                      styles=dict((t.id, research_pages.grade_style(t.grade)) for t in ts),
+                                      style=research_pages.VERDICT_STYLE, dstyle=research_pages.DEPLOY_STYLE,
                                       card_names=set(t.id for t in ts if t.origin == "research"
                                                      and research_pages.NAME_RE.match(t.id)))
 
@@ -435,7 +439,7 @@ def create_app(config: dict | None = None) -> Flask:
         session["deploy_preview"] = dict(token=token, t=clock(), params=res["params"], sha=res["sha"])
         return render_template_string(deploy_pages.PREVIEW_HTML, s=res["summary"], toml=res["toml"], sha=res["sha"],
                                       token=token, csrf=csrf_token(), strategy=res["params"]["strategy"],
-                                      style=research_pages.grade_style(res["summary"]["grade"]))
+                                      style=research_pages.VERDICT_STYLE, dstyle=research_pages.DEPLOY_STYLE)
 
     @app.post("/admin/deploy/confirm")
     @login_required

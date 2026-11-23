@@ -275,7 +275,9 @@ class TestCatalog(unittest.TestCase):
         a = tomllib.loads(D.artifact(self._card()))
         self.assertEqual(a["artifact"]["origin"], "research")
         self.assertEqual((a["artifact"]["research_grade"], a["artifact"]["signal_feed"],
-                          a["artifact"]["suggested_symbol"]), ("NOT DEPLOYABLE", "binance:XAUUSDT", "XAUUSDT->XAUUSD"))
+                          a["artifact"]["suggested_symbol"]), ("no edge after costs", "binance:XAUUSDT", "XAUUSDT->XAUUSD"))
+        self.assertEqual((a["artifact"]["deploy_status"], a["artifact"]["deploy_purpose"]),
+                         ("DEPLOYABLE", "forward test / discretionary"))   # whatever the research verdict
         self.assertEqual(len(a["artifact"]["bot_gaps"]), 1)
         st = a["strategy"]
         self.assertEqual((st["direction"], st["confirm"], st["confirm_mode"], st["size"], st["hold_bars"],

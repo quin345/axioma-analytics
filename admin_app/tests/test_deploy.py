@@ -78,8 +78,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(by["poc_reversion_1h-1m"].sections["strategy"]["limit_ttl_s"], 45)
         for t in ts:
             self.assertTrue(t.grade and t.reason, t.id)
-        self.assertEqual(by["poc_reversion_4h-5m"].grade, "FORWARD TEST")
-        self.assertEqual(by["XAUUSDT-rng60-rev1"].grade, "NOT DEPLOYABLE")
+            self.assertEqual((t.deploy_status, t.deploy_purpose), ("DEPLOYABLE", "forward test / discretionary"), t.id)
+            self.assertNotIn("NOT DEPLOYABLE", t.grade)
+            text = (CATALOG / t.id / "strategy.toml").read_text()
+            self.assertIn('deploy_status = "DEPLOYABLE"', text, t.id)          # written in every artifact file
+        self.assertEqual(by["poc_reversion_4h-5m"].grade, "no factory verdict")
+        self.assertEqual(by["poc_reversion_4h-5m"].reason, "no factory verdict; expected P&L negative per DESIGN.md")
+        self.assertEqual(by["XAUUSDT-rng60-rev1"].grade, "no edge after costs")
         self.assertEqual(by["XAUUSDT-rng60-rev1"].info["suggested_symbol"], "XAUUSDT->XAUUSD")
         self.assertEqual(by["XAUUSDT-rng60-rev1"].info["signal_feed"], "binance:XAUUSDT")
         for f in CATALOG.glob("*/strategy.toml"):
@@ -185,6 +190,63 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((data["state_dir"], data["log_dir"], data["host"]),
                          ("state/cat-test", "logs/cat-test", "demo.ctraderapi.com"))
 
+
+
+class EveryArtifactDeployableTests(unittest.TestCase):
+    """All 8 artifacts, end to end and offline: the deploy form's build (render + the bot's loader), the root helper's
+    staged-structure check and the bot's own loader ("autotrade check" runs config.load). Execution account: the demo
+    48664595; QuestDB choices and accounts are fakes shaped like production (collected cTrader account 48449283 only,
+    the demo streams retired in deploy/ctrader_streams.toml)."""
+    CASES = dict(
+        [(t, dict(syms=[("XAUUSD", "bn:XAUUSDT")])) for t in ("XAUUSDT-rng60-rev1",)]
+        + [("BTCUSDT-rev1-rng60", dict(syms=[("BTCUSD", "bn:BTCUSDT")])),
+           ("ETHUSDT-rev1-rng60", dict(syms=[("ETHUSD", "bn:ETHUSDT")]))]
+        + [(t, dict(syms=[("XAUUSD", f"ct:{LIVE}:41"), ("BTCUSD", f"ct:{LIVE}:114")])) for t in LEGACY])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tok = Path(self.tmp.name) / "tok"
+        write_account(tok, DEMO, False)
+        write_account(tok, LIVE, True)
+        self.accounts = deploy.account_rows(str(tok))
+        # the repo's own streams file: labels and the retired demo streams
+        self.choices = deploy.signal_choices(fake_qdb(bn=("BTCUSDT", "ETHUSDT", "XAUUSDT", "XAUTUSDT"),
+                                                      ct=((DEMO, "41"), (DEMO, "10026"), (LIVE, "41"), (LIVE, "114"))))
+
+    def test_the_collected_data_account_is_offered_and_the_retired_demo_streams_are_not(self):
+        self.assertEqual([(a, sid, nm) for a, sid, nm in self.choices["ctrader"]],
+                         [(LIVE, 41, "XAUUSD"), (LIVE, 114, "BTCUSD")])
+        self.assertEqual(self.choices["binance"], ["BTCUSDT", "ETHUSDT", "XAUTUSDT", "XAUUSDT"])
+
+    def test_all_eight_artifacts_preview_and_pass_the_helper_and_the_bot_loader(self):
+        self.assertEqual(sorted(self.CASES), sorted(LEGACY + RESEARCH))
+        for i, (tid, case) in enumerate(sorted(self.CASES.items())):
+            with self.subTest(t=tid):
+                form = dict(strategy=tid, name=f"e2e-{i}", account=DEMO)
+                for n, (sym, sig) in enumerate(case["syms"], start=1):
+                    form[f"sym{n}"], form[f"sig{n}"] = sym, sig
+                res, errors = deploy.build(form, self.accounts, self.choices, set())
+                self.assertEqual(errors, [])
+                self.assertEqual(res["summary"]["deploy_status"], "DEPLOYABLE")
+                self.assertEqual(res["summary"]["account"], DEMO)
+                self.assertEqual(res["symbols"], [s for s, _ in case["syms"]])
+                data = ctl.check_staged(res["toml"], f"e2e-{i}")             # the root helper's structure check
+                self.assertEqual(data["execution"], dict(account=DEMO))
+                self.assertEqual(data["data"]["source"], "questdb_binance" if tid in RESEARCH else "questdb")
+                st = load_with_bot(res["toml"], self.tmp.name)                # the bot's "autotrade check" loader
+                self.assertEqual((st.execution_account, st.symbols), (DEMO, res["symbols"]))
+                if tid in RESEARCH:
+                    self.assertEqual(st.signal, dict((s, dc.binance_signal(sg[3:])) for s, sg in case["syms"]))
+                else:
+                    self.assertEqual(st.signal, dict(XAUUSD=dc.ctrader_signal(LIVE, 41),
+                                                     BTCUSD=dc.ctrader_signal(LIVE, 114)))
+
+    def test_same_as_execution_account_is_refused_clearly_for_the_retired_demo_streams(self):
+        form = dict(strategy="poc_reversion_4h-5m", name="e2e-same", account=DEMO, sym1="XAUUSD", sig1="same")
+        res, errors = deploy.build(form, self.accounts, self.choices, set())
+        self.assertIsNone(res)
+        self.assertIn("choose a collected account's stream", errors[0])
 
 
 class Tree(unittest.TestCase):
@@ -315,7 +377,7 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(list(data["strategy"])[-1], "filter")           # appended
         head = text.split("symbols =")[0]
         self.assertIn("catalog template XAUUSDT-rng60-rev1", head)
-        self.assertIn("grade NOT DEPLOYABLE", head)
+        self.assertIn("research verdict no edge after costs", head)
         self.assertIn("#   strategy.entry_z: 1.0 -> 2.0", head)
         self.assertIn("#   strategy.filter: (not set) -> \"momentum_15m\"", head)
         self.assertIn("#   risk.stale_s: 30 -> 45", head)
@@ -535,6 +597,24 @@ class RouteTests(Tree):
         self.assertEqual(self.c.get("/admin/deploy/confirm", base_url=HOST).status_code, 405)
         self.assertEqual(self.c.get("/admin/deploy/preview", base_url=HOST).status_code, 405)
 
+    def test_legacy_form_points_at_the_collected_data_account_and_hides_same(self):
+        # production shape: only the data account 48449283 has collected cTrader streams (the demo's are retired)
+        users = Path(self.tmp.name) / "users2.json"
+        users.write_text((Path(self.tmp.name) / "users.json").read_text())
+        app = create_app(dict(secret_key="test-key", token_dir=str(self.tok), users_path=str(users),
+                              creds_path="/nonexistent", status_secret="x", instances_ct_dir=self.ct,
+                              instances_unit_dir=self.units, systemctl_run=FakeRun(), helper_run=self.helper,
+                              qdb_query=fake_qdb(ct=((LIVE, "41"), (LIVE, "114"))), streams=STREAMS))
+        c = app.test_client()
+        c.post("/admin/login", data=dict(username="admin", password=PASSWORD), base_url=HOST)
+        page = c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
+        self.assertIn('value="ct:' + LIVE + ':41"', page)
+        self.assertIn('value="ct:' + LIVE + ':114"', page)
+        self.assertNotIn(DEMO + " symbol id", page)
+        self.assertNotIn('value="same"', page)                        # no collected stream on the demo account
+        self.assertIn("The collected cTrader account is\n" + LIVE, page)
+        self.assertIn("Deploy status:", page)
+
     def test_preview_needs_csrf_and_renders_the_exact_toml(self):
         self.login()
         self.assertEqual(self.preview("wrong").status_code, 403)
@@ -646,9 +726,12 @@ class RouteTests(Tree):
         for tid in LEGACY + RESEARCH:
             self.assertIn(f"/admin/deploy?strategy={tid}", page)
         self.assertEqual(page.count("<button>Deploy...</button>"), 8)       # nothing is blocked
-        self.assertIn("NOT DEPLOYABLE", page)
-        self.assertIn("background:#b00", page)                                  # coloured as on /admin/research
-        self.assertIn("FORWARD TEST", page)
+        self.assertEqual(page.count("DEPLOYABLE</b>"), 8)                      # deploy status, green, every artifact
+        self.assertEqual(page.count("background:#1a7f37"), 8)
+        self.assertNotIn("NOT DEPLOYABLE", page)
+        self.assertNotIn("background:#b00", page)
+        self.assertIn("no edge after costs", page)                              # the research verdict, neutral
+        self.assertIn("no factory verdict; expected P&amp;L negative per DESIGN.md", page)
         self.assertIn('href="/admin/research/XAUUSDT-rng60-rev1"', page)
         self.assertIn("journal C11 depth_imbalance_1pct: journal only", page)  # a gap, informational
         self.assertIn("legacy", page)
@@ -664,8 +747,11 @@ class RouteTests(Tree):
         self.assertIn('name="ov_strategy_filter" value=""', page)            # not set in the artifact
         self.assertIn('name="ov_risk_reject_breaker" value="3, 10"', page)
         self.assertIn('name="ov_kill_enabled" value="true"', page)
-        self.assertIn("NOT DEPLOYABLE", page)
+        self.assertIn("Deploy status:", page)
+        self.assertIn("Research verdict:", page)
+        self.assertNotIn("NOT DEPLOYABLE", page)
         self.assertIn("does not block the deploy", page)
+        self.assertIn("Suggested for this artifact: XAUUSDT-&gt;XAUUSD", page)
         legacy = self.c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
         self.assertIn('name="ov_strategy_entry_z" value="1.0"', legacy)
         self.assertIn('name="ov_strategy_hold_bars" value=""', legacy)
@@ -676,14 +762,16 @@ class RouteTests(Tree):
         f.update(kw)
         return f
 
-    def test_a_not_deployable_research_artifact_deploys_with_its_own_parameters(self):
+    def test_a_no_edge_research_artifact_deploys_with_its_own_parameters(self):
         self.login()
         csrf = self.csrf()
         r = self.preview(csrf, **self.xau())
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         page = r.get_data(as_text=True)
         self.assertIn("0 changed from the artifact", page)
-        self.assertIn("NOT DEPLOYABLE", page)
+        self.assertIn("<th>Deploy status</th>", page)
+        self.assertIn("<th>Research verdict</th>", page)
+        self.assertNotIn("NOT DEPLOYABLE", page)
         tok = self.token_of(r)
         r = self.c.post("/admin/deploy/confirm", data=dict(csrf=csrf, token=tok), base_url=HOST)
         self.assertEqual(r.status_code, 200)

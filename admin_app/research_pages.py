@@ -23,26 +23,30 @@ def _page(body: str) -> str:
 
 
 LIST_HTML = _page("""<h1>Research strategy catalog</h1>
-<p>Research runs of the 1-minute strategy factory under pre-registration sf1m-v1.1. A strategy becomes deployable
-only with grade DEPLOYABLE; the grade and the bot gaps are the research outcome, shown to inform you: every strategy
-is an artifact (strategy.toml) you can deploy at your own discretion on the artifacts page. This page is read-only.</p>
-<table border="1" cellpadding="5"><tr><th>Name</th><th>Symbol</th><th>Run</th><th>Grade</th><th>Primary cost path</th>
+<p>Research runs of the 1-minute strategy factory under pre-registration sf1m-v1.1. Every strategy is an artifact
+(strategy.toml) with deploy status DEPLOYABLE for a forward test or discretionary use, on the artifacts page. The
+research verdict (grey) and the bot gaps are the research outcome, shown to inform you; they never block a deploy.
+This page is read-only.</p>
+<table border="1" cellpadding="5"><tr><th>Name</th><th>Symbol</th><th>Run</th><th>Deploy status</th><th>Research verdict</th><th>Primary cost path</th>
 <th>Test trades</th><th>Test net bp/trade</th><th>Top 3 (role)</th><th>Bot gaps</th></tr>
 {% for r in rows %}<tr><td><a href="/admin/research/{{ r.name }}">{{ r.name }}</a></td><td>{{ r.symbol }}</td>
 <td>{{ r.run_id }}<br><small>{{ r.created_utc }}</small></td>
-<td style="{{ r.style }}"><b>{{ r.grade }}</b></td><td>{{ r.primary_path }}</td><td>{{ r.test_trades }}</td>
+<td><b style="{{ deploy_style }}">{{ deploy_status }}</b><br><small>{{ deploy_purpose }}</small></td>
+<td style="{{ r.style }}">{{ r.grade }}</td><td>{{ r.primary_path }}</td><td>{{ r.test_trades }}</td>
 <td>{{ r.net }}</td><td>{{ r.top3 }}</td><td>{{ r.bot_gaps }}</td></tr>{% endfor %}</table>
 {% if not rows %}<p>No strategies in the catalog.</p>{% endif %}
 <p><a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/">Dashboard</a></p>""")
 
 DETAIL_HTML = _page("""<h1>{{ name }}</h1>
-<p><b style="{{ style }}">{{ grade }}</b> - read-only research card. <a href="/admin/deploy?strategy={{ name }}">Deploy this artifact...</a> (your decision; the grade does not block it).</p>
+<p><b style="{{ deploy_style }}">{{ deploy_status }}</b> <small>{{ deploy_purpose }}</small>
+<span style="{{ style }}">research verdict: {{ grade }}</span> - read-only research card.
+<a href="/admin/deploy?strategy={{ name }}">Deploy this artifact...</a> (your decision; the verdict does not block it).</p>
 <h2>Run</h2>
 <table border="1" cellpadding="4">{% for k, v in run %}<tr><th align="left">{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
 <h2>Data window</h2>
 <table border="1" cellpadding="4">{% for k, v in data %}<tr><th align="left">{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
-<h2>Verdict</h2>
-<p><b style="{{ style }}">{{ grade }}</b> (primary path {{ primary_path }})</p>
+<h2>Research verdict</h2>
+<p><span style="{{ style }}">{{ grade }}</span> (primary path {{ primary_path }}; this is the research outcome, not the deploy status)</p>
 <ul>{% for x in reasons %}<li>{{ x }}</li>{% endfor %}</ul>
 <h2>Bot gaps ({{ gaps|length }}, information only)</h2>
 {% if gaps %}<ul>{% for g in gaps %}<li>{{ g }}</li>{% endfor %}</ul>{% else %}<p>None.</p>{% endif %}
@@ -71,15 +75,20 @@ DETAIL_HTML = _page("""<h1>{{ name }}</h1>
 <p><a href="/admin/research">Back to the research catalog</a> | <a href="/admin/">Dashboard</a></p>""")
 
 
+DEPLOY_STATUS = "DEPLOYABLE"                     # every artifact; the research verdict never changes it
+DEPLOY_PURPOSE = "forward test / discretionary"
+DEPLOY_STYLE = "color:#fff;background:#1a7f37;padding:1px 6px"
+VERDICT_STYLE = "color:#333;background:#e6e6e6;padding:1px 6px"   # neutral: the research verdict is information
+
+
+def verdict_label(grade: str) -> str:
+    """A card grade as a research-verdict wording (same mapping as research/strategy_factory/deploy.py)."""
+    g = str(grade or "")
+    return "no edge after costs" if g.upper().startswith("NOT") else g.lower() or "-"
+
+
 def grade_style(grade: str) -> str:
-    g = (grade or "").upper()
-    if g.startswith("NOT"):
-        return "color:#fff;background:#b00;padding:1px 6px"
-    if g.startswith("DEPLOYABLE"):
-        return "color:#fff;background:#1a7f37;padding:1px 6px"
-    if g.startswith("FORWARD"):
-        return "color:#000;background:#f0ad00;padding:1px 6px"
-    return "color:#fff;background:#777;padding:1px 6px"
+    return VERDICT_STYLE
 
 
 def num(x, nd: int = 2) -> str:
@@ -119,8 +128,8 @@ def list_rows(root: str) -> list[dict]:
         if not isinstance(r, dict) or not NAME_RE.match(str(r.get("name", ""))):
             continue
         rows.append(dict(name=r["name"], symbol=r.get("symbol", "-"), run_id=r.get("run_id", "-"),
-                         created_utc=r.get("created_utc", ""), grade=r.get("grade", "-"),
-                         style=grade_style(r.get("grade", "")), primary_path=r.get("primary_path", "-"),
+                         created_utc=r.get("created_utc", ""), grade=verdict_label(r.get("grade", "-")),
+                         style=VERDICT_STYLE, primary_path=r.get("primary_path", "-"),
                          test_trades=num(r.get("test_trades")), net=num(r.get("test_net_bp")),
                          top3=", ".join(str(x) for x in r.get("top3") or []) or "-",
                          bot_gaps=num(r.get("bot_gaps"))))
@@ -201,7 +210,8 @@ def detail_context(name: str, card: dict, stub) -> dict:
     if card.get("selection_notes"):
         extra["selection_notes"] = card["selection_notes"]
     strat = card.get("strategy") or {}
-    return dict(name=name, grade=v.get("grade", "-"), style=grade_style(v.get("grade", "")), primary_path=prim,
+    return dict(name=name, grade=verdict_label(v.get("grade", "-")), style=VERDICT_STYLE,
+                deploy_status=DEPLOY_STATUS, deploy_purpose=DEPLOY_PURPOSE, deploy_style=DEPLOY_STYLE, primary_path=prim,
                 reasons=v.get("reasons") or [], gaps=(card.get("deployability") or {}).get("bot_gaps") or [],
                 run=run, data=dwin, top3=top3, params=_kv(strat), backtest=bt, hyps=hyps,
                 extra=json.dumps(extra, indent=1, sort_keys=True) if extra else "", stub=stub)

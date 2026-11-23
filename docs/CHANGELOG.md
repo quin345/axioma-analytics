@@ -5,6 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### All strategies deployable: deploy status separated from the research verdict
+- Owner: "make all strategies deployable for forward and discretionary purposes". Branch `feat/all-strategies-deployable`.
+- Every artifact (3 research, 5 legacy) now carries `deploy_status = "DEPLOYABLE"` and `deploy_purpose = "forward test / discretionary"`; the factory emits both for future runs (`research/strategy_factory/deploy.py`). The research verdict stays as information: `research_grade` is worded "no edge after costs" for the three research strategies (card.json results unchanged, byte-identical; the grade string "NOT DEPLOYABLE" stays there) and "no factory verdict" for the legacy five (reason: expected P&L negative per DESIGN.md).
+- Admin pages (/admin/research, /admin/catalog, deploy form and preview): the big green badge is the deploy status; the research verdict is neutral grey beside it. No red "NOT DEPLOYABLE" any more. card.md and INDEX.md show both.
+- Deploy form: legacy artifacts get a note naming the collected cTrader account (48449283); "same as execution account" is offered only when a tradable account has a collected stream (the demo 48664595 streams are retired).
+- Offline end-to-end test of all 8 artifacts: deploy form build (render + bot loader), root helper `check_staged`, bot `config.load`, execution account 48664595; research artifacts with Binance signals (XAUUSDT->XAUUSD, BTCUSDT->BTCUSD, ETHUSDT->ETHUSD), legacy ones with cTrader 48449283/41 and /114. No blocker found; the root helper is unchanged (no re-install).
+
 ### Cutover executed: cTrader data from 48449283 only, Event Hub ingestion stopped
 - Owner (2026-11-23): stopping all bots is fine as long as data and strategy artifacts are kept; transition everything, merge, delete finished worktrees.
 - 04:58 pre-check: QuestDB `ct_depth` fresh for 48449283/41, /114 and 48664595/41, /10026. Merged `feat/ct-source-48449283`; `autotrade check` OK on all 8 configs.

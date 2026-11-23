@@ -8,8 +8,10 @@ title = "poc_reversion_4h on 30m bars"
 description = "poc_reversion_4h: mean reversion to the volume point of control. 30-minute bars of the same signal. Taker entries and exits, stop 4 x per-bar sigma. Expected P&L is negative (forward test of the research signal)."
 origin = "legacy"
 strategy = "poc_reversion_4h"
-research_grade = "FORWARD TEST"
-research_reason = "no strategy-factory verdict: a research signal run as a live forward test; expected P&L is negative"
+deploy_status = "DEPLOYABLE"
+deploy_purpose = "forward test / discretionary"
+research_grade = "no factory verdict"
+research_reason = "no factory verdict; expected P&L negative per DESIGN.md"
 provenance = "5-minute hypothesis screen research/output/screen; bot design ctrader_autotrade/DESIGN.md; derived from config.30m.toml (ax30m)"
 max_trades_day_per_symbol = 50   # risk.max_trades_day = this x number of symbols (as the existing configs)
 # risk.max_positions = number of symbols (one position per symbol)

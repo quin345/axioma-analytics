@@ -73,9 +73,11 @@ Single-threaded Python, one Fabric connection, QuestDB only for the last 44 h of
 * Roles: direction (z > entry_z), confirm (sign agreement), filter (spread family, z > 2 blocks), size (half size
   at z > 2), journal (duplicate role). Hold = the direction pick's horizon with rollover; stop 4 x sigma_bar.
   entry_z chosen on discovery only.
-* Verdict on the test window, primary path (XAUUSDT and BTCUSDT: CFD; ETHUSDT: Binance): DEPLOYABLE (demo forward
+* Deploy status is separate: every strategy is DEPLOYABLE (forward test / discretionary), whatever the verdict.
+* Research verdict on the test window, primary path (XAUUSDT and BTCUSDT: CFD; ETHUSDT: Binance): DEPLOYABLE (demo forward
   test) if net > 0 with 90 % bootstrap lower bound > 0 and validation net > 0; FORWARD-TEST CANDIDATE if net > 0
-  only; else NOT DEPLOYABLE.
+  only; else NOT DEPLOYABLE (card.json keeps these grade strings; the artifact, card.md and the admin pages word the
+  last one as "no edge after costs" and show it beside the deploy status, never as the deploy status).
 
 ## Costs (bp of notional, per round trip unless stated)
 
@@ -91,7 +93,7 @@ Single-threaded Python, one Fabric connection, QuestDB only for the last 44 h of
 research/strategy_catalog/SYMBOL-strat-name/ holds card.json (run id, data window, pre-registration hash, every
 hypothesis with coverage, discovery cells, best cell, q, validation, pass flags; top 3 with roles; strategy
 parameters; backtest metrics for both paths and all segments; verdict; deployability), card.md (summary) and
-strategy.toml (the strategy artifact: [artifact] name, origin "research", run id, prereg hash, research grade and reason,
+strategy.toml (the strategy artifact: [artifact] name, origin "research", run id, prereg hash, deploy status DEPLOYABLE and purpose, research verdict and reason,
 signal feed and suggested traded symbol, bot gaps; then the baked-in [instance] timeframe, [strategy] bot keys, [risk],
 [kill], [data] timing; no account, symbols or secrets; format in docs/STRATEGY_ARTIFACTS.md). Every run writes it
 (deploy.artifact, from catalog.write_card; none for a card without a direction role). INDEX.md and index.json list
