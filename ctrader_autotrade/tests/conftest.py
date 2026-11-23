@@ -1,4 +1,5 @@
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -26,3 +27,25 @@ def make_toml(tmp_path):
         p.write_text(text)
         return p
     return _make
+
+
+class _ShippedTomlWithoutExecution:
+    """config.tomllib for the tests: the shipped config*.toml files carry [execution] account = "48664595" (the live
+    account store). The tests drive them with their own tmp .env and fake transports, so that table is dropped from
+    the shipped files only (tmp tomls are untouched); test_shipped_execution.py checks the table itself."""
+    loads = staticmethod(tomllib.loads)
+    TOMLDecodeError = tomllib.TOMLDecodeError
+
+    @staticmethod
+    def load(fh):
+        data = tomllib.load(fh)
+        p = Path(getattr(fh, "name", "")).resolve()
+        if p.parent == Path(__file__).resolve().parent.parent and p.name.startswith("config"):
+            data.pop("execution", None)
+        return data
+
+
+@pytest.fixture(autouse=True)
+def _shipped_configs_without_execution(monkeypatch):
+    from autotrade import config
+    monkeypatch.setattr(config, "tomllib", _ShippedTomlWithoutExecution)

@@ -17,6 +17,10 @@ name = "ax1m"              # cTrader label on every order (so on its positions) 
 timeframe = "1m"           # 1-minute bars, 60 min POC window, z over 60 bars
 # never set claim_unlabelled or the 5-minute bot's labels here: config validation refuses them
 
+[execution]               # the DEMO account the bot trades: its token pair comes from the account store
+                           # (/etc/axioma/tokens/accounts/48664595.json), not from .env
+account = "48664595"
+
 [aliases]
 XAUUSD = ["XAUUSD.pro", "GOLD"]
 BTCUSD = ["BTCUSD.pro", "BITCOIN"]

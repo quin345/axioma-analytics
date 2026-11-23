@@ -238,7 +238,21 @@ least two attempts before expiry) and writes the new pair under an exclusive flo
   token expires within 1 h and the store already holds a newer one, exits 0 to switch before expiry.
 - **Bots** with `[execution] account` read the same file at every handshake and refresh over their own connection
   only when the broker rejects the token and the file still holds the pair they used
-  (`ctrader_autotrade/autotrade/account_store.py`).
+  (`ctrader_autotrade/autotrade/account_store.py`). Since 2026-11-23 every bot config (`config*.toml`, all eight)
+  has `[execution] account = "48664595"`; the bot's `.env` then needs only `clientID` and `clientSecret` (plus
+  `KUSTO_*` / `AZURE_*` for a `source = "kql"` instance) and no longer reads `access_token`, `refresh_token`,
+  `access_token_expires_in`, `obtained_at_epoch` or `ctidTradeAccountId`.
+- **Tick backfill** (`tools/ctrader_backfill`, daily 03:23, root) takes the access token from the same file for the
+  env file's `ctidTraderAccountId` (read only, shared flock; the env `access_token` only when there is no store
+  file or `TOKEN_SOURCE=env`) and logs `access token from account store ... fingerprint <fp>`. It runs as root, which
+  reads the 0700 store dir. Its default account is 48449283 (live host, XAUUSD 41), env file
+  `/etc/ctrader-collector/icmarketssc-48449283-XAUUSD.env`.
+- **Retiring the static copies.** The token lines (`access_token`, `refresh_token`, `access_token_expires_in`,
+  `obtained_at_epoch`) in `ctrader_autotrade/.env` and in `/etc/ctrader-collector/*.env`, and the legacy stores
+  `/etc/axioma/tokens/{collector,autotrade}.json` (+ `.lock`, `.migrated.json`), are read by nothing once the bots
+  and the backfill run on this change; delete them (commands in CHANGELOG 2026-11-23). The disabled
+  `token-refresh-collector` / `token-refresh-autotrade` timers only drive the legacy `--consumer` mode and can be
+  removed.
 
 **Check** (no token values; fingerprints only):
 
@@ -256,5 +270,5 @@ account by hand, `cd /root/axioma-analytics && sudo -u axioma venv/bin/python -m
 (or reconnect the account on the admin page). The collector picks the new token up at its next restart (within 10 s
 when it is in the reject loop).
 
-**Force the old env token** (rollback lever, root): add `TOKEN_SOURCE=env` to
+**Force the old env token** (rollback lever, root; only while the env file still holds the token lines): add `TOKEN_SOURCE=env` to
 `/etc/ctrader-collector/<instance>.env` and restart the instance; remove the line to return to the store.

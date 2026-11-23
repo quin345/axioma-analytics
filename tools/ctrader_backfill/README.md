@@ -10,14 +10,18 @@ QuestDB tables `ct_tick` and `ct_backfill_log`.
   `ForbiddenMessage` before it reaches the wire (tests in `tests/test_backfill.py`).
 * One connection, at most 2 requests/s (API limit is 5/s for historical data). Rate-limit
   answers are retried with 5/20/60 s backoff, any other error aborts the run.
-* No token refresh: an expired token aborts. Credentials come from the collector env files
-  (`--env-file`), are parsed in-process and never logged.
+* No token refresh: an expired token aborts. App credentials, host and symbol come from the collector env file
+  (`--env-file`), parsed in-process and never logged. The access token comes from the per-account store
+  `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json` when that file exists (`TOKEN_DIR` / `AXIOMA_TOKEN_DIR`;
+  read only, shared flock, account id checked, the `ctrader_collector/collector/token_source.py` rule); the env file's
+  `access_token` is only the fallback when there is no store file (or `TOKEN_SOURCE=env`). The store dir is
+  axioma 0700, so run as root (the cron does) or as axioma. The log shows the source and the sha256 fingerprint.
 * Reuses the vendored client in `/root/data-mining-project/src` (override with
   `CTRADER_OPEN_API_SRC`).
 
 ## Usage (from the repo/worktree root)
     venv/bin/python -m tools.ctrader_backfill --env-file /etc/ctrader-collector/icmarketssc-48664595-XAUUSD.env --from 2025-12-11 --to 2026-11-20
-    tools/ctrader_backfill/run_all.sh            # active brokers (icmarketssc; BROKERS=... to override)
+    tools/ctrader_backfill/run_all.sh            # default BROKERS=icmarketssc-48449283 (live host); BROKERS=icmarketssc-48664595 for the demo account
     FROM=2026-11-21 tools/ctrader_backfill/run_all.sh   # daily top-up (re-fetches today's partial day)
 
 Resumable: completed (broker, side, UTC day) units are appended to
@@ -27,7 +31,9 @@ time; QuestDB `DEDUP UPSERT KEYS(ts, broker, symbol_id, side, price)` makes re-w
 The broker-side symbol name is the first entry of `symbols` in the env file
 (`XAUUSD` on icmarketssc, `XAUUSD.pro` on acgmarkets); `ct_tick.symbol` is always `XAUUSD`.
 acgmarkets was backfilled from 2025-12-11 to 2026-11-20 and its collector was retired on 2026-11-21: its rows
-stay in `ct_tick` (and in Fabric) as history, and the daily top-up only fetches icmarketssc.
+stay in `ct_tick` (and in Fabric) as history. Since 2026-11-23 the daily top-up fetches account 48449283 (live host,
+XAUUSD symbol 41, the collected data account) instead of the demo account 48664595; the checkpoint is keyed by
+(broker, side, day) and the dedup key has no account column, so both accounts' ticks of the same quote fall together.
 
 ## API behaviour (verified by experiment)
 * Response is **newest first**; `tickData[0]` holds the absolute timestamp (ms) and price
