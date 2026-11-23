@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 09:00 UTC
+Last updated: 2026-11-23 09:15 UTC
 
 ---
 
@@ -46,11 +46,9 @@ flowchart LR
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
 | `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS, MD_CTRADER via `SHIP_STREAMS` in `/etc/dataplane/fabric-shipper.env`) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
-| `ctrader-autotrade` (ax5m) | 5-min bot, DEMO; signal 48449283 via QuestDB | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | running |
-| `ctrader-autotrade-1m` (ax1m) | 1-min bot, DEMO; signal 48449283 via QuestDB | `config.1m.toml` | `state/ax1m/autotrade.db` | running |
-| `ctrader-autotrade-15m` (ax15m) | 15-min bot, DEMO; signal 48449283 via QuestDB | `config.15m.toml` | `state/ax15m/autotrade.db` | running |
-| `ctrader-autotrade-30m` (ax30m) | 30-min bot, DEMO; signal 48449283 via QuestDB | `config.30m.toml` | `state/ax30m/autotrade.db` | running |
-| `ctrader-autotrade-1h` (ax1h) | 1-hour bot, DEMO; signal 48449283 via QuestDB | `config.1h.toml` | `state/ax1h/autotrade.db` | running |
+| `ctrader-autotrade` (ax5m) | 5-min bot, DEMO; signal 48449283 via QuestDB; `[execution] account = "48664595"` (token from the account store) | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | **stopped** by the owner from the admin page 2026-11-23 08:28 (unit still enabled: it starts again on reboot) |
+| `ctrader-autotrade-test-btc-eurusd` (test-btc-eurusd) | owner test bot from the deploy page (2026-11-23 08:33): 1m, trades EURUSD on 48664595, signal Binance BTCUSDT (`questdb_binance`) | `config.test-btc-eurusd.toml` (untracked) | `state/test-btc-eurusd/` | running |
+| `ctrader-autotrade-test-ct-btcusd` (test-ct-btcusd) | owner test bot from the deploy page (2026-11-23 08:38): 1m, trades BTCUSD on 48664595, signal cTrader 48449283/114 (`questdb`) | `config.test-ct-btcusd.toml` (untracked) | `state/test-ct-btcusd/` | running |
 | `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; cTrader reads **never touch Kusto**: `WEBAPP_RAW_SOURCE=platform` = QuestDB `ct_depth` ≤ 47 h + Fabric `market.ct_depth` (instrument list, series, book, ticks, activity, VAP, status stream freshness); drop-ins `axioma.service.d/fabric.conf` (`FABRIC_SERVER`/`FABRIC_DATABASE`) and `raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`, installed at the cutover)) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
@@ -79,7 +77,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
 | Strategy catalog | `research/strategy_catalog/` (committed): **every strategy artifact** `<name>/strategy.toml` (parameters baked in; origin `research` or `legacy`; deploy status DEPLOYABLE, research verdict, bot gaps); research folders `SYMBOL-strat-name` also hold card.json and card.md, the five legacy artifacts (`poc_reversion_4h-5m/-15m/-30m/-1h`, `poc_reversion_1h-1m`, = today's bots, values unchanged) have no card; `INDEX.md`, `index.json` | strategies, research results, verdicts, deploy artifacts | `research/strategy_factory` runs (card + artifact on every run; `python -m research.strategy_factory artifacts` regenerates them from the cards) | admin deploy page `/admin/catalog` and `/admin/deploy` (code in this branch, live after merge, helper re-install and an admin restart); read-only pages `/admin/research` and `/admin/research/<name>` (card + strategy.toml + link to deploy) |
 | Backfill checkpoint | `tools/ctrader_backfill/checkpoint.jsonl` (gitignored) | days already in `ct_tick` | backfill | backfill |
-| Account token store | `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json` (axioma 0600; `.lock`, `.prev`, `.status.json` beside it) | one cTrader token pair per account (48449283 live, 48664595 demo) | admin page (OAuth callback), `token-refresh-accounts.timer`, a bot after a rejected token | all bots (`[execution] account = "48664595"` in every `config*.toml`), collectors (read only, at every start), the tick backfill (read only) once `chore/token-store-only` is deployed |
+| Account token store | `/etc/axioma/tokens/accounts/<ctidTraderAccountId>.json` (axioma 0600; `.lock`, `.prev`, `.status.json` beside it) | one cTrader token pair per account (48449283 live, 48664595 demo) | admin page (OAuth callback), `token-refresh-accounts.timer`, a bot after a rejected token | all bots (`[execution] account = "48664595"` in every `config*.toml`), collectors (read only, at every start), the tick backfill (read only). **The only token copies on the host** (2026-11-23 09:02: static token lines removed from `ctrader_autotrade/.env` and every `/etc/ctrader-collector/*.env`; legacy `collector.json`/`autotrade.json` stores and the `token-refresh-collector`/`-autotrade` units deleted). Forced refresh verified 2026-11-23 08:50 (both accounts refreshed; new pairs expire 2026-12-23 18:50; cTrader did not invalidate the old access tokens; collectors restarted onto the new token 09:00, demo token checked with `autotrade probe`). The refresher needs `/etc/axioma/ctrader-app.env` (`CTRADER_APP_CLIENT_ID`/`_SECRET`) |
 
 **Host capacity (2026-11-21 13:46, after commit batching, with ETHUSDT):** load ≈ 12.5 on 8 cores (was ≈ 20), QuestDB ≈ 4.2 cores (was ≈ 6), CPU pressure ≈ 45 % (was 78 %), ≈ 2.7 k QuestDB commits/min (was ≈ 12 k). Writer visibility 20–280 ms in steady state. The 2-minute stalls came from the BTCUSDT collector being throttled at `CPUQuota=50%` (publisher fell 230 k msgs behind in bursts); fixed by the 150 % drop-in and pipelined acks. Remaining levers: P3 cutover (ends the direct double write, ≈ 45 % of commits); QuestDB log level ERROR + docker log rotation (log ≈ 14 GB/day, 6 GB now; 516 GB free); P9 hourly partitions.
 
@@ -89,16 +87,13 @@ Disk: QuestDB grows ≈ 6–7 GB/day for XAUUSDT plus the three newer symbols; n
 
 All: one DEMO account (icmarketssc 48664595, hedged; orders, quotes, stops and the spread guard's quote); the five CFD-sourced bots take their **signal from account 48449283** (`[signal]`, `[data] source = "questdb"`, no KQL; since the 2026-11-23 cutover, docs/DATA_SOURCE_TRANSITIONS.md), **daily loss limits off** (information discovery; still on: cumulative kill 500 ccy per instance, 15-loss pause, reject breaker, trade cap, spread guard), symbols XAUUSD + BTCUSD, `entry_z` 1.0, taker entry and exit, `stop_k` 4.0, `grace_s` 2, time exit after one bar. Signal = z-score of `poc_reversion_<POC window>`. The five instances differ **only by timeframe** (and timeframe-scaled limits): they are the timeframe experiment.
 
-| Instance | Timeframe | Signal | Max trades per day | Experiment question | State |
+**2026-11-23 08:26–08:38 UTC: the owner flattened, stopped and deleted the timeframe-experiment bots from the admin page** (`autotrade-ctl delete`: each moved to `/root/axioma-archive/<name>-<UTC>/` with its config, logs, state (journal) and unit; nothing destroyed). Deleted: ax1m, ax15m, ax30m, ax1h, ax5m-bn, ax15m-bn, ax1m-bn (and earlier btcusd-testboi, 05:14). Their tracked `config.*.toml` files are still in git (the 08:49 merge of `chore/token-store-only` restored them in the checkout; tests and the deploy page's taken-name check read them); no unit runs them. ax5m is stopped, not deleted.
+
+| Instance | Timeframe | Signal | Trades | Purpose | State |
 |---|---|---|---|---|---|
-| ax1m | 1m | `poc_reversion_1h` | 1000 | baseline (fast) | running |
-| ax5m | 5m | `poc_reversion_4h` | 200 | baseline (reference) | running |
-| ax15m | 15m | `poc_reversion_4h` | 200 | is 15m worth running? | running since 2026-11-20 22:54 |
-| ax30m | 30m | `poc_reversion_4h` | 100 | is 30m worth running? | running since 2026-11-20 22:54 |
-| ax1h | 1h | `poc_reversion_4h` | 50 | is 1h worth running? | running since 2026-11-20 22:54 |
-| **ax5m-bn** | 5m | `poc_reversion_4h` on **Binance** data (BTCUSDT for BTCUSD, ETHUSDT for ETHUSD); trades BTCUSD and ETHUSD on the same demo account | 100 | does a Binance-sourced signal beat the CFD-sourced one (vs ax5m BTCUSD)? | running since 2026-11-21 09:13 (unit `ctrader-autotrade-5m-bn`); tradable from ~13:35 UTC (warm-up), full z-window 16:35 |
-| **ax15m-bn** | 15m | `poc_reversion_4h` on **Binance XAUUSDT** data; trades **XAUUSD** on the demo account | see its config | does a Binance-sourced 15-minute signal match ax15m on XAUUSD? | running since 2026-11-22 11:44, deployed via the admin page (unit `ctrader-autotrade-ax15m-bn`, config `config.ax15m-bn.toml` installed by the deploy helper, not in the repo); not yet in the trades-report cron |
-| **ax1m-bn** | 1m | `poc_reversion_1h` (= ax1m) on **Binance** data (BTCUSDT for BTCUSD, ETHUSDT for ETHUSD); trades BTCUSD and ETHUSD on the same demo account | 500 | does a Binance-sourced 1-minute signal beat the CFD-sourced ax1m (BTCUSD)? | running since 2026-11-22 04:52, restarted for ETHUSD 05:30 (unit `ctrader-autotrade-1m-bn`); cron trades-report lines NOT yet installed (owner step) |
+| ax5m | 5m | `poc_reversion_4h`, cTrader 48449283 | XAUUSD, BTCUSD | baseline (reference) | stopped 2026-11-23 08:28 |
+| test-btc-eurusd | 1m | Binance BTCUSDT | EURUSD | owner test | running since 2026-11-23 08:33 |
+| test-ct-btcusd | 1m | cTrader 48449283/114 | BTCUSD | owner test | running since 2026-11-23 08:38 |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
 Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the

@@ -11,7 +11,8 @@ install -d -o root   -g axioma -m 0750 /etc/axioma
 install -d -o axioma -g axioma -m 0700 /etc/axioma/tokens
 
 # 2. cTrader app credentials (owner types the values; keep them out of shell history)
-install -o root -g axioma -m 0640 /dev/null /etc/axioma/ctrader-app.env
+# Only on a first install: re-running this line on a live host EMPTIES the file and breaks token refresh (2026-11-23).
+[ -s /etc/axioma/ctrader-app.env ] || install -o root -g axioma -m 0640 /dev/null /etc/axioma/ctrader-app.env
 ${EDITOR:-nano} /etc/axioma/ctrader-app.env     # CTRADER_APP_CLIENT_ID=...  CTRADER_APP_CLIENT_SECRET=...
 
 # 3. session signing key
@@ -32,7 +33,6 @@ chgrp axioma /etc/axioma/admin_users.json && chmod 0640 /etc/axioma/admin_users.
 cp deploy/admin-app/axioma-admin.service deploy/token-refresh-*.service deploy/token-refresh-*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now axioma-admin.service
-systemctl enable --now token-refresh-collector.timer token-refresh-autotrade.timer
 
 # 6. nginx + TLS
 cp deploy/admin-app/nginx-admin.axiomanalytics.info.conf /etc/nginx/sites-available/admin.axiomanalytics.info
@@ -63,8 +63,7 @@ cp deploy/token-refresh-accounts.service deploy/token-refresh-accounts.timer /et
 systemctl daemon-reload
 sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped (it refreshes only pairs with less than 72 h left)
 systemctl enable --now token-refresh-accounts.timer
-# 4. once both stores report migrated, the legacy timers can be disabled
-systemctl disable --now token-refresh-collector.timer token-refresh-autotrade.timer
+# 4. the legacy per-consumer timers and stores were removed on 2026-11-23; nothing to do
 ```
 
 If step 2 reports outcome=list_failed for a store, nothing was written for it and its legacy refresh
