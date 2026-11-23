@@ -63,9 +63,12 @@ STREAM_LIVE_S = 60              # last depth event younger than this -> ok
 STREAM_IDLE_S = 30 * 60         # up to this -> warn "idle / market closed?"; older -> down
 STREAM_RECENT = "15m"           # "rows in 15 min"
 STREAM_LOOKBACK = "24h"         # streams seen in this window are expected to keep flowing
-# Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page
+# Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page. The repo
+# file is read first, then the local overlay written when a collector is made or stopped from the admin page
+# (an overlay entry replaces the repo entry for the same account + symbol id; either file may be missing).
 STREAMS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy",
                             "ctrader_streams.toml")
+STREAMS_LOCAL = "/etc/axioma/ctrader_streams.local.toml"
 
 AUTOTRADE_STALE_SLOTS = 3       # active bot, last decision older than 3 slots (+60 s) -> warn
 AUTOTRADE_DEFAULT_SLOT_S = 300
@@ -170,7 +173,8 @@ class Sources:
     exists(path); now() -> epoch seconds; kusto(query) -> rows (None = no KQL
     client); sqlite(path, sql, params) -> rows from a read-only connection;
     symbol_names() -> {(broker, account, symbol_id): name}; broker(name) ->
-    the catalogue spelling of a broker.
+    the catalogue spelling of a broker; stream_labels() -> {(account, symbol_id): (name, retired or None)}
+    from the collector streams files (names fill gaps in the catalogue only).
     """
     run: Callable
     read_text: Callable
@@ -196,6 +200,7 @@ class Sources:
     # every collector publishes to the bus); retired() -> {(account, symbol_id): date} of stopped collectors
     streams_source: str = "kql"
     retired: Callable = lambda: {}
+    stream_labels: Callable = lambda: {}
 
 
 # --- Default (real) sources -------------------------------------------------------
@@ -348,20 +353,49 @@ def _questdb():
     return lambda sql: (slow if "table_partitions(" in sql or "tables()" in sql else qdb_query)(sql)
 
 
-def retired_streams(path=STREAMS_FILE):
-    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml."""
+def _stream_file(path):
+    """{(account, symbol_id): (name or None, retired date or None)} of one streams file; a missing,
+    unreadable or malformed file (or entry) only loses its own entries."""
+    out = {}
     try:
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    return {(str(e.get("account")), str(e.get("symbol_id"))): str(e["retired"])
-            for e in data.get("stream") or () if isinstance(e, dict) and e.get("retired")}
+        entries = data.get("stream") or ()
+        for e in entries:
+            try:
+                if not isinstance(e, dict) or e.get("account") is None or e.get("symbol_id") is None:
+                    continue
+                name, retired = e.get("name"), e.get("retired")
+                out[(str(e["account"]), str(e["symbol_id"]))] = (
+                    name if isinstance(name, str) and name else None,
+                    str(retired) if retired else None)
+            except Exception:  # noqa: BLE001 - one bad entry
+                continue
+    except Exception:  # noqa: BLE001 - OSError, TOMLDecodeError, a non-list `stream`: this file only
+        pass
+    return out
+
+
+def stream_labels(path=STREAMS_FILE, local=STREAMS_LOCAL):
+    """{(account, symbol_id): (name, retired date or None)}: the repo file, then the local overlay (an overlay
+    entry replaces the repo entry for the same key). Never raises."""
+    merged = {}
+    for f in (path, local):
+        if f:
+            merged.update(_stream_file(f))
+    return merged
+
+
+def retired_streams(path=STREAMS_FILE, local=STREAMS_LOCAL):
+    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml plus the
+    local overlay /etc/axioma/ctrader_streams.local.toml (see stream_labels)."""
+    return {k: r for k, (_, r) in stream_labels(path, local).items() if r}
 
 
 def default_sources(kusto, kql_table, kql_database, app_db, symbol_names, broker=lambda n: n, reports_dir=None,
                     streams_source="kql"):
     return Sources(streams_source=streams_source, retired=retired_streams,
+                   stream_labels=stream_labels,
                    run=run_command, read_text=read_text, listdir=os.listdir,
                    mtime=os.path.getmtime, exists=os.path.exists, now=time.time,
                    kusto=kusto, sqlite=sqlite_query, symbol_names=symbol_names,
@@ -784,7 +818,7 @@ def collectors_section(sources, units, streams, names, kql_ok, env_instances, no
             if stream is None:
                 data_status, data_detail = classify_stream(None, active, quiet)
             elif stream.get("retired"):
-                # deploy/ctrader_streams.toml marks it retired: nothing reads it, its freshness is not a fault
+                # the streams files (repo + local overlay) mark it retired: nothing reads it, its freshness is not a fault
                 stream["collector"] = instance
                 data_status, data_detail = NA, stream["detail"]
             else:
@@ -1648,6 +1682,22 @@ def guard_qdb(qdb):
 
 # --- Collection -------------------------------------------------------------------
 
+def _fill_names_from_labels(sources, symbol_names, unit_names):
+    """The catalogue stays authoritative; the streams files' labels fill the triples it lacks, for the brokers
+    of the collector instances (a collector made from the admin page has no catalogue row)."""
+    brokers = set()
+    for unit in unit_names:
+        if unit.startswith(COLLECTOR_PREFIX):
+            parsed = parse_instance(unit[len(COLLECTOR_PREFIX):-len(".service")])
+            if parsed:
+                brokers.add(sources.broker(parsed[0]))
+    for (account, sid), (name, _) in (sources.stream_labels() or {}).items():
+        if name:
+            for broker in brokers:
+                if not symbol_names.get((broker, account, sid)):
+                    symbol_names[(broker, account, sid)] = name
+
+
 def collect(sources):
     """The whole status payload. Never raises: a failing part becomes `unknown`."""
     now = sources.now()
@@ -1670,10 +1720,14 @@ def collect(sources):
     except Exception as exc:  # noqa: BLE001
         units_error = exc
     try:
-        symbol_names = sources.symbol_names() or {}
+        symbol_names = dict(sources.symbol_names() or {})
     except Exception as exc:  # noqa: BLE001
         symbol_names = {}
         notes.append(f"symbol catalogue: {type(exc).__name__}")
+    try:
+        _fill_names_from_labels(sources, symbol_names, names)
+    except Exception as exc:  # noqa: BLE001 - a failing labels call only loses the fallback
+        notes.append(f"stream labels: {type(exc).__name__}")
 
     sections = {}
 

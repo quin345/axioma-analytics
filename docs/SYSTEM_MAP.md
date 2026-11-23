@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 10:25 UTC
+Last updated: 2026-11-23 11:00 UTC
 
 ---
 
@@ -48,7 +48,7 @@ flowchart LR
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
 | `ctrader-autotrade-test-btc-eurusd` (test-btc-eurusd) | owner test bot from the deploy page (2026-11-23 08:33): 1m, trades EURUSD on 48664595, signal Binance BTCUSDT (`questdb_binance`) | `config.test-btc-eurusd.toml` (untracked) | `state/test-btc-eurusd/` | running |
 | `ctrader-autotrade-test-ct-btcusd` (test-ct-btcusd) | owner test bot from the deploy page (2026-11-23 08:38): 1m, trades BTCUSD on 48664595, signal cTrader 48449283/114 (`questdb`) | `config.test-ct-btcusd.toml` (untracked) | `state/test-ct-btcusd/` | running |
-| `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; cTrader reads **never touch Kusto**: `WEBAPP_RAW_SOURCE=platform` = QuestDB `ct_depth` ≤ 47 h + Fabric `market.ct_depth` (instrument list, series, book, ticks, activity, VAP, status stream freshness); drop-ins `axioma.service.d/fabric.conf` (`FABRIC_SERVER`/`FABRIC_DATABASE`) and `raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`, installed at the cutover)) | `webapp/` | — | running |
+| `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status (collector names and retired marks also come from the streams files `deploy/ctrader_streams.toml` + overlay `/etc/axioma/ctrader_streams.local.toml`, so admin-made collectors show named and stopped ones n/a; takes effect after an `axioma` restart once `fix/status-streams-overlay` is merged) incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; cTrader reads **never touch Kusto**: `WEBAPP_RAW_SOURCE=platform` = QuestDB `ct_depth` ≤ 47 h + Fabric `market.ct_depth` (instrument list, series, book, ticks, activity, VAP, status stream freshness); drop-ins `axioma.service.d/fabric.conf` (`FABRIC_SERVER`/`FABRIC_DATABASE`) and `raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`, installed at the cutover)) | `webapp/` | — | running |
 | `nginx` | Reverse proxy | — | — | running |
 
 All services run from the **main checkout** `/root/axioma-analytics` (never from a worktree).
@@ -149,7 +149,6 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
-| Status page reads the collector streams overlay | `webapp/status.py` `retired_streams` reads only the repo file, so a collector stopped from the admin page shows as stale; fix needs a webapp restart | owner | after `feat/ctid-login` is merged |
 | Run collectors as a non-root user | collectors run as root and read token files in a directory the `axioma` user controls (pre-existing; found in the collector-ctl review) | owner / architect | any time |
 | **Delete the Eventhouse / Eventstream (P10)** | `agg_dom` history is fully in `market.ct_depth` (verified); first repoint the remaining Kusto readers (research leadlag/binance1m/strategy_factory, trade_warehouse `--quotes kusto`, build_vap, kql-check/qdb-check `--against-kql`, check_p5), then delete in the Fabric UI | owner | after the follow-ups |
 | **Execution-quote reference for the scorecard** | `tools.trade_warehouse` `--quotes kusto` (default of `scorecard`) reads `agg_dom` of the execution account 48664595, which has no rows after the cutover (delay legs fall back to journal bars). Options: a `market.ct_depth` quote source keyed to 48449283 (same prices, mean diff 0.00 bp) or `--quotes none` | owner / implementer | before the next Monday scorecard (2026-11-30) |

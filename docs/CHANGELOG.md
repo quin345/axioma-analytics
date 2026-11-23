@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Status page reads the collector streams overlay
+- `webapp/status.py` now reads `/etc/axioma/ctrader_streams.local.toml` after `deploy/ctrader_streams.toml` (an overlay entry replaces the repo entry for the same account + symbol id; a missing or malformed file only loses its own entries). Retired marks include the overlay, so a collector stopped from the admin page shows n/a instead of stale/down. Stream-file names fill the gaps where the symbol catalogue has no row, so a collector made from the admin page gets its symbolId and a real data status instead of "symbol not in the catalogue". Takes effect after an `axioma` restart once merged.
+
 ### collector-ctl refused an empty streams overlay
 - "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
 

@@ -3868,6 +3868,61 @@ def test_webapp_platform_mode_never_queries_kusto():
     assert fake.calls == []
 
 
+def _st_toml(tmp, name, text):
+    path = os.path.join(tmp, name)
+    with open(path, "w") as fh:
+        fh.write(text)
+    return path
+
+
+def test_status_streams_overlay_merge_semantics():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _st_toml(tmp, "repo.toml", '[[stream]]\naccount = "1"\nsymbol_id = 5\nname = "EURUSD"\n'
+                                          'retired = "2026-01-01"\n[[stream]]\naccount = "1"\nsymbol_id = 6\n'
+                                          'name = "GBPUSD"\n')
+        over = _st_toml(tmp, "over.toml", '[[stream]]\naccount = "1"\nsymbol_id = 5\nname = "EURUSD"\n'
+                                          '[[stream]]\naccount = "2"\nsymbol_id = 7\nname = "XAUUSD"\n'
+                                          'retired = "2026-11-23"\n')
+        missing = os.path.join(tmp, "none.toml")
+        bad = _st_toml(tmp, "bad.toml", "[[stream\n")
+        assert status_mod.retired_streams(repo, missing) == {("1", "5"): "2026-01-01"}
+        assert status_mod.retired_streams(repo, over) == {("2", "7"): "2026-11-23"}   # overlay replaces the repo entry
+        assert status_mod.retired_streams(repo, bad) == {("1", "5"): "2026-01-01"}    # a bad overlay loses only itself
+        assert status_mod.retired_streams(bad, over) == {("2", "7"): "2026-11-23"}
+        assert status_mod.retired_streams(missing, missing) == {} and status_mod.retired_streams(bad, bad) == {}
+        labels = status_mod.stream_labels(repo, over)
+        assert labels[("1", "6")] == ("GBPUSD", None) and labels[("2", "7")] == ("XAUUSD", "2026-11-23")
+
+
+def test_status_collector_named_only_by_the_overlay_gets_a_data_status():
+    import tempfile
+    world = _StWorld()
+    inst = "ctrader-collector@icmarketssc-21643149-GBPUSD.service"
+    world.units[inst] = _st_block(inst)
+    world.list_units.append(inst)
+    world.wants.append(inst)
+    world.kusto_rows.append({"broker": "icmarketssc", "ctidTraderAccountId": "21643149", "symbolId": "77",
+                             "rows_15m": 5, "last_event": "2026-11-18T11:59:59.5+00:00",
+                             "last_ingested": "2026-11-18T12:00:00.1+00:00"})
+    with tempfile.TemporaryDirectory() as tmp:
+        over = _st_toml(tmp, "over.toml", '[[stream]]\naccount = "21643149"\nsymbol_id = 77\nname = "GBPUSD"\n')
+        plain = status_mod.collect(dataclasses.replace(world.sources(), retired=lambda: {}))
+        src = dataclasses.replace(world.sources(), stream_labels=lambda: status_mod.stream_labels(over, over))
+        payload = status_mod.collect(src)
+        broken = status_mod.collect(dataclasses.replace(world.sources(), stream_labels=lambda: 1 / 0))
+
+    def coll(p):
+        return _st_by_name(p["sections"]["collectors"])["icmarketssc-21643149-GBPUSD"]
+    assert coll(plain)["data_status"] == "unknown" and "catalogue" in coll(plain)["detail"]
+    got = coll(payload)
+    assert got["symbolId"] == "77" and got["data_status"] != "unknown", got
+    named = {s["symbolId"]: s for s in payload["sections"]["kql"]["streams"]}
+    assert named["77"]["symbol"] == "GBPUSD"
+    assert named["41"]["symbol"] == "XAUUSD"                       # the catalogue stays authoritative
+    assert coll(broken)["data_status"] == "unknown"                # a failing labels call only loses the fallback
+
+
 def test_status_streams_from_questdb_and_retired_streams_are_na():
     world = _StWorld()
     rows = [["icmarketssc", "48449283", "41", "2026-11-18T11:59:59.500000Z", "2026-11-18T11:59:59.630000Z", 2300],
@@ -3883,5 +3938,5 @@ def test_status_streams_from_questdb_and_retired_streams_are_na():
     by = {(s["account"], s["symbolId"]): s for s in sec["streams"]}
     assert by[("48449283", "41")]["ingestion_lag_s"] == 0.13 and by[("48449283", "41")]["rows_15m"] == 2300
     assert by[("48664595", "10026")]["status"] == "n/a" and "retired 2026-11-23" in by[("48664595", "10026")]["detail"]
-    assert status_mod.retired_streams()[("48664595", "41")] == "2026-11-23"      # the repo file
-    assert status_mod.retired_streams("/no/such/file") == {}
+    assert status_mod.retired_streams(local="/no/such/overlay")[("48664595", "41")] == "2026-11-23"  # the repo file
+    assert status_mod.retired_streams("/no/such/file", local="/no/such/overlay") == {}
