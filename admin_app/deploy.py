@@ -153,7 +153,7 @@ def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None, 
 
 
 def account_rows(token_dir: Optional[str]) -> list:
-    """Connected accounts (no token values): account_id, is_live, broker, trader_login, tradable, note."""
+    """Connected accounts (no token values): account_id, is_live, broker, ctid_user_id, trader_login, tradable, note."""
     live_ok = dc().LIVE_TRADING_SUPPORTED
     rows = []
     for p in token_store.list_account_paths(token_dir):
@@ -162,6 +162,7 @@ def account_rows(token_dir: Optional[str]) -> list:
             continue
         live = bool(s["is_live"])
         rows.append(dict(account_id=str(s["account_id"]), is_live=live, broker=s.get("broker"),
+                         ctid_user_id=s.get("ctid_user_id"),
                          trader_login=s.get("trader_login"), tradable=(not live) or live_ok,
                          note="live: not supported for trading yet" if live and not live_ok else ""))
     return rows

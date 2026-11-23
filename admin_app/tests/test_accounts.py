@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import token_refresh
 from admin_app import account_tokens, auth, ctrader_accounts, token_store
 from admin_app.app import create_app
-from admin_app.tests.test_admin import ACCESS, HOST, PASSWORD, REFRESH, FakeHttp, FakeLister
+from admin_app.tests.test_admin import ACCESS, HOST, PASSWORD, REFRESH, FakeCtidClient, FakeHttp, FakeLister
 
 SECRETS = (ACCESS, REFRESH, "csecret456", "old-access-A", "old-refresh-A", "old-refresh-B")
 
@@ -350,6 +350,10 @@ class MigrationTests(Base):
 
 # ---- admin app --------------------------------------------------------------------------------
 
+def no_helper(*a, **k):
+    raise OSError("no helper")
+
+
 class AccountAppTests(Base):
     def setUp(self):
         super().setUp()
@@ -357,10 +361,10 @@ class AccountAppTests(Base):
         with open(self.users, "w") as f:
             json.dump({"admin": auth.make_record(PASSWORD)}, f)
         self.clock = [self.now]
-        self.lister = FakeLister()
+        self.client = FakeCtidClient()
         self.app = create_app({"secret_key": "k", "token_dir": self.dir, "users_path": self.users,
-                               "creds_path": self.creds, "http": self.http, "account_lister": self.lister,
-                               "clock": lambda: self.clock[0]})
+                               "creds_path": self.creds, "http": self.http, "ctid_client": self.client,
+                               "clock": lambda: self.clock[0], "collector_run": no_helper})
         self.c = self.app.test_client()
         r = self.c.post("/admin/login", data={"username": "admin", "password": PASSWORD}, base_url=HOST)
         self.assertEqual(r.status_code, 302)
@@ -368,53 +372,40 @@ class AccountAppTests(Base):
     def get(self, url):
         return self.c.get(url, base_url=HOST)
 
-    def start(self, path, host=None):
-        r = self.get(path + "/start" + (f"?host={host}" if host else ""))
+    def start(self):
+        r = self.get("/ctrader/login")
         self.assertEqual(r.status_code, 302)
         return parse_qs(urlparse(r.headers["Location"]).query)["state"][0]
 
-    def test_host_follows_the_flow(self):
-        for host, want in ((None, "demo"), ("demo", "demo"), ("live", "live")):
-            state = self.start("/auto-trade", host)
-            self.assertEqual(self.get(f"/auto-trade/callback?state={state}&code=C").status_code, 200)
-            self.assertEqual(self.lister.calls[-1][0], want)
-        self.assertEqual(self.get("/auto-trade/start?host=prod").status_code, 400)
-
     def test_dashboard_lists_accounts_without_tokens(self):
-        state = self.start("/data-collector", "live")
-        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 200)
+        state = self.start()
+        self.assertEqual(self.get(f"/auto-trade/callback?state={state}&code=C").status_code, 200)
         body = self.get("/admin/").get_data(as_text=True)
-        for s in ("111", "222", "9001", "9002", "live", "demo", "Days left"):
+        for s in ("111", "222", "9001", "9002", "LIVE", "demo", "Days left", "777"):
             self.assertIn(s, body)
         self.assert_no_secrets(body)
         self.assertNotIn("accessToken", body)
         self.assertNotIn("refreshToken", body)
 
     def test_foreign_state_rejected_and_nothing_written(self):
-        state = self.start("/data-collector")
-        self.assertEqual(self.get(f"/auto-trade/callback?state={state}&code=C").status_code, 400)
-        self.start("/auto-trade")
+        state = self.start()
+        self.assertEqual(self.get(f"/data-collector/callback?state={state}&code=C").status_code, 400)
+        self.start()
         self.assertEqual(self.get("/auto-trade/callback?state=forged&code=C").status_code, 400)
         self.assertEqual(self.http.calls, [])
-        self.assertEqual(self.lister.calls, [])
+        self.assertEqual(self.client.calls, [])
         self.assertEqual(token_store.list_account_paths(self.dir), [])
 
     def test_listing_failure_or_no_accounts_writes_nothing(self):
-        for lister_state in ({"exc": RuntimeError(f"{ACCESS} csecret456")}, {"accounts": []}):
-            self.lister.exc = lister_state.get("exc")
-            self.lister.accounts = lister_state.get("accounts", [acct(111)])
-            state = self.start("/auto-trade")
+        for exc, accounts in ((RuntimeError(f"{ACCESS} csecret456"), None), (None, [])):
+            self.client.exc = exc
+            self.client.accounts = accounts if accounts is not None else self.client.accounts
+            state = self.start()
             with self.assertLogs("axioma_admin", level="DEBUG") as logs:
                 r = self.get(f"/auto-trade/callback?state={state}&code=C")
             self.assertEqual(r.status_code, 502)
             self.assert_no_secrets(r.get_data(as_text=True) + "\n".join(logs.output))
             self.assertEqual(token_store.list_account_paths(self.dir), [])
-            self.assertFalse(os.path.exists(token_store.store_path("autotrade", self.dir)))
-
-    def test_missing_state_still_accepted_once_for_pending_flow(self):
-        self.start("/data-collector")
-        self.assertEqual(self.get("/data-collector/callback?code=C1").status_code, 200)
-        self.assertEqual(self.get("/data-collector/callback?code=C2").status_code, 400)
 
 
 if __name__ == "__main__":
