@@ -518,6 +518,26 @@ class StatusTests(Base):
             self.assertIn(needle, html)
         self.assertIn("/admin/status", c.get("/admin/", base_url=HOST).get_data(as_text=True))
 
+    def test_collectors_page_login_required(self):
+        c = self.make(FakeStatusHttp())
+        r = c.get("/admin/collectors", base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith("/admin/login"))
+
+    def test_collectors_page_and_dashboard_link(self):
+        c = self.make(FakeStatusHttp())
+        self.login(c)
+        r = c.get("/admin/collectors", base_url=HOST)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["Cache-Control"], "no-store")
+        html = r.get_data(as_text=True)
+        for needle in ("Collector status", "/admin/api/status", "15000", 'href="/admin/"',
+                       'href="/admin/status"', 'action="/admin/logout"'):
+            self.assertIn(needle, html)
+        self.assertNotIn("innerHTML", html)
+        self.assertIn('href="/admin/collectors"', c.get("/admin/", base_url=HOST).get_data(as_text=True))
+        self.assertIn('href="/admin/collectors"', c.get("/admin/status", base_url=HOST).get_data(as_text=True))
+
     def test_page_is_self_contained_and_token_free(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "static", "status.html"), encoding="utf-8") as f:
             html = f.read()

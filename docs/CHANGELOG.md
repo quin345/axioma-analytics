@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Admin: read-only collector status page
+- New page `/admin/collectors` ("Collector status", `admin_app/static/collectors.html`): summary counts by status, a table of the cTrader depth collectors (unit state, uptime, restarts, last-event age, rows in 15 min, ingestion lag, detail) and one of the Binance collectors, worst status first, auto-refresh every 15 s with a stale-data banner. It reads the existing `/admin/api/status` JSON (no new data source or proxy), shows no start/stop buttons, and has a dark mode. Linked from the dashboard and from `/admin/status`. Goes live after merge and `systemctl restart axioma-admin`.
+- `admin_app/tests/test_deploy.py::test_the_repo_streams_file_retires_the_demo_streams` fails on `main` too (not caused by this change).
+- Merged and deployed (`axioma-admin` restarted 2026-11-23).
+
 ### Status page reads the collector streams overlay
 - `webapp/status.py` now reads `/etc/axioma/ctrader_streams.local.toml` after `deploy/ctrader_streams.toml` (an overlay entry replaces the repo entry for the same account + symbol id; a missing or malformed file only loses its own entries). Retired marks include the overlay, so a collector stopped from the admin page shows n/a instead of stale/down. Stream-file names fill the gaps where the symbol catalogue has no row, so a collector made from the admin page gets its symbolId and a real data status instead of "symbol not in the catalogue". Merged and deployed (`axioma` restarted 2026-11-23); live status confirms the EURUSD and GBPUSD collectors ok.
 

@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 12:10 UTC
+Last updated: 2026-11-23 12:30 UTC
 
 ---
 
@@ -124,6 +124,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 | Late-fill fix | Never leave an own position untracked (late fill after cancel; several positions at reconcile; periodic safety net) | merged | deployed on all five bots (2026-11-21 03:10 and 03:31, each restarted when flat) | watch risk events `late_fill` / `untracked_*` |
 | Docs | This map + changelog | merged | done | keep current |
 | Unified cTrader ID login | One login per cTrader ID (id.ctrader.com, Google option via popup) adds every account it grants with demo/live and broker, one shared token pair per ID, several IDs, delete an ID; any account -> autotrade (deploy page preselect) or collector (new root helper `collector-ctl`, streams overlay `/etc/axioma/ctrader_streams.local.toml`) | `feat/ctid-login` (worktree `.claude/worktrees/ctid-login`) | built and tested (admin + collector tests pass); helper security-reviewed and hardened | owner: OK to merge; install collector-ctl + sudoers, restart `axioma-admin`; press "Identify" for 48449283/48664595, then log in once to unify their pairs |
+| Admin collector status page | Read-only `/admin/collectors` (`admin_app/static/collectors.html`): health of every cTrader depth collector and Binance collector, worst first, from the same `/admin/api/status` JSON as `/admin/status`; linked from the dashboard and the status page | merged 2026-11-23 | done, deployed (`axioma-admin` restarted) | — |
 | ax5m-bn instance | 5m bot on Binance BTCUSDT data (QuestDB source; spread guard uses cTrader quotes) + exact order-ownership fix | merged | deployed 2026-11-21 09:13 | signal comparison vs ax5m at 17:15 UTC (scheduled) |
 | Transient broker errors | Retry `CANT_ROUTE_REQUEST`-type auth errors with backoff (honoured on reconnects too); `ALREADY_LOGGED_IN` continues; handshake timeouts transient; give-up after 30 min → exit 4 (restarted) | merged (two fixes) | deployed 2026-11-21 09:13 on all six bots | watch `broker_transient` |
 | Fabric research dump (P1) | All research data → Fabric SQL DB `axioma-research` (schemas market, trading, bars, archive, meta), verified per day; every table PK rowstore (3 heaps) and mirrored to OneLake (is_replicated = 1 on all 36) | `tools/fabric_sink/` (merged) | **done** to 2026-11-21 13:00 UTC: 34 tables, ≈ 405 M rows, ≈ 16 GB; incremental: `nice -n 10 venv/bin/python -m tools.fabric_sink load --workers 2` then `verify` (manual until P4) | a slice whose QuestDB count shrank (TTL) is never reloaded, so Fabric keeps evicted rows |

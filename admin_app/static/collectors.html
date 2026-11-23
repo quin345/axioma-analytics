@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<meta name="color-scheme" content="light dark" />
+<title>Collector status - Axioma admin</title>
+<!--
+  Self-contained: inline CSS/JS, no bundle, no external assets. Served by the admin app
+  behind the admin login; polls /admin/api/status (read-only, the same JSON as the System
+  status page) every 15 s and shows sections.collectors and sections.binance_collectors.
+  Status is always written out as text (OK / WARN / DOWN / UNKNOWN / N/A), colour only
+  reinforces it. All payload text is inserted with textContent.
+-->
+<style>
+*{box-sizing:border-box}
+:root{--fg:#111;--bg:#fff;--muted:#444;--faint:#555;--line:#bbb;--line2:#ddd;--link:#0645ad;--err:#b00020;--errbg:#fff5f5;
+  --ok:#0a6b35;--warn:#8a5300;--down:#b00020;--unknown:#5a3aa5;--na:#555;--head:#f3f3f3}
+@media (prefers-color-scheme:dark){
+  :root{--fg:#e6e6e6;--bg:#16181b;--muted:#b5b5b5;--faint:#a0a0a0;--line:#444;--line2:#333;--link:#7db3ff;--err:#ff8a98;--errbg:#2a1519;
+    --ok:#5fd18a;--warn:#f0b24d;--down:#ff8a98;--unknown:#b9a2f5;--na:#a0a0a0;--head:#20242a}
+}
+html{overflow-x:hidden}
+body{font-family:sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg);line-height:1.45}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:1rem}
+header h1{font-size:1.5rem;margin:0}
+header .meta{color:var(--muted);font-size:.9rem;flex:1;min-width:12rem}
+header nav a{color:var(--link);font-size:.9rem;margin-right:.5rem}
+header form{display:inline;margin:0}
+button{font:inherit;font-size:.9rem;padding:.25rem .7rem;cursor:pointer;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
+button:disabled{opacity:.6;cursor:default}
+.banner{display:none;margin:0 0 1rem;padding:.5rem .75rem;border:1px solid var(--err);color:var(--err);background:var(--errbg)}
+.summary{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .9rem;padding:.6rem .75rem;margin-bottom:1.25rem;border:1px solid var(--line)}
+.summary .count{display:inline-flex;align-items:center;gap:.35rem}
+section{margin-bottom:1.5rem}
+section h2{font-size:1.1rem;margin:0 0 .4rem}
+.wrap{overflow-x:auto;max-width:100%;border:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+th,td{text-align:left;vertical-align:top;padding:.35rem .6rem;border-bottom:1px solid var(--line2)}
+tr:last-child td{border-bottom:0}
+th{background:var(--head);white-space:nowrap;font-weight:bold}
+td.nw{white-space:nowrap}
+td.detail{min-width:16rem;color:var(--muted)}
+.sym{font-weight:bold}
+.sub{display:block;color:var(--faint);font-size:.8rem}
+.badge{display:inline-block;min-width:4.5rem;text-align:center;padding:0 .4rem;font-size:.8rem;font-weight:bold;border:1px solid currentColor}
+.s-ok{color:var(--ok)} .s-warn{color:var(--warn)} .s-down{color:var(--down)}
+.s-unknown{color:var(--unknown)} .s-na{color:var(--na)}
+.empty{color:var(--faint);font-size:.85rem;padding:.5rem .6rem;margin:0}
+.notes{color:var(--faint);font-size:.85rem}
+footer{margin-top:1.5rem;padding-top:.75rem;border-top:1px solid var(--line2);color:var(--faint);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>Collector status</h1>
+  <div class="meta" aria-live="polite">
+    <span id="checked">Checking&hellip;</span>
+    <span id="age"></span>
+    <span id="state"></span>
+  </div>
+  <nav><a href="/admin/">Admin</a><a href="/admin/status">System status</a></nav>
+  <button type="button" id="refresh">Refresh</button>
+  <form method="post" action="/admin/logout"><button type="submit">Sign out</button></form>
+</header>
+<main>
+  <p class="banner" id="banner" role="alert"></p>
+  <div class="summary" id="summary"><span class="badge s-unknown">LOADING</span></div>
+  <div id="sections"></div>
+  <p class="notes" id="notes"></p>
+</main>
+<footer>Read-only. Refreshes every 15 s; the server re-checks at most every 10 s. Start, stop and create collectors on the Admin dashboard.</footer>
+
+<script>
+(function () {
+  "use strict";
+  var REFRESH_MS = 15000;
+  var LABELS = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "UNKNOWN", "n/a": "N/A" };
+  var ORDER = ["down", "warn", "unknown", "ok", "n/a"];
+  var button = document.getElementById("refresh");
+  var banner = document.getElementById("banner");
+  var lastChecked = null, timer = null, busy = false;
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function norm(status) { return LABELS[status] ? status : "unknown"; }
+  function badge(status) {
+    var s = norm(status);
+    return el("span", "badge s-" + (s === "n/a" ? "na" : s), LABELS[s]);
+  }
+  function has(v) { return v !== null && v !== undefined && v !== ""; }
+  function num(v) { return typeof v === "number" && isFinite(v); }
+  function dur(secs) {
+    if (!num(secs) || secs < 0) return "-";
+    secs = Math.round(secs);
+    var d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600),
+        m = Math.floor(secs % 3600 / 60), s = secs % 60;
+    if (d) return d + "d " + h + "h";
+    if (h) return h + "h " + m + "m";
+    if (m) return m + "m " + s + "s";
+    return s + "s";
+  }
+  function age(secs) {
+    if (!num(secs) || secs < 0) return "-";
+    if (secs < 10) return secs.toFixed(1) + " s";
+    return dur(secs);
+  }
+  function two(cell, main, sub, mainCls) {
+    cell.appendChild(el("span", mainCls || null, main));
+    if (sub) cell.appendChild(el("span", "sub", sub));
+    return cell;
+  }
+  function unitText(it) {
+    var state = [it.ActiveState, it.SubState].filter(has).join("/");
+    return state || "-";
+  }
+  function restarts(it) { return num(it.NRestarts) ? it.NRestarts + " restart" + (it.NRestarts === 1 ? "" : "s") : null; }
+  function label(it) {
+    return String(has(it.instance) ? it.instance : (has(it.name) ? it.name : (has(it.symbol) ? it.symbol : "")));
+  }
+  function sortItems(list) {
+    return list.slice().sort(function (a, b) {
+      var ra = ORDER.indexOf(norm(a.status)), rb = ORDER.indexOf(norm(b.status));
+      if (ra !== rb) return ra - rb;
+      var na = label(a), nb = label(b);
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    });
+  }
+  function table(heads, rows, emptyText) {
+    var box = el("div", "wrap");
+    if (!rows.length) { box.appendChild(el("p", "empty", emptyText)); return box; }
+    var t = el("table"), thead = el("thead"), hr = el("tr");
+    heads.forEach(function (h) { hr.appendChild(el("th", null, h)); });
+    thead.appendChild(hr);
+    t.appendChild(thead);
+    var body = el("tbody");
+    rows.forEach(function (r) { body.appendChild(r); });
+    t.appendChild(body);
+    box.appendChild(t);
+    return box;
+  }
+  function ctraderRow(it) {
+    var tr = el("tr");
+    var c = el("td", "nw"); c.appendChild(badge(it.status)); tr.appendChild(c);
+    var sym = has(it.symbol) ? it.symbol : (label(it) || "?");
+    tr.appendChild(two(el("td"), sym, has(it.symbolId) ? "symbolId " + it.symbolId : null, "sym"));
+    var acct = [it.broker, it.account].filter(has).join(" · ");
+    tr.appendChild(two(el("td"), acct || "-", has(it.instance) && has(it.symbol) ? it.instance : null));
+    var uptime = num(it.uptime_s) ? "up " + dur(it.uptime_s) : null;
+    tr.appendChild(two(el("td", "nw"), unitText(it), [uptime, restarts(it)].filter(has).join(", ")));
+    var data = el("td", "nw");
+    data.appendChild(el("span", null, "last event " + age(it.last_event_age_s)));
+    data.appendChild(el("span", "sub", "rows 15m: " + (num(it.rows_15m) ? it.rows_15m : "-")));
+    data.appendChild(el("span", "sub", "lag: " + (num(it.ingestion_lag_s) ? age(it.ingestion_lag_s) : "-")));
+    tr.appendChild(data);
+    tr.appendChild(el("td", "detail", has(it.detail) ? it.detail : "-"));
+    return tr;
+  }
+  function binanceRow(it) {
+    var tr = el("tr");
+    var c = el("td", "nw"); c.appendChild(badge(it.status)); tr.appendChild(c);
+    tr.appendChild(el("td", "sym", has(it.symbol) ? it.symbol : (label(it) || "?")));
+    tr.appendChild(el("td", "nw", unitText(it)));
+    tr.appendChild(el("td", "nw", num(it.uptime_s) ? dur(it.uptime_s) : "-"));
+    tr.appendChild(el("td", "nw", num(it.NRestarts) ? it.NRestarts : "-"));
+    tr.appendChild(el("td", "nw", age(it.last_row_age_s)));
+    tr.appendChild(el("td", "detail", has(it.detail) ? it.detail : "-"));
+    return tr;
+  }
+  function block(title, value, heads, rowFn, missing) {
+    var box = el("section");
+    box.appendChild(el("h2", null, title));
+    if (!Array.isArray(value)) {
+      var msg = (value && typeof value === "object" && has(value.detail))
+        ? "Section unavailable (" + LABELS[norm(value.status)] + "): " + value.detail
+        : missing;
+      var wrap = el("div", "wrap");
+      wrap.appendChild(el("p", "empty", msg));
+      box.appendChild(wrap);
+      return { node: box, list: [] };
+    }
+    var list = value.filter(function (v) { return v && typeof v === "object"; });
+    box.appendChild(table(heads, sortItems(list).map(rowFn), "No collectors reported."));
+    return { node: box, list: list };
+  }
+  function render(data) {
+    data = (data && typeof data === "object") ? data : {};
+    var s = (data.sections && typeof data.sections === "object") ? data.sections : {};
+    var root = document.getElementById("sections");
+    root.textContent = "";
+    var a = block("cTrader collectors", s.collectors,
+      ["Status", "Symbol", "Broker · account", "Unit", "Data", "Detail"], ctraderRow,
+      "No collector data in this status result.");
+    var b = block("Binance collectors", s.binance_collectors,
+      ["Status", "Symbol", "Unit", "Uptime", "Restarts", "Newest row", "Detail"], binanceRow,
+      "No Binance collector data in this status result.");
+    root.appendChild(a.node);
+    root.appendChild(b.node);
+    var counts = {};
+    a.list.concat(b.list).forEach(function (it) { var k = norm(it.status); counts[k] = (counts[k] || 0) + 1; });
+    var sum = document.getElementById("summary");
+    sum.textContent = "";
+    var total = a.list.length + b.list.length;
+    sum.appendChild(el("strong", null, total + " collector" + (total === 1 ? "" : "s")));
+    ORDER.forEach(function (k) {
+      var wrap = el("span", "count");
+      wrap.appendChild(badge(k));
+      wrap.appendChild(el("span", null, counts[k] || 0));
+      sum.appendChild(wrap);
+    });
+    var notes = Array.isArray(data.notes) ? data.notes : [];
+    document.getElementById("notes").textContent =
+      notes.length ? "Notes: " + notes.map(String).join("; ") : "";
+    var t = has(data.checked_at) ? new Date(data.checked_at) : null;
+    lastChecked = (t && !isNaN(t.getTime())) ? t : null;
+    document.getElementById("checked").textContent =
+      "Checked at " + (lastChecked ? lastChecked.toISOString().replace("T", " ").slice(0, 19) + " UTC" : "?");
+    tick();
+  }
+  function tick() {
+    var node = document.getElementById("age");
+    if (!lastChecked) { node.textContent = ""; return; }
+    var secs = Math.max(0, Math.round((Date.now() - lastChecked.getTime()) / 1000));
+    node.textContent = "(" + secs + " s ago)";
+  }
+  function setState(text) { document.getElementById("state").textContent = text ? " · " + text : ""; }
+  function load() {
+    if (busy) return;
+    busy = true;
+    button.disabled = true;
+    setState("refreshing…");
+    fetch("/admin/api/status", { credentials: "same-origin", cache: "no-store" })
+      .then(function (response) {
+        if (response.status === 401) {
+          location.replace("/admin/login");
+          throw new Error("signed out");
+        }
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        render(data);
+        banner.style.display = "none";
+        setState("updated " + new Date().toISOString().slice(11, 19) + " UTC");
+      })
+      .catch(function (error) {
+        banner.textContent = "Could not load the status (" + error.message +
+          "). Showing the last result; retrying in 15 s.";
+        banner.style.display = "block";
+        setState("refresh failed");
+      })
+      .then(function () {
+        busy = false;
+        button.disabled = false;
+        clearTimeout(timer);
+        timer = setTimeout(load, REFRESH_MS);
+      });
+  }
+  button.addEventListener("click", load);
+  setInterval(tick, 1000);
+  load();
+})();
+</script>
+</body>
+</html>
