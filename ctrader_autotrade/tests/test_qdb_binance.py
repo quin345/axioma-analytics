@@ -12,6 +12,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config, datacheck
+from shipped import SHIPPED_DIR
 from autotrade import qdb_binance_source as qb
 from autotrade.clock import TestClock
 from autotrade.config import ConfigError, Settings
@@ -259,8 +260,8 @@ def test_venue_spread_median_of_slot_medians():
 # ---- config ------------------------------------------------------------------------------------
 
 def test_shipped_config_5m_bn(make_env):
-    s = config.load(make_env(), config.ROOT / "config.5m-bn.toml")
-    s5 = config.load(make_env(), config.ROOT / "config.toml")
+    s = config.load(make_env(), SHIPPED_DIR / "config.5m-bn.toml")
+    s5 = config.load(make_env(), SHIPPED_DIR / "config.toml")
     assert (s.instance_name, s.instance_timeframe, s.symbols, s.data_source, s.data_binance_symbol) == \
         ("ax5m-bn", "5m", ["BTCUSD"], "questdb_binance", "BTCUSDT")
     assert s.state_path() == config.ROOT / "state" / "ax5m-bn" and s.log_path() == config.ROOT / "logs" / "ax5m-bn"
@@ -395,7 +396,7 @@ def test_readiness_from_a_late_data_start():
 
 
 def test_data_check_run_and_verify(make_env, make_toml):
-    s = config.load(make_env(), config.ROOT / "config.5m-bn.toml")
+    s = config.load(make_env(), SHIPPED_DIR / "config.5m-bn.toml")
     f = FakeQdb()
     now = B0 + 3600_000 + 4_000
     for ts in range(B0 - 8 * 3600_000, now - 200, 700):

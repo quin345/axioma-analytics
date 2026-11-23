@@ -145,6 +145,17 @@ Notes: the trade-warehouse sync and reports keep reading a stopped bot's journal
 good, remove it from the cron lists (`/etc/cron.d/axioma-trades-report`) and from SYSTEM_MAP section 5.
 Other bots are unaffected; they share the account but label every order with their own name.
 
+**D. Delete an instance (admin page, /admin/instances; or `sudo autotrade-ctl delete-check|delete <name>`).** Needs the
+unit stopped, no instance lock, and 0 positions / 0 orders at the broker. Config, unit, state and logs move to
+`/root/axioma-archive/<name>-<UTC>/` (nothing is destroyed). This works for the default instance ax5m too: its
+`state/` and `logs/` hold the other instances' dirs, so only `config.toml`, `ctrader-autotrade.service` and the
+top-level regular files of `state/` and `logs/` (autotrade.db and its -wal/-shm, CONTROL.json, INSTANCE.json,
+instance.lock, kill_*.json) are archived; sub-directories stay. `ax5m` and its old label `axq-poc4h-v1` stay reserved
+names (no deploy can reuse them). Afterwards `autotrade` without `--config` stops with "config.toml not found; pass
+--config". Then: `git rm` the moved tracked config (`config.toml`) in the main checkout and remove the instance's
+lines from `/etc/cron.d/axioma-trades-report` and `axioma-trades-live` (a cron line naming a missing config would
+run the defaults, i.e. report on ax5m's name; see CHANGELOG 2026-11-23).
+
 ---
 
 ## 4. Change the symbol a bot trades

@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 
 from autotrade import config
+from shipped import SHIPPED_DIR
 from autotrade.config import ConfigError, Settings, load
 from tests.conftest import SECRET_VALUES
 
-REAL_TOML = Path(config.ROOT) / "config.toml"
+REAL_TOML = SHIPPED_DIR / "config.toml"
 
 
 def test_account_alias_trader_spelling(make_env):
@@ -123,3 +124,20 @@ def test_data_source_defaults_and_toml(make_env):
 def test_data_source_validation(make_env, make_toml, text, match):
     with pytest.raises(ConfigError, match=match):
         load(make_env(), make_toml(text))
+
+
+def test_default_config_missing_is_a_clear_error(make_env, tmp_path, monkeypatch, capsys):
+    """The default instance can be deleted (admin page): without --config the CLI must not run on empty defaults."""
+    from autotrade.__main__ import main
+    monkeypatch.setattr(config, "ROOT", tmp_path)          # a ctrader_autotrade dir without config.toml
+    with pytest.raises(ConfigError, match=r"config\.toml not found; pass --config"):
+        load(make_env())
+    with pytest.raises(SystemExit) as ex:
+        main(["--env", str(make_env()), "check"])
+    assert ex.value.code == 1
+    err = capsys.readouterr().err
+    assert "config error: config.toml not found; pass --config" in err and "Traceback" not in err
+    # an explicit --config is unaffected
+    (tmp_path / "config.x.toml").write_text('symbols = ["XAUUSD"]\n')
+    assert load(make_env(), tmp_path / "config.x.toml").symbols
+

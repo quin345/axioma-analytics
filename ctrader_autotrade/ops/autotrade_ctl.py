@@ -22,13 +22,19 @@ Semantics (checked against autotrade/runner.py, control.py and __main__.py):
 - flatten: close own positions and cancel own pending orders. Running: stop with STOP_MODE=close (the bot
   flattens in-process, as KILL does, but without leaving a KILL file) and start the unit again. Stopped:
   "autotrade --config <cfg> flatten" (connects, cancels own resting orders, closes own positions).
-- delete-check / delete: refused while the unit runs (stop it first), for the default instance (its state
-  and log dirs hold the other instances' dirs, and config.toml is the CLI default), while another process
+- delete-check / delete: refused while the unit runs (stop it first), while another process
   holds the instance lock, when the broker shows own positions or pending orders ("autotrade open-count",
   read-only) or when that count cannot be obtained. The journal's last state per symbol is reported too;
   when it disagrees with the broker (a position closed by its server-side stop while the bot was down) the
   broker decides. delete then disables the unit and moves the unit file, config, state dir and log dir into
   /root/axioma-archive/<name>-<UTC timestamp>/ (0700 root) and reloads systemd. Nothing is destroyed.
+  The DEFAULT instance (ax5m, config.toml, unit ctrader-autotrade.service) is deletable too: its state/ and
+  logs/ dirs also hold the other instances' dirs (state/<name>/, logs/<name>/), so only its own config.toml,
+  its unit and the TOP-LEVEL REGULAR FILES of state/ and logs/ (autotrade.db, -wal, -shm, CONTROL.json,
+  INSTANCE.json, instance.lock, kill_*.json, ...) are archived; subdirectories and symlinks stay. The same
+  preconditions apply. ax5m and its pre-instance label axq-poc4h-v1 stay reserved names (RESERVED_NAMES: the
+  deploy page and the helper's deploy refuse them), and the "autotrade" CLI without --config then reports
+  "config.toml not found; pass --config".
 - deploy <name>: installs a NEW instance staged by the admin deploy page. Reads ONLY
   ctrader_autotrade/staging/<name>.toml (the name is the only input; no symlink, regular file, at most 64 KiB),
   checks its structure (check_staged: [instance] name = <name>, state/<name> and logs/<name>, demo host, an
@@ -82,6 +88,10 @@ PROBE_TIMEOUT_S = 65         # the bot's probe gives up after 60 s; the admin ap
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,16}$")          # = autotrade/config.py _NAME_RE
 UNIT_RE = re.compile(r"^ctrader-autotrade(-[A-Za-z0-9_.-]+)?\.service$")
 DEFAULT_INSTANCE = "ax5m"
+# names no deploy may take, also after the default instance is deleted (config.toml gone): its old positions and
+# history (archive, broker, trade_warehouse) must never be confused with a new instance. = ops/deploy_catalog.py
+# RESERVED_NAMES
+RESERVED_NAMES = frozenset(("ax5m", "axq-poc4h-v1"))
 ACTIVE_STATES = ("active", "activating", "reloading", "deactivating")
 STOP_TIMEOUT_S = 50          # unit TimeoutStopSec is 45; the admin app waits 60 s for this helper
 START_TIMEOUT_S = 20
@@ -360,6 +370,26 @@ def control_files(state_dir: Path) -> dict:
     return dict(paused=(sd / "PAUSE").exists(), killed=(sd / "KILL").exists())
 
 
+def move_top_files(src: Path, dest: Path) -> int:
+    """Move the top-level regular files of src (not symlinks, not subdirectories) into dest (created 0700).
+    The default instance's state/ and logs/ also hold the other instances' dirs: those are never touched."""
+    if not src.is_dir():
+        return 0
+    files = []
+    for f in sorted(src.iterdir()):
+        try:
+            if stat.S_ISREG(os.lstat(f).st_mode):
+                files.append(f)
+        except OSError:
+            continue
+    if not files:
+        return 0
+    dest.mkdir(mode=0o700)
+    for f in files:
+        shutil.move(str(f), str(dest / f.name))
+    return len(files)
+
+
 # ---- deploy: the staged config ----
 
 def deploy_name_ok(name: str) -> bool:
@@ -588,15 +618,16 @@ class Ctl:
         raise Refused("refused: the broker-side count gave no answer; cannot confirm there is nothing open")
 
     def _delete_preflight(self, inst: Instance) -> tuple:
-        if inst.is_default:
-            raise Refused(f"refused: {inst.name} is the default instance (config.toml; its state and log dirs "
-                          f"hold the other instances' dirs)")
         others = [i for i in discover(self.ct_dir, self.unit_dir).values() if i.name != inst.name]
         for d in (inst.state_dir, inst.log_dir):
             if not _inside(d, self.ct_dir.resolve()):
                 raise Refused(f"refused: a state or log dir of {inst.name} lies outside ctrader_autotrade")
             for o in others:
-                if d in (o.state_dir, o.log_dir) or _inside(o.state_dir, d) or _inside(o.log_dir, d):
+                if d in (o.state_dir, o.log_dir):
+                    raise Refused(f"refused: {inst.name} shares a state or log dir with {o.name}")
+                # the default instance's dirs (state/, logs/) hold the others' dirs: its delete moves only the
+                # top-level files (move_top_files); any other instance owning a sub-path of a dir is a refusal
+                if not inst.is_default and (_inside(o.state_dir, d) or _inside(o.log_dir, d)):
                     raise Refused(f"refused: {inst.name} shares a state or log dir with {o.name}")
         st = self._status(inst)
         if is_running(st):
@@ -639,7 +670,11 @@ class Ctl:
             shutil.move(str(inst.config), str(dest / "config" / inst.config.name))
             done.append("config")
             for label, d in (("state", inst.state_dir), ("logs", inst.log_dir)):
-                if d.exists():
+                if inst.is_default:
+                    n = move_top_files(d, dest / label)
+                    if n:
+                        done.append(f"{label} ({n} top-level files; subdirectories stay)")
+                elif d.exists():
                     shutil.move(str(d), str(dest / label))
                     done.append(label)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -672,6 +707,8 @@ class Ctl:
     def _deploy_preflight(self, name: str):
         if not deploy_name_ok(name):
             raise Refused("refused: deploy names are 3-16 characters of a-z 0-9 - (starting with a letter or digit)")
+        if name in RESERVED_NAMES:
+            raise Refused(f"refused: {name} is a reserved name (the default instance and its pre-instance label)")
         staging = self.ct_dir / STAGING_SUBDIR
         text = read_staged(staging, name)
         check_staged(text, name)

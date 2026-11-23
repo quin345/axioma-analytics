@@ -13,6 +13,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config, qdbcheck
+from shipped import SHIPPED_DIR
 from autotrade import qdb_source as qs
 from autotrade.clock import TestClock
 from autotrade.config import ConfigError
@@ -371,7 +372,7 @@ def test_config_sources_and_shadow(make_env, make_toml):
     assert s.data_shadow is None
     for k in ("toml", "15m", "30m", "1h", "1m"):
         name = "config.toml" if k == "toml" else f"config.{k}.toml"
-        shipped = config.load(make_env(), config.ROOT / name)
+        shipped = config.load(make_env(), SHIPPED_DIR / name)
         # all five: QuestDB (auto) 2026-11-22; QuestDB only, signal from the 48449283 streams 2026-11-23
         assert shipped.data_source == "questdb" and shipped.data_shadow is None
         assert {c: (e["account"], e["symbol_id"]) for c, e in shipped.signal.items()} == \
@@ -395,10 +396,10 @@ def test_config_errors(make_env, make_toml, toml, match):
 
 def test_questdb_source_fits_up_to_46h_warmup(make_env):
     for k in ("1m", "15m", "30m", "1h"):          # ax1h: 34 h fits since QuestDB keeps 47 h
-        s = config.load(make_env(), config.ROOT / f"config.{k}.toml", overrides=dict(data=dict(source="questdb", shadow="")))
+        s = config.load(make_env(), SHIPPED_DIR / f"config.{k}.toml", overrides=dict(data=dict(source="questdb", shadow="")))
         assert s.data_source == "questdb"
     with pytest.raises(ConfigError, match="50 h"):
-        config.load(make_env(), config.ROOT / "config.1h.toml",
+        config.load(make_env(), SHIPPED_DIR / "config.1h.toml",
                     overrides=dict(data=dict(source="questdb", shadow=""), strategy=dict(warmup_hours=50)))
 
 
@@ -596,7 +597,7 @@ class DupKql(KqlRows):
 
 
 def test_qdb_check_reports_parity(make_env):
-    s = config.load(make_env(), config.ROOT / "config.1m.toml")
+    s = config.load(make_env(), SHIPPED_DIR / "config.1m.toml")
     now = B0 + 3 * 3600_000 + 45_000
     ev = make_events(B0, now, ids=(10026,))
     q = FakeCtQdb(ev)

@@ -44,8 +44,6 @@ def ctl():
 
 
 def _delete_block(inst, running: bool, j: dict) -> Optional[str]:
-    if inst.is_default:
-        return "default instance (its state and log dirs hold the other instances')"
     if running:
         return "running: stop it first"
     if not j.get("ok"):

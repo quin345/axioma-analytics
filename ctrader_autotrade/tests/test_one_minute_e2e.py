@@ -8,6 +8,7 @@ import pytest
 from twisted.internet import defer
 
 from autotrade import config
+from shipped import SHIPPED_DIR
 from autotrade.clock import TestClock
 from autotrade.journal import Journal
 from autotrade.kql_source import KqlSource
@@ -18,7 +19,7 @@ from fake_transport import ACCOUNT_ID, FakeTransport, install_happy
 from test_e2e import B0, BASE, HALF_SPREAD, LEVEL, path, qi, symbol_res
 from test_kql_e2e import FakeKql
 
-ONE_M_TOML = config.ROOT / "config.1m.toml"
+ONE_M_TOML = SHIPPED_DIR / "config.1m.toml"
 M = 60_000
 J = B0 + 360_000          # first 1-minute close after the price jump at B0 + 330 s
 

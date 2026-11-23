@@ -5,6 +5,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from shipped import SHIPPED_DIR  # noqa: E402
 
 SECRET_VALUES = {"clientID": "cid-SECRET-111", "clientSecret": "csec-SECRET-222",
                  "access_token": "tok-SECRET-333", "refresh_token": "ref-SECRET-444"}
@@ -40,7 +43,7 @@ class _ShippedTomlWithoutExecution:
     def load(fh):
         data = tomllib.load(fh)
         p = Path(getattr(fh, "name", "")).resolve()
-        if p.parent == Path(__file__).resolve().parent.parent and p.name.startswith("config"):
+        if p.parent == SHIPPED_DIR and p.name.startswith("config"):
             data.pop("execution", None)
         return data
 

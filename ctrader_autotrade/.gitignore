@@ -18,3 +18,8 @@ reports/
 # admin deploy page: configs staged for the root helper (autotrade-ctl deploy), and its temp copies
 staging/
 .deploy-*.toml
+
+# live instance configs of the admin deploy page (config.<name>.toml: written and archived by autotrade-ctl, not
+# source). config.toml (the default instance) stays tracked until its delete; the test copies of the shipped
+# configs live in tests/fixtures/shipped/
+/config.*.toml
