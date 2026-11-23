@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Default instance deletable; a missing --config is an error; stale report crons removed
+- Merged `feat/delete-default-instance`: the root helper can delete ax5m (`config.toml`, unit `ctrader-autotrade.service`, only the top-level files of `state/` and `logs/`; other instances' subdirectories stay), names `ax5m` and `axq-poc4h-v1` stay reserved, tests read fixture copies of the shipped configs, and the six tracked configs of the bots the owner deleted are removed from git. Installed `/usr/local/sbin/autotrade-ctl` from the repo and restarted `axioma-admin`; `autotrade-ctl delete-check ax5m` → "delete allowed: stopped, broker shows 0 open positions and 0 pending orders".
+- `autotrade.config.load`: an explicit `--config` naming a missing file is now a `ConfigError` ("config file not found: <name>") instead of silently running on the defaults (state dir `state/` = ax5m's journal); found because the report crons still named the deleted bots' configs.
+- Removed the report lines of ax1m, ax15m, ax30m, ax1h, ax5m-bn, ax1m-bn from `deploy/axioma-trades-report.cron` and `deploy/axioma-trades-live.cron` and installed both into `/etc/cron.d`; only ax5m's lines remain (they fail with the error above once ax5m is deleted: remove them then). Dropped the two "install the cron" open decisions (done).
+
 ### Default instance (ax5m) deletable; tests decoupled from the live configs
 - **Why:** the admin page refused to delete ax5m (`ctrader-autotrade.service`): its `state/` and `logs/` contain the other instances' dirs and `config.toml` is the CLI default.
 - **Helper (`ops/autotrade_ctl.py`):** `delete-check`/`delete` accept the default instance. Same preconditions (unit stopped, instance lock free, broker open-count 0). It archives only `config.toml`, the unit (disable, move, daemon-reload) and the top-level regular files of `state/` and `logs/` into `/root/axioma-archive/ax5m-<UTC>/`; sub-directories and symlinks stay, so the other instances are untouched. A second instance whose state/log dir IS `state`/`logs` still refuses. `deploy` refuses `ax5m` and `axq-poc4h-v1` (`RESERVED_NAMES`, mirrored from `deploy_catalog.py`; the deploy page's `taken_names` already reserved them without `config.toml`).

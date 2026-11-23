@@ -12,9 +12,3 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 APP=/root/axioma-analytics
 
 20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax5m.lock .venv/bin/autotrade --config config.toml trades-report --last-day >> /var/log/axioma/trades-report-ax5m.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax1m.lock .venv/bin/autotrade --config config.1m.toml trades-report --last-day >> /var/log/axioma/trades-report-ax1m.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax15m.lock .venv/bin/autotrade --config config.15m.toml trades-report --last-day >> /var/log/axioma/trades-report-ax15m.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax30m.lock .venv/bin/autotrade --config config.30m.toml trades-report --last-day >> /var/log/axioma/trades-report-ax30m.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax1h.lock .venv/bin/autotrade --config config.1h.toml trades-report --last-day >> /var/log/axioma/trades-report-ax1h.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax5m-bn.lock .venv/bin/autotrade --config config.5m-bn.toml trades-report --last-day >> /var/log/axioma/trades-report-ax5m-bn.log 2>&1
-20 0 * * * root cd $APP/ctrader_autotrade && flock -n /run/lock/axioma-trades-ax1m-bn.lock .venv/bin/autotrade --config config.1m-bn.toml trades-report --last-day >> /var/log/axioma/trades-report-ax1m-bn.log 2>&1

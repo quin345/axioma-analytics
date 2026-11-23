@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 (feat/delete-default-instance: default instance deletable, tests on fixtures)
+Last updated: 2026-11-23 10:30 UTC
 
 ---
 
@@ -59,7 +59,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Schedule (UTC) | Job | File |
 |---|---|---|
 | every 1 / 5 / 15 / 30 / 60 min | `export_flat.py --timeframe {1m,5m,15m,30m,1h}` QuestDB `ct_depth` (`EXPORT_FLAT_SOURCE=questdb`; every collected stream, i.e. 48449283/41 and /114) → SQLite **and** Fabric `bars.*` (`EXPORT_FLAT_FABRIC=1`, `FABRIC_SERVER`/`FABRIC_DATABASE` set in the cron file, since the job runs as `axioma` and cannot read `.env`) | `/etc/cron.d/axioma-flat` = `deploy/axioma-flat.cron` |
-| 00:20 daily | `autotrade trades-report --last-day` for ax5m, ax1m, ax15m, ax30m, ax1h | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
+| 00:20 daily (+ every 2 min `--today`, `/etc/cron.d/axioma-trades-live`) | `autotrade trades-report --last-day` for ax5m only (the lines of the bots deleted 2026-11-23 were removed; deploy-page bots have no report cron) | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 | every 5 min | `python -m tools.trade_warehouse sync`: all journals → QuestDB `at_*` and Fabric `trading.*` (`TW_FABRIC=0` turns Fabric off) | `/etc/cron.d/axioma-trade-warehouse` = `deploy/axioma-trade-warehouse.cron` |
 | Monday 06:00 | `python -m tools.trade_warehouse scorecard --source fabric` → `/var/log/axioma/execution-scorecard.log` | same file |
 | 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc 48449283 XAUUSD (live host; its collector env file for app credentials, access token from the account store; read-only Open API, one connection; runs as root) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
@@ -152,8 +152,6 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 |---|---|---|---|
 | **Delete the Eventhouse / Eventstream (P10)** | `agg_dom` history is fully in `market.ct_depth` (verified); first repoint the remaining Kusto readers (research leadlag/binance1m/strategy_factory, trade_warehouse `--quotes kusto`, build_vap, kql-check/qdb-check `--against-kql`, check_p5), then delete in the Fabric UI | owner | after the follow-ups |
 | **Execution-quote reference for the scorecard** | `tools.trade_warehouse` `--quotes kusto` (default of `scorecard`) reads `agg_dom` of the execution account 48664595, which has no rows after the cutover (delay legs fall back to journal bars). Options: a `market.ct_depth` quote source keyed to 48449283 (same prices, mean diff 0.00 bp) or `--quotes none` | owner / implementer | before the next Monday scorecard (2026-11-30) |
-| **Install the ax1m-bn report cron lines** | `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-report.cron /etc/cron.d/axioma-trades-report` and `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` (the session guard declined them; adds the ax1m-bn daily and 2-minute report jobs) | owner | any time |
-| **Install the live trades-report cron** | run `install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-trades-live.cron /etc/cron.d/axioma-trades-live` and the same for `axioma-trades-live.logrotate` into `/etc/logrotate.d/axioma-trades-live` (the session guard declined it); until then the analytics page is current only to the nightly run | owner | any time |
 | **Production migration** | plan in `docs/MIGRATION_PLAN.md`; needs M1 to M6 (target, region, demo or live, secrets, access, order vs Eventhouse retirement) | owner | before phase 0 |
 | **Fabric capacity is a trial** (`FTL64`, Southeast Asia) | buy an F SKU and move workspace `prod_axioma` to it before the trial ends (likely ~2027-01-16; check Fabric → Account manager); check CU headroom in the Capacity Metrics app | owner | before 2027-01-08 |
 | Eventstream UI checks | in `dom_stream` → Add destination: is "SQL database" offered? Is the Activator `My activator` (receives every event) used by any rule — if not, remove it to save CU | owner | any time |

@@ -148,8 +148,6 @@ def test_shipped_config_and_unit(tf, make_env):
     assert f"--config /root/axioma-analytics/ctrader_autotrade/config.{k}.toml run --mode demo --exec taker" in unit
     assert f"state/ax{k}" in unit and f"logs/ax{k}" in unit and "1m" not in unit.replace(k, "")
     assert "RestartPreventExitStatus=2 3" in unit and "MemoryMax=512M" in unit
-    cron = (ROOT.parent / "deploy" / "axioma-trades-report.cron").read_text()
-    assert f"--config config.{k}.toml trades-report --last-day >> /var/log/axioma/trades-report-ax{k}.log" in cron
     assert tomllib.loads((SHIPPED_DIR / f"config.{k}.toml").read_text())["instance"]["name"] == f"ax{k}"
 
 

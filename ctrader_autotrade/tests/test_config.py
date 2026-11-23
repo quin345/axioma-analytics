@@ -75,9 +75,10 @@ def test_toml_defaults(make_env):
         assert getattr(s, f) == getattr(d, f)
 
 
-def test_no_toml_uses_defaults(make_env, tmp_path):
-    s = load(make_env(), tmp_path / "missing.toml")
-    assert s.entry_z == 1.0 and s.host == "demo.ctraderapi.com"
+def test_missing_toml_is_an_error(make_env, tmp_path):
+    # a stale --config (e.g. a cron line of an instance deleted from the admin page) must not run on defaults
+    with pytest.raises(ConfigError, match="config file not found: missing.toml"):
+        load(make_env(), tmp_path / "missing.toml")
 
 
 def test_live_host_refused(make_env, make_toml):

@@ -549,6 +549,9 @@ def load(env_path=None, toml_path=None, overrides: Optional[Mapping[str, Any]] =
             # the default instance can be deleted (admin page): never run its defaults on an empty config
             raise ConfigError("config.toml not found; pass --config")
     toml_path = Path(toml_path)
+    if not toml_path.is_file():
+        # a stale --config (an instance deleted from the admin page) must fail, never run on the defaults
+        raise ConfigError(f"config file not found: {toml_path.name}")
     if not env_path.is_file():
         raise ConfigError(f"env file not found: {env_path.name}")
     env = parse_env(env_path.read_text())
