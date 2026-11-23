@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### ax5m deleted
+- The owner deleted ax5m from the admin page at 09:36 UTC (the first use of the default-instance delete): archived to `/root/axioma-archive/ax5m-20261123T093601Z/` (config, logs, state, unit); `state/` and `logs/` keep only `test-btc-eurusd` and `test-ct-btcusd`; `ctrader-autotrade.service` is gone. `config.toml` removed from git and ax5m's two report lines removed from `deploy/axioma-trades-{report,live}.cron` (installed into `/etc/cron.d`). Running bots: the owner's test bots only.
+
 ### Default instance deletable; a missing --config is an error; stale report crons removed
 - Merged `feat/delete-default-instance`: the root helper can delete ax5m (`config.toml`, unit `ctrader-autotrade.service`, only the top-level files of `state/` and `logs/`; other instances' subdirectories stay), names `ax5m` and `axq-poc4h-v1` stay reserved, tests read fixture copies of the shipped configs, and the six tracked configs of the bots the owner deleted are removed from git. Installed `/usr/local/sbin/autotrade-ctl` from the repo and restarted `axioma-admin`; `autotrade-ctl delete-check ax5m` → "delete allowed: stopped, broker shows 0 open positions and 0 pending orders".
 - `autotrade.config.load`: an explicit `--config` naming a missing file is now a `ConfigError` ("config file not found: <name>") instead of silently running on the defaults (state dir `state/` = ax5m's journal); found because the report crons still named the deleted bots' configs.

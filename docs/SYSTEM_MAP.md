@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 10:30 UTC
+Last updated: 2026-11-23 09:40 UTC
 
 ---
 
@@ -24,7 +24,7 @@ flowchart LR
   BUS -->|qdb-writer| QDB[(QuestDB 47 h<br/>ct_depth ct_spot bn_*)]
   BUS -->|fabric-shipper| FAB[(Fabric SQL<br/>market.* bars.* trading.*)]
   QDB -->|export_flat cron| SQL[(SQLite axioma.db<br/>metrics_1m…1h)]
-  QDB -->|10 s buckets, signal 48449283| BOT[autotrade instances<br/>ax1m · ax5m · ax15m · ax30m · ax1h · *-bn]
+  QDB -->|10 s buckets, signal 48449283| BOT[autotrade instances<br/>deploy-page bots (2 test bots)]
   BOT -->|orders| DEMO
   BOT --> JRN[(journals<br/>state/*/autotrade.db)]
   JRN -->|trades-report cron| REP[reports/*.json] --> WEB[webapp /analytics /status]
@@ -46,7 +46,6 @@ flowchart LR
 | `dataplane-qdb-writer` | Bus → QuestDB writer: writes `bn_*` (P3 cutover 2026-11-21 18:13; `TABLE_SUFFIX=` in `/etc/dataplane/qdb-writer.env`), gap log `dp_gap`, visibility `dp_visibility`; linger batching (`QDB_LINGER_MS` 150); `Nice=0` drop-in (live path wins over batch work) | `dataplane/qdb_writer.py` | QuestDB | running |
 | `dataplane-fabric-shipper` | Bus (MD_BINANCE, OPS, MD_CTRADER via `SHIP_STREAMS` in `/etc/dataplane/fabric-shipper.env`) → Fabric SQL `market.*`, 60 s batches, ack after copy, progress in `meta.ship_offset`; also ships the legacy `bn_depth_update`/`bn_book_l2` messages; `Nice=19` drop-in | `dataplane/fabric_shipper.py` | Fabric `axioma-research` | running since 2026-11-21 13:56 (backlog caught up) |
 | `questdb` (docker) | Local time-series DB, 127.0.0.1:9000/8812/9009 | image `questdb/questdb:10.1.0` | `/var/lib/questdb` | running |
-| `ctrader-autotrade` (ax5m) | 5-min bot, DEMO; signal 48449283 via QuestDB; `[execution] account = "48664595"` (token from the account store) | `ctrader_autotrade/`, `config.toml` | `state/autotrade.db` | **stopped** by the owner from the admin page 2026-11-23 08:28 (unit still enabled: it starts again on reboot) |
 | `ctrader-autotrade-test-btc-eurusd` (test-btc-eurusd) | owner test bot from the deploy page (2026-11-23 08:33): 1m, trades EURUSD on 48664595, signal Binance BTCUSDT (`questdb_binance`) | `config.test-btc-eurusd.toml` (untracked) | `state/test-btc-eurusd/` | running |
 | `ctrader-autotrade-test-ct-btcusd` (test-ct-btcusd) | owner test bot from the deploy page (2026-11-23 08:38): 1m, trades BTCUSD on 48664595, signal cTrader 48449283/114 (`questdb`) | `config.test-ct-btcusd.toml` (untracked) | `state/test-ct-btcusd/` | running |
 | `axioma` | Flask webapp (terminal with real dropdown instrument and asset-class selectors (grouped by venue, broker · account shown) and two venues: cTrader and **Binance USD-M** (BTCUSDT, ETHUSDT, XAUUSDT, XAUTUSDT; XAGUSDT/PAXGUSDT historical) from QuestDB `bn_*` ≤ 47 h and Fabric `market.bn_*` older, `/api/compare` cross-venue basis for BTCUSDT↔BTCUSD and XAUUSDT↔XAUUSD; `WEBAPP_BINANCE`, `WEBAPP_BINANCE_FABRIC`), /analytics, /status incl. data-platform sections bus, qdb_writer, binance_collectors, fabric_shipper, qdb_retention, fabric; cTrader reads **never touch Kusto**: `WEBAPP_RAW_SOURCE=platform` = QuestDB `ct_depth` ≤ 47 h + Fabric `market.ct_depth` (instrument list, series, book, ticks, activity, VAP, status stream freshness); drop-ins `axioma.service.d/fabric.conf` (`FABRIC_SERVER`/`FABRIC_DATABASE`) and `raw-source.conf` (`WEBAPP_RAW_SOURCE=platform`, installed at the cutover)) | `webapp/` | — | running |
@@ -59,7 +58,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Schedule (UTC) | Job | File |
 |---|---|---|
 | every 1 / 5 / 15 / 30 / 60 min | `export_flat.py --timeframe {1m,5m,15m,30m,1h}` QuestDB `ct_depth` (`EXPORT_FLAT_SOURCE=questdb`; every collected stream, i.e. 48449283/41 and /114) → SQLite **and** Fabric `bars.*` (`EXPORT_FLAT_FABRIC=1`, `FABRIC_SERVER`/`FABRIC_DATABASE` set in the cron file, since the job runs as `axioma` and cannot read `.env`) | `/etc/cron.d/axioma-flat` = `deploy/axioma-flat.cron` |
-| 00:20 daily (+ every 2 min `--today`, `/etc/cron.d/axioma-trades-live`) | `autotrade trades-report --last-day` for ax5m only (the lines of the bots deleted 2026-11-23 were removed; deploy-page bots have no report cron) | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
+| 00:20 daily (+ every 2 min `--today`, `/etc/cron.d/axioma-trades-live`) | no job lines left (every bot with a report line was deleted 2026-11-23; deploy-page bots have no report cron yet) | `/etc/cron.d/axioma-trades-report` = `deploy/axioma-trades-report.cron` |
 | every 5 min | `python -m tools.trade_warehouse sync`: all journals → QuestDB `at_*` and Fabric `trading.*` (`TW_FABRIC=0` turns Fabric off) | `/etc/cron.d/axioma-trade-warehouse` = `deploy/axioma-trade-warehouse.cron` |
 | Monday 06:00 | `python -m tools.trade_warehouse scorecard --source fabric` → `/var/log/axioma/execution-scorecard.log` | same file |
 | 03:23 daily | `tools/ctrader_backfill/run_all.sh` for the last 7 days → Fabric `market.ct_tick` and QuestDB `ct_tick` (`BACKFILL_QDB=0` / `BACKFILL_FABRIC=0` switch a target off), icmarketssc 48449283 XAUUSD (live host; its collector env file for app credentials, access token from the account store; read-only Open API, one connection; runs as root) | `/etc/cron.d/axioma-ctrader-backfill` = `deploy/axioma-ctrader-backfill.cron` (+ `.logrotate`) |
@@ -72,7 +71,7 @@ All services run from the **main checkout** `/root/axioma-analytics` (never from
 | Kusto `dom_ctrader` | Fabric Eventhouse (URI in `.env`) | **history only, no new rows since the 2026-11-23 cutover**: `agg_dom` (acgmarkets 49208255/136 2026-11-05 → 11-20, 48449283/114 2026-11-07 → 11-15, 48664595/41 and /10026 2026-11-20 → cutover), `dom_book_snapshot`, `metrics_5m` (no readers); every `agg_dom` row is in Fabric `market.ct_depth` (verified per stream-day) | nothing (Event Hub ingestion stopped with the 48664595 collectors) | no live path; leftover research/tool readers (DATA_PLATFORM.md §13); deletion awaits the owner's final OK |
 | SQLite `axioma.db` | `webapp/data/axioma.db` | `metrics_1m/5m/15m/30m/1h` bars | export_flat cron | research screens, webapp |
 | QuestDB | `/var/lib/questdb` | `ct_depth` / `ct_spot` (cTrader depth and spots from the bus, account 48449283 since 2026-11-23; HOUR TTL 47 h), `bn_book_ticker`, `bn_agg_trade`, `bn_book_l5` (top 5 levels, a row only when they change; HOUR partitions, TTL 23 h), `bn_depth_snapshot` (top 5 levels per side), `bn_mark_price`, `bn_collector_event` (schema: `binance_collector/SCHEMA.md`); every collected symbol, XAUUSDT included, has this shape: top 5 levels + trades; `bn_depth_update` and `bn_book_l2` are no longer written (old tables age out); `ct_tick` (historical XAUUSD bid/ask ticks, icmarketssc/41 and acgmarkets/136 `XAUUSD.pro`, 2025-12-11 → today (daily top-up), ≈ 202 M rows at 2026-11-20; acgmarkets `agg_dom` stamps lag its ticks by 0.1–0.3 s, join with ≈ 0.3 s tolerance), `ct_backfill_log`; `at_run`, `at_signal`, `at_order`, `at_fill`, `at_trade`, `at_risk_event`, `at_transition`, `at_bar`, `at_schema_version` (every row labelled `instance`, `timeframe`, `run_mode`) | qdb-writer (bus), tick backfill, trade-warehouse sync | bots (`ct_depth`, `bn_book_ticker`), export_flat, webapp, research, scorecard, execution report |
-| Autotrade journals | `ctrader_autotrade/state/autotrade.db` (ax5m), `state/<instance>/autotrade.db` (others) | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
+| Autotrade journals | `state/<instance>/autotrade.db` (live bots); the deleted bots' journals (ax5m, ax1m, ax15m, ax30m, ax1h, *-bn) in `/root/axioma-archive/<name>-<UTC>/state/` | runs, signals, orders, fills, trades, risk events, transitions; schema v2 adds broker/local clocks, quotes at decision/send/fill, latency legs, slippage, spread paid, error codes, `runs.instance`, `v_*` views | each bot | trades-report (incl. execution section), analysis |
 | Research caches | `research/leadlag/cache`, `research/binance_wide/cache` (2.9 GB), `research/binance1m/cache`, `research/strategy_factory/cache` (new archive downloads: BTCUSDT/ETHUSDT bookDepth, metrics, ETHUSDT klines; Fabric chunk cache) (gitignored) | Binance archive downloads, Kusto pulls | research | research (the Jan 2027 confirmation needs `binance_wide/cache`) |
 | Research outputs | `research/output/` (gitignored, regenerable): `screen*`, `leadlag`, `binance1m`, `binance_wide`, `execution`, `strategy_factory` | reports, plots, CSVs | research runs | owner |
 | Strategy catalog | `research/strategy_catalog/` (committed): **every strategy artifact** `<name>/strategy.toml` (parameters baked in; origin `research` or `legacy`; deploy status DEPLOYABLE, research verdict, bot gaps); research folders `SYMBOL-strat-name` also hold card.json and card.md, the five legacy artifacts (`poc_reversion_4h-5m/-15m/-30m/-1h`, `poc_reversion_1h-1m`, = today's bots, values unchanged) have no card; `INDEX.md`, `index.json` | strategies, research results, verdicts, deploy artifacts | `research/strategy_factory` runs (card + artifact on every run; `python -m research.strategy_factory artifacts` regenerates them from the cards) | admin deploy page `/admin/catalog` and `/admin/deploy` (code in this branch, live after merge, helper re-install and an admin restart); read-only pages `/admin/research` and `/admin/research/<name>` (card + strategy.toml + link to deploy) |
@@ -91,12 +90,11 @@ All: one DEMO account (icmarketssc 48664595, hedged; orders, quotes, stops and t
 
 | Instance | Timeframe | Signal | Trades | Purpose | State |
 |---|---|---|---|---|---|
-| ax5m | 5m | `poc_reversion_4h`, cTrader 48449283 | XAUUSD, BTCUSD | baseline (reference) | stopped 2026-11-23 08:28 |
 | test-btc-eurusd | 1m | Binance BTCUSDT | EURUSD | owner test | running since 2026-11-23 08:33 |
 | test-ct-btcusd | 1m | cTrader 48449283/114 | BTCUSD | owner test | running since 2026-11-23 08:38 |
 
 Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verdict: the Monday scorecard.
-Earliest verdicts: ax1m ≈ 2026-12-01 (≈ 670 trades), ax5m ≈ 10 trading days; ax15m/30m/1h only via the
+Earlier planned verdicts (ax1m, ax5m, ax15m/30m/1h) no longer apply: those bots were deleted 2026-11-23; their journals stay in the archive for the
 clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below the minimum edge).
 
 **Weekend restart note:** a bot restarted while XAUUSD is closed warms up BTCUSD only (ax1m looks back ~3 h); its XAUUSD features rebuild live after the reopen (~1 h without XAUUSD signals on ax1m).
