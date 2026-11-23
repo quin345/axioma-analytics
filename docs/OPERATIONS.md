@@ -1,7 +1,7 @@
 # Operations runbook: symbols and bots
 
 How to add a symbol to a collector, switch a trading bot off, and change the symbol a bot trades. Every command
-runs as root on the host. Paths are real as of 2026-11-22; the current list of services is in
+runs as root on the host. Paths are real as of 2026-11-23; the current list of services is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md). Never print or copy `.env` or `/etc/ctrader-collector/*.env` (they hold secrets):
 edit single lines with `sed`, and read only key names.
 
@@ -19,6 +19,11 @@ Services and state dirs of the bots:
 | ax30m | `ctrader-autotrade-30m` | `config.30m.toml` | `state/ax30m` |
 | ax1h | `ctrader-autotrade-1h` | `config.1h.toml` | `state/ax1h` |
 | ax5m-bn | `ctrader-autotrade-5m-bn` | `config.5m-bn.toml` | `state/ax5m-bn` |
+| ax1m-bn | `ctrader-autotrade-1m-bn` | `config.1m-bn.toml` | `state/ax1m-bn` |
+| ax15m-bn | `ctrader-autotrade-ax15m-bn` | `config.ax15m-bn.toml` (deploy page, untracked) | `state/ax15m-bn` |
+
+Since 2026-11-23 the cTrader market data comes from **one collected account, 48449283** (icmarketssc, live login,
+bus-only); every bot trades on the DEMO account 48664595 and takes its signal from 48449283 through `[signal]`.
 
 ---
 
@@ -65,26 +70,28 @@ mark it `historical: True` (as XAGUSDT and PAXGUSDT are).
 ## 2. Add a symbol to the cTrader collector
 
 One systemd instance per broker, account and symbol: `ctrader-collector@<broker>-<account>-<SYMBOL>`, for example
-`ctrader-collector@icmarketssc-48664595-EURUSD`. The instance name must equal `<broker>-<account>-<symbols joined
-by +>` (it is also the bus producer id). The collector code is in `/root/data-mining-project/collector/`.
+`ctrader-collector@icmarketssc-48449283-EURUSD` (48449283 is the collected account since 2026-11-23). The instance
+name must equal `<broker>-<account>-<symbols joined by +>` (it is also the bus producer id). The unit runs the
+collector from `/root/axioma-analytics/ctrader_collector/` (vendored; `/root/data-mining-project/collector/` is the
+identical original).
 
 1. **Create its env file** from the sibling of the same account (it holds the account token and Event Hub
    settings, so copy it, do not print it):
-   `cp /etc/ctrader-collector/icmarketssc-48664595-BTCUSD.env /etc/ctrader-collector/icmarketssc-48664595-EURUSD.env`
+   `cp /etc/ctrader-collector/icmarketssc-48449283-BTCUSD.env /etc/ctrader-collector/icmarketssc-48449283-EURUSD.env`
 2. **Set the symbol name.** Edit only the `symbols=` line, using the symbol name exactly as the cTrader account
    spells it (the collector stops with `Symbol 'X' not found on this account` otherwise):
-   `sed -i 's/^symbols=.*/symbols=EURUSD/' /etc/ctrader-collector/icmarketssc-48664595-EURUSD.env`
-   Leave `SINK=both` while Eventhouse is still fed (Event Hub **and** bus). After the Eventhouse is retired the value
-   becomes `bus`.
-3. **Start and enable:** `systemctl enable --now ctrader-collector@icmarketssc-48664595-EURUSD`. The unit allows
+   `sed -i 's/^symbols=.*/symbols="EURUSD"/' /etc/ctrader-collector/icmarketssc-48449283-EURUSD.env`
+   and confirm `SINK=bus` (`grep -H '^SINK' ...`): the bus is the only path (Event Hub / Kusto retired 2026-11-23).
+3. **Start and enable:** `systemctl enable --now ctrader-collector@icmarketssc-48449283-EURUSD`. The unit allows
    25 % CPU and 256 MB; that is enough for one symbol.
 4. **Verify:**
    ```bash
-   journalctl -u ctrader-collector@icmarketssc-48664595-EURUSD -n 30 --no-pager   # "Resolved symbols: {'EURUSD': <id>}", "starting ... sink=both", bus stats with depth_acked rising
+   journalctl -u ctrader-collector@icmarketssc-48449283-EURUSD -n 30 --no-pager   # "Resolved symbols: {'EURUSD': <id>}", "starting ... sink=bus", bus stats with depth_acked rising
    curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select account, symbol_id, count(), max(ts) from ct_depth group by account, symbol_id"
    ```
-   The `Resolved symbols` line gives the numeric symbol id you will need elsewhere. Rows reach Kusto `agg_dom`, QuestDB
+   The `Resolved symbols` line gives the numeric symbol id you will need elsewhere. Rows reach QuestDB
    `ct_depth`/`ct_spot` and Fabric `market.ct_depth` with no pipeline change (keys are account plus symbol id).
+   Add the stream to `deploy/ctrader_streams.toml` (labels for the admin deploy page and the status page).
 5. **Market hours:** FX and gold are closed from Friday about 22:00 to Sunday about 22:00 UTC (BTCUSD trades all
    weekend), so a new FX or gold collector shows no rows over the weekend. This is normal.
 6. **Webapp catalogue:** add a row to `webapp/symbols_manual.csv`
@@ -96,8 +103,11 @@ by +>` (it is also the bus producer id). The collector code is in `/root/data-mi
 8. **Restart cost:** restarting a collector drops about 10-20 s of events for that symbol.
 9. **Docs:** SYSTEM_MAP service row and a CHANGELOG entry.
 
-**Remove a symbol:** `systemctl disable --now ctrader-collector@<instance>`. Do not remove a symbol a bot still
-trades (its data would go stale and the bot would stop entering).
+**Remove a symbol:** `systemctl disable --now ctrader-collector@<instance>`, then mark the stream
+`retired = "<date>"` in `deploy/ctrader_streams.toml` (the status page shows it n/a instead of down, the deploy page
+stops offering it). Keep the env file if a tool still uses its credentials (the tick backfill reads
+`icmarketssc-48664595-XAUUSD.env`). Do not remove a stream a bot's `[signal]` still reads (its data would go stale and
+the bot would stop entering).
 
 ---
 
@@ -144,9 +154,10 @@ the names the broker may use). Example: make ax1m trade `["BTCUSD"]` only, or sw
 
 **Prerequisites (check first)**
 1. **The symbol is being collected** (section 2) and has history: the bots need warm-up bars (1m about 3 h, 5m 16.5 h,
-   15m 16 h, 30m 22 h, 1h 34 h). QuestDB holds 47 h and the bots' `source = "auto"` fills anything older from KQL, so a
-   brand-new symbol trades only after its warm-up period has been collected. Check coverage:
-   `cd ctrader_autotrade && .venv/bin/autotrade --config config.1m.toml qdb-check --hours 6 --symbol-ids <id>`.
+   15m 16 h, 30m 22 h, 1h 34 h). QuestDB holds 47 h and is the only source (`source = "questdb"`, no KQL), so a
+   brand-new symbol trades only after its warm-up period has been collected. Add its `[signal]` entry
+   (`SYMBOL = { venue = "ctrader", account = "48449283", symbol_id = <id> }`) and check coverage:
+   `cd ctrader_autotrade && .venv/bin/autotrade --config config.1m.toml data-check --minutes 60 --verify`.
 2. **The broker resolves the symbol:** `.venv/bin/autotrade --config config.1m.toml probe` is read-only and prints, for each
    configured symbol, digits, lot, min, step and max volume and the spread. Run it after editing the symbols
    in a scratch copy of the config, or after the change, before the first slot.
@@ -172,9 +183,39 @@ the names the broker may use). Example: make ax1m trade `["BTCUSD"]` only, or sw
    ```bash
    journalctl -u ctrader-autotrade-1m --since '-5min' -o cat --no-pager | grep -E 'warm-up|subscribed|slot '
    ```
-   Look for `warm-up EURUSD: N buckets` (not 0), `subscribed to spots for [...]`, and a `slot` line per symbol with
-   `data=qdb` (or `kql` on fallback) instead of `qdb_stale` or `qdb_gap`.
+   Look for `trade 48664595 EURUSD, signal ctrader 48449283 id <id>`, `warm-up EURUSD: N buckets` (not 0),
+   `subscribed to spots for [...]`, and a `slot` line per symbol with `data=qdb` instead of `qdb_stale` or `qdb_gap`.
 7. **Docs:** update the autotrade-instances table in SYSTEM_MAP section 5 and add a CHANGELOG entry with the restart time.
 
 State carried over: the journal keeps the old symbol's rows; nothing needs migrating. To go back, restore the old
 `symbols` line, merge, and restart when flat.
+
+---
+
+## 5. Retire a cTrader data source (done for 48664595 on 2026-11-23)
+
+The steps the 48664595 retirement used; the same for any collected account.
+
+1. **Nothing reads it any more:** no bot `[signal]` entry (`grep -n '"48664595"' ctrader_autotrade/config*.toml` shows
+   only `[execution]` lines), `EXPORT_FLAT_SOURCE` / `WEBAPP_RAW_SOURCE` read every collected stream generically.
+2. **Stop the collectors:** `systemctl disable --now ctrader-collector@icmarketssc-48664595-XAUUSD
+   ctrader-collector@icmarketssc-48664595-BTCUSD`. Keep the env files (the daily tick backfill uses
+   `icmarketssc-48664595-XAUUSD.env`).
+3. **Mark it retired** in `deploy/ctrader_streams.toml` (`retired = "<date>"`).
+4. **Fabric holds the history:** `cd /root/axioma-analytics && nice -n 10 venv/bin/python -m
+   tools.fabric_sink.ct_depth_history --since <first day> --verify-only` (read-only; exit 0 = no stream-day has
+   fewer rows in `market.ct_depth` than keys in `agg_dom`; "extra" lines are bus-only rows and are fine).
+5. **Event Hub ingestion.** With no `SINK=both`/`eventhub` collector left (`grep -H '^SINK' /etc/ctrader-collector/*.env`
+   shows only `bus`), nothing sends to Event Hub. The Eventstream `dom_stream` and Eventhouse `dom_ctrader` (with
+   `agg_dom`, `dom_book_snapshot`, `metrics_5m`) are Fabric items: pausing or deleting them is done in the Fabric UI
+   by the owner (deletion needs the owner's final OK; the history is already in `market.ct_depth`).
+6. **Leftover bus consumer.** The retired `es_forwarder` durable on `MD_CTRADER` is not provisioned any more but
+   `provision()` never deletes; remove it once (root, read-write on the bus):
+   ```bash
+   cd /root/axioma-analytics && venv/bin/python -c "import asyncio, nats
+   async def m():
+       nc = await nats.connect('nats://127.0.0.1:4222'); js = nc.jetstream()
+       print(await js.delete_consumer('MD_CTRADER', 'es_forwarder')); await nc.close()
+   asyncio.run(m())"
+   ```
+

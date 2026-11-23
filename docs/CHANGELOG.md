@@ -3,6 +3,22 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-23
+
+### cTrader source = account 48449283 only; Eventhouse retired (branch `feat/ct-source-48449283`)
+- **Owner decision:** "We will be retiring Eventstream anyway. Just use that 48449283 for data source. All cTrader accounts can be both a data source or trade. This time, just use that to ingest data to QuestDB. I don't care about the transition as long as those data are in KQL; you may also stop the Event Hub ingestion once all are migrated." Follow-up: all bots may be stopped for the switch (data and strategy artifacts kept); merge all once done.
+- **Migration check (read-only):** every `agg_dom` stream-day 2026-11-05 → 2026-11-22 has as many rows in Fabric `market.ct_depth` as distinct (eventSeq, timestamp) keys in `agg_dom`: acgmarkets 49208255/136 (13 days), 48449283/114 (2026-11-07 → 11-15, 9 days), 48664595/41 and /10026 (11-20 → 11-22); key-by-key on 48664595 2026-11-22: 0 missing either way. Kusto holds no 48449283/41 rows. 1 379 acgmarkets rows with epoch-zero stamps stay unmigrated (by design). New read-only mode `python -m tools.fabric_sink.ct_depth_history --verify-only`.
+- **Price difference 48449283 vs 48664595** (QuestDB, 10 s buckets, last row per bucket): XAUUSD 1 842 buckets (2026-11-22 23:03 → 11-23 04:10) mid diff mean +0.002 bp, sd 0.28, p5/p95 −0.28/+0.31, |p99| 1.34, max 2.8 bp, 52 % identical; BTCUSD 8 116 buckets (11-22 05:30 → 11-23 04:10) mean +0.006 bp, sd 0.57, p5/p95 −1.10/+1.11, |p99| 2.07, max 8.8 bp. Median spreads identical (0.252 / 0.824 bp). 48449283 has 1.89x (XAUUSD) / 1.92x (BTCUSD) the depth events: the demo feed is a throttled copy of the same quotes (no duplicates).
+- **Bots:** ax1m, ax5m, ax15m, ax30m, ax1h: `[signal] XAUUSD = 48449283/41, BTCUSD = 48449283/114`, `[data] source = "questdb"` (no KQL fallback: Kusto has nothing for 48449283 now, and `auto` would build bars from a partial window without flagging it when KQL returns no rows). `autotrade check` and read-only `data-check --verify` pass on all five (180/180 buckets, lag < 0.5 s). Orders, spots, stops stay on DEMO 48664595; the spread guard compares the DEMO quote with the median spread of the 48449283 bars (identical medians, so no behaviour change). Binance-sourced bots unchanged.
+- **export_flat:** `deploy/axioma-flat.cron` adds `EXPORT_FLAT_SOURCE=questdb` and now also carries the `EXPORT_FLAT_FABRIC` / `FABRIC_*` lines the installed copy already had. QuestDB-built bars vs the Kusto-built SQLite rows: 0 of 3 880 cells differ (12 x 5m, 20 x 1m slots, both 48664595 streams). `webapp/symbols_manual.csv` adds 48449283/41 XAUUSD (was unnamed).
+- **Webapp:** `WEBAPP_RAW_SOURCE=platform` (`depth_source.PlatformDepth`): every cTrader read (instrument list, series and analytics, book, ticks, tick gaps, activity, activity calendar, volume-at-price) from QuestDB ≤ 47 h and Fabric `market.ct_depth`, never Kusto; drop-in `deploy/axioma.service.d/raw-source.conf`.
+- **Status page:** stream freshness from QuestDB `ct_depth` (with `ts_recv` lag) when the webapp runs `platform`; streams marked `retired` in `deploy/ctrader_streams.toml` show n/a; the `es_forwarder` consumer is no longer reported (it was DOWN with 764 k pending, never installed).
+- **Bus:** `MD_CTRADER` no longer provisions the `es_forwarder` durable (delete the existing one by hand, OPERATIONS.md section 5).
+- **Admin deploy page:** renders `source = "questdb"` for cTrader signals; streams marked `retired` (48664595/41, /10026) are never offered.
+- **Not switched (follow-ups before deleting the Eventhouse):** research `leadlag/kusto.py`, `binance1m/cfd.py`, `strategy_factory/sources.py` (pinned to 48664595), `trade_warehouse` scorecard `--quotes kusto`, `webapp/build_vap.py`, `kql-check`, `check_p5`. The tick backfill keeps using `icmarketssc-48664595-XAUUSD.env` (env file kept).
+- **Branch `chore/check-p5-skip-no-reference`:** recommended to drop (the P5 gate is moot).
+- **Tests:** ctrader_autotrade, webapp, dataplane, admin_app, fabric_sink green except the known failures on main (2 `test_qdb_binance`, 2 `test_p9`, 4 webapp: 3 trades-report cron tests and the pyodbc one).
+
 ## 2026-11-22
 
 ### Merged into main (2026-11-23 UTC)

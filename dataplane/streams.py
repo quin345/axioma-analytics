@@ -26,10 +26,13 @@ _QDB = ConsumerSpec("qdb_writer", 30.0, 20_000, None)
 # only wants collector events: without a filter it would re-reject its own rejects forever.
 _QDB_OPS = ConsumerSpec("qdb_writer", 30.0, 20_000, "ops.*.collector_event.>")
 _FABRIC = ConsumerSpec("fabric_shipper", 600.0, 500_000, None)
+# es_forwarder (bus -> Event Hub -> Kusto agg_dom) is retired (owner 2026-11-23: Eventstream/Kusto retire, the bus ->
+# QuestDB / Fabric path is the only one); the spec stays for dataplane/es_forwarder.py, but MD_CTRADER no longer
+# provisions the consumer. provision() never deletes: the existing durable is removed once by hand (OPERATIONS.md).
 _ES = ConsumerSpec("es_forwarder", 60.0, 5_000, "md.ctrader.depth.>")
 
 STREAMS = {
-    "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC, _ES]),
+    "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC]),
     "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 150 * GB, [_QDB, _FABRIC]),   # 150 GB logical (~20 GB on disk, s2): BTCUSDT alone ~38 GB/day logical, keep the full 72 h
     "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB_OPS, _FABRIC]),
     "TR": StreamSpec("TR", ["tr.>"], 7 * DAY, 2 * GB, [_QDB, _FABRIC]),

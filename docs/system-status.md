@@ -34,6 +34,14 @@ Where things come from:
   `list-units --all`, the `multi-user.target.wants` directory and (if listable)
   the env-file names. The symbol id is looked up in the app's catalogue
   (`symbol_manual` over `symbol_mapping`) by broker, account and symbol name.
+- Depth streams (section key `kql`, shown as "Depth-stream store"): with
+  `WEBAPP_RAW_SOURCE=platform` (production since 2026-11-23) one QuestDB query on
+  `ct_depth` over 24 h (`status.QDB_STREAMS_SQL`): last event, rows in 15 min, and
+  `ingestion_lag_s` = the collector's receive stamp `ts_recv` minus the event stamp.
+  Otherwise the legacy Kusto `agg_dom` query. A stream marked `retired` in
+  `deploy/ctrader_streams.toml` is n/a ("collector retired <date>"), never down.
+- Bus consumers: `qdb_writer` and `fabric_shipper` only (the `es_forwarder`
+  durable was retired on 2026-11-23 and is not reported).
 - Autotraders: every `ctrader-autotrade*.service`; its files are found from the
   unit's `WorkingDirectory` and `--config` (default `config.toml`):
   `state_dir`/`log_dir` and `[instance] name/timeframe` come from that file, so a

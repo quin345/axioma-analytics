@@ -25,7 +25,7 @@ def test_stream_definitions_follow_the_design():
 
 def test_consumers_per_stream():
     names = {n: [x.durable for x in s.consumers] for n, s in STREAMS.items()}
-    assert names["MD_CTRADER"] == ["qdb_writer", "fabric_shipper", "es_forwarder"]
+    assert names["MD_CTRADER"] == ["qdb_writer", "fabric_shipper"]     # es_forwarder retired 2026-11-23
     assert names["MD_BINANCE"] == ["qdb_writer", "fabric_shipper"]
     assert names["OPS"] == names["TR"] == ["qdb_writer", "fabric_shipper"]
     for s in STREAMS.values():
@@ -33,8 +33,8 @@ def test_consumers_per_stream():
             cfg = consumer_config(x)
             assert cfg.ack_policy.value == "explicit" and cfg.durable_name == x.durable
             assert cfg.max_ack_pending == x.max_ack_pending and cfg.ack_wait == x.ack_wait_s
-    es = consumer_config(STREAMS["MD_CTRADER"].consumers[2])
-    assert es.filter_subject == "md.ctrader.depth.>"
+    from dataplane.streams import _ES                               # kept for dataplane/es_forwarder.py only
+    assert consumer_config(_ES).filter_subject == "md.ctrader.depth.>"
 
 
 def test_every_event_type_lands_in_a_stream_subject():
@@ -78,7 +78,7 @@ def test_provision_is_idempotent_and_updates_drift():
     async def go():
         js = FakeJS()
         first = await provision(js)
-        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 9
+        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 8   # es_forwarder retired
         n = len(js.calls)
         second = await provision(js)
         assert {a for _, _, a, _ in second} == {"unchanged"} and len(js.calls) == n

@@ -102,10 +102,14 @@ def test_unknown_setting(make_env, make_toml):
 
 def test_data_source_defaults_and_toml(make_env):
     s = load(make_env(), REAL_TOML)
-    assert s.data_source == "auto" and Settings().data_source == "kql"   # shipped config.toml moved to QuestDB (auto) 2026-11-22; the code default stays kql
+    # shipped config.toml: QuestDB (auto) 2026-11-22, QuestDB only with the 48449283 signal streams 2026-11-23; the
+    # code default stays kql
+    assert s.data_source == "questdb" and Settings().data_source == "kql"
+    assert s.signal == {"XAUUSD": {"venue": "ctrader", "account": "48449283", "symbol_id": 41}, "BTCUSD": {"venue": "ctrader", "account": "48449283", "symbol_id": 114}}
     assert (s.data_grace_s, s.data_retries, s.data_deadline_s, s.data_freshness_s, s.data_gap_max_s) == (3, 3, 10, 15, 60)
     assert s.data_env_path() == Path(config.ROOT).parent / ".env"
-    assert load(make_env(), REAL_TOML, overrides={"data": {"source": "ctrader", "shadow": ""}}).data_source == "ctrader"
+    with pytest.raises(ConfigError, match="needs data.source"):       # a [signal] table needs a pull source
+        load(make_env(), REAL_TOML, overrides={"data": {"source": "ctrader", "shadow": ""}})
 
 
 @pytest.mark.parametrize("text,match", [

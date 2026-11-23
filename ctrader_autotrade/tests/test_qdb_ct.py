@@ -372,7 +372,10 @@ def test_config_sources_and_shadow(make_env, make_toml):
     for k in ("toml", "15m", "30m", "1h", "1m"):
         name = "config.toml" if k == "toml" else f"config.{k}.toml"
         shipped = config.load(make_env(), config.ROOT / name)
-        assert shipped.data_source == "auto" and shipped.data_shadow is None   # all five moved to QuestDB (auto) 2026-11-22
+        # all five: QuestDB (auto) 2026-11-22; QuestDB only, signal from the 48449283 streams 2026-11-23
+        assert shipped.data_source == "questdb" and shipped.data_shadow is None
+        assert {c: (e["account"], e["symbol_id"]) for c, e in shipped.signal.items()} == \
+            {"XAUUSD": ("48449283", 41), "BTCUSD": ("48449283", 114)}
 
 
 @pytest.mark.parametrize("toml,match", [

@@ -150,7 +150,7 @@ class CatalogTests(unittest.TestCase):
                     self.assertEqual((st.execution_account, st.secrets.account_id), (DEMO, int(DEMO)))
                     self.assertEqual(st.max_positions, len(syms))
                     self.assertEqual(st.max_trades_day, t.trades_per_symbol * len(syms))
-                    self.assertEqual(st.data_source, "questdb_binance" if case == "binance" else "auto")
+                    self.assertEqual(st.data_source, "questdb_binance" if case == "binance" else "questdb")
                     self.assertEqual(st.signal, s)
                     ctl.check_staged(text, "cat-test")
                     self.assertIsNone(deploy.bot_validate(text))
@@ -242,6 +242,26 @@ class NameAndSignalTests(Tree):
         # the execution account LIVE: "same" for XAUUSD is not collected (only 114 BTCUSD is)
         with self.assertRaises(dc.CatalogError):
             r("same", "XAUUSD", LIVE, ch)
+
+    def test_retired_streams_are_never_offered(self):
+        # 2026-11-23: the 48664595 collectors stop; their rows stay in QuestDB up to 47 h but are no signal source
+        ch = deploy.signal_choices(fake_qdb(), STREAMS, {(DEMO, 41), (DEMO, 10026)})
+        self.assertEqual(ch["ctrader"], [(LIVE, 114, "BTCUSD")])
+        with self.assertRaises(dc.CatalogError):
+            deploy.resolve_choice("same", "BTCUSD", DEMO, ch)
+        with self.assertRaises(dc.CatalogError):
+            deploy.resolve_choice("ct:" + DEMO + ":41", "XAUUSD", DEMO, ch)
+
+    def test_the_repo_streams_file_retires_the_demo_streams(self):
+        self.assertEqual(dc.retired_streams(), {(DEMO, 41), (DEMO, 10026)})
+        self.assertEqual(dc.load_streams()[(LIVE, 41)], "XAUUSD")
+        self.assertEqual(dc.load_streams()[(DEMO, 41)], "XAUUSD")     # label kept for history
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "s.toml"
+            f.write_text('[[stream]]\naccount = "1"\nsymbol_id = 2\nname = "X"\nretired = "2026-01-01"\n'
+                         '[[stream]]\naccount = "3"\nsymbol_id = 4\nname = "Y"\n')
+            self.assertEqual(dc.retired_streams(f), {("1", 2)})
+            self.assertEqual(dc.retired_streams(Path(d) / "missing.toml"), set())
 
     def test_questdb_down_gives_no_choices(self):
         def down(sql):

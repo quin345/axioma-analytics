@@ -5,6 +5,10 @@ Status: **design approved by the owner on 2026-11-21 (D1–D10, §11)**. Written
 P3 (Binance via bus) is built on branch `feat/binance-via-bus`, awaiting deploy.** Everything else is still design. The current state
 is in [SYSTEM_MAP.md](SYSTEM_MAP.md).
 
+**Owner decision 2026-11-23 (§13): cTrader market data comes only from account 48449283 via the bus; the
+Eventstream / Eventhouse path is retired (P5 cut over without the es-forwarder, P10 = retire).** Where this
+design still says Kusto/KQL is the warm-up, fallback or webapp layer, §13 supersedes it.
+
 **P0 verification (2026-11-21):** the findings for U1–U6 are in §9. Sections they changed: §0, §1, §3.1,
 §3.2 (storage format: **clustered columnstore tables are not mirrored to OneLake**, so PK rowstore),
 §3.3 (TTL semantics verified on 10.1), §6, §10, §11 (D2, D3, D7) and §12 (**the Fabric capacity is a
@@ -551,7 +555,7 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 | **P2** Bus + library | JetStream container (127.0.0.1, file store, limits §3.1), `dataplane/` envelope, schemas, row builders, tests; soak at 10 k msg/s synthetic; restart survival | implementer | soak passes; no service touched. **Status 2026-11-21: PASSED** merged to main; `nats:2.15.2` container running on 127.0.0.1, streams provisioned, 10 k msg/s x 120 s soak with 0 loss and p99 177 ms, restart test with 0 loss (see `dataplane/README.md`, CHANGELOG) | `docker rm`; delete package | **D1** (approved 2026-11-21) |
 | **P3** Binance via bus | collector `SINK=bus` (single write); `qdb-writer` → shadow tables `bn_*_v2` for 48 h while the collector **temporarily** also writes directly; then the collector goes bus-only and the writer targets `bn_*` | implementer. **Status 2026-11-21: BUILT, awaiting deploy** on branch `feat/binance-via-bus` (collector `SINK=questdb\|both\|bus`, `binance.book_l2` type, `qdb-writer`, `python -m dataplane.check_p3`, deploy steps in `dataplane/README.md`); the 48 h parallel run has not started | per-minute counts equal; key sets equal; visibility p99 < 500 ms; collector restart and writer restart both lose nothing | `SINK=questdb` env and restart (one line) | none |
 | **P4** Fabric shipper | `fabric-shipper` for `bn_*` + ops → `market.*` (Arrow bulk copy into PK rowstore `IGNORE_DUP_KEY` tables; D3 resolved by U3), `meta.ship_offset` | implementer (+ architect review of the idempotency) | 3 days of hourly counts equal to QuestDB; 2 h forced stop catches up | stop the service; the bus retains | **D2, D3** |
-| **P5** cTrader via bus | `BusSink` in the collector (other repo) + `ts_recv` (D5) + optional spot stream (D6); `es-forwarder` → existing Eventstream; `qdb-writer` → `ct_depth`; shipper → `market.ct_depth`; one-off `agg_dom` history → `market.ct_depth` | architect (Twisted + asyncio bridge) then implementer | `agg_dom` per-stream, per-minute counts and `eventId` sets unchanged over 48 h; Kusto lag p50 within +50 ms; `ct_depth` key set equals `agg_dom` | collector env back to the Event Hub sink; restart when the market is closed | **D5, D6** |
+| **P5** cTrader via bus | `BusSink` in the collector (other repo) + `ts_recv` (D5) + optional spot stream (D6); `es-forwarder` → existing Eventstream; `qdb-writer` → `ct_depth`; shipper → `market.ct_depth`; one-off `agg_dom` history → `market.ct_depth` | architect (Twisted + asyncio bridge) then implementer | `agg_dom` per-stream, per-minute counts and `eventId` sets unchanged over 48 h; Kusto lag p50 within +50 ms; `ct_depth` key set equals `agg_dom` | collector env back to the Event Hub sink; restart when the market is closed | **D5, D6**. **Outcome 2026-11-23 (§13):** gate moot; cut over to bus-only (48449283), forwarder never installed |
 | **P6** Bots on QuestDB | `qdb_source.py`, `qdb-check --verify --against-kql`, fallback, shadow journaling; ax1m → ax5m → rest; then lower `data.grace_s` | architect (gating, timing) + implementer | 100 % bucket parity ≥ 3 trading days; `parity.py` drift unchanged; no rise in skipped slots or `kql_error`; one week before lowering grace | `source = "kql"` and restart when flat | none (deploy approval only) |
 | **P7a** Trading data | trade_warehouse sync → `tr.*` (→ `at_*` + `trading.*`); scorecard → Fabric | implementer | Monday scorecard identical from Fabric vs QuestDB on the same week | revert the branch | none |
 | **P7b** Backfill | ctrader_backfill → `market.ct_tick` | implementer | a re-run of 7 days produces zero new rows | revert | none |
@@ -559,7 +563,7 @@ Each phase is one worker, one branch, independently revertible. Tiers: scout (lo
 | **P7d** Bars and webapp | export_flat live from QuestDB, backfill from Fabric, dual sink SQLite + `bars.*`; webapp ≤ 47 h ranges from QuestDB | implementer | a re-export of 1 day matches the current SQLite rows exactly | revert; cron unchanged | none |
 | **P8** Status and alerts | §3.6 sections in `webapp/status.py` (can start after P2, grows each phase) | implementer | status shows every check green or red with a correct reason | revert | none |
 | **P9** QuestDB 48 h (24 h until 2026-11-21) | `qdb-retention` job; recreate every table `HOUR TTL 47 HOURS` (§3.3); drop `ct_tick` and `ct_backfill_log` | architect (ordering) + implementer | P1 verified; P4 + P5 live ≥ 7 days with zero gaps; all of P7 merged; then: oldest partition < 24 h, bots fine for 1 week | history is in Fabric; recreate the old shape and re-import ≤ 24 h from the bus | **D8** |
-| **P10** Eventhouse future | keep as the real-time KQL layer, or retire (warm-up and webapp to Fabric/QuestDB, stop the forwarder) | architect | 30 days of `market.ct_depth` ≡ `agg_dom` | keep the forwarder | **D4** |
+| **P10** Eventhouse future | keep as the real-time KQL layer, or retire (warm-up and webapp to Fabric/QuestDB, stop the forwarder) | architect | 30 days of `market.ct_depth` ≡ `agg_dom` | keep the forwarder | **D4**. **Outcome 2026-11-23 (§13): retire**; every `agg_dom` row is in `market.ct_depth` (verified), deleting the Fabric items needs a final owner OK |
 
 Dependencies: P0 and P1 in parallel; P2 → P3 → P4; P5 after P2 (parallel to P3 and P4, but the
 shipper part after P4); P6 after P5; P7a–d after P4 (P7d also after P5), in parallel; P8 from P2 on;
@@ -574,7 +578,7 @@ All of D1–D10 were approved by the owner on 2026-11-21 (D1: local NATS JetStre
 | D1 | Local bus on the production host | NATS JetStream (container) / Redpanda / none (Eventstream as single write) | **NATS JetStream**: smallest footprint, dedup, disk backlog |
 | D2 | Fabric shipping cadence and CU budget | 1 min / 5 min / hourly (hourly may let the SQL DB auto-pause; to verify) | **60 s** to start; review CU after 1 week; fall back to 5–15 min if CU is material. *(P0)* The capacity is a trial (`FTL64`), so today's CU use is free and says little about the paid SKU; measure CU in the Capacity Metrics app before choosing the paid SKU |
 | D3 | Storage format of `bn_depth_update` and `bn_book_ticker` in SQL DB | columnstore (≈ 21 B/row, ≈ 1.7 GB/day total, mirroring TBD) / PK rowstore PAGE (≈ 48 B/row, ≈ 3.3 GB/day, 3 TB in ≈ 2.5 years) / raw depth diffs to a Lakehouse instead | **columnstore if U3 shows it mirrors; otherwise PK rowstore** and revisit at 1 TB. **U3 outcome (P0): clustered columnstore does not mirror, so PK rowstore PAGE for every table, including the dump's tables** |
-| D4 | Eventhouse `dom_ctrader` after migration | keep (KQL real time, warm-up, fallback) / retire | **keep** until P10 data shows Fabric SQL fully replaces it |
+| D4 | Eventhouse `dom_ctrader` after migration | keep (KQL real time, warm-up, fallback) / retire | **keep** until P10 data shows Fabric SQL fully replaces it. **Superseded 2026-11-23: retire** (§13) |
 | D5 | `ts_recv` in the cTrader collector (adds a column to `agg_dom`) | yes / no | **yes** (additive; needed for latency analysis) |
 | D6 | Live cTrader spot stream `ct_spot` | yes / no | **yes**: live ticks without waiting for the daily backfill; the backfill becomes a check |
 | D7 | Eventstream throughput level and retention | as is / raise | **as is** (the bus is the buffer). U1 confirmed the live values: Low, 1 day |
@@ -606,3 +610,43 @@ All of D1–D10 were approved by the owner on 2026-11-21 (D1: local NATS JetStre
 - **The cTrader collector is in another repo** with Twisted. The asyncio/NATS bridge is the riskiest
   code change and is tagged architect.
 - **TTL semantics (U5)** must be proven before P9. The backstop job covers idle tables either way.
+
+## 13. Outcome 2026-11-23: one cTrader source (48449283), Eventhouse retired
+
+Owner decision 2026-11-23: *"We will be retiring Eventstream anyway. Just use that 48449283 for data source. All
+cTrader accounts can be both a data source or trade. This time, just use that to ingest data to QuestDB. I don't
+care about the transition as long as those data are in KQL; you may also stop the Event Hub ingestion once all are
+migrated."* Follow-up the same day: all bots may be stopped for the switch (journals, state and the strategy
+catalog are kept).
+
+- **Source.** cTrader market data comes only from account **48449283** (icmarketssc, live login; XAUUSD symbol
+  id 41, BTCUSD 114), collected `SINK=bus` → `qdb-writer` → QuestDB `ct_depth` / `ct_spot` → `fabric-shipper` →
+  Fabric `market.ct_depth`. Account 48664595 (DEMO) is the bots' execution account only; its collectors stop.
+- **Same prices.** Over the hours both accounts were collected (2026-11-22 05:30 → 2026-11-23 04:10 for BTCUSD,
+  23:03 → 04:10 for XAUUSD), the 10 s bucket mids differ by mean +0.002 bp (XAUUSD) / +0.006 bp (BTCUSD), sd
+  0.28 / 0.57 bp, |p99| 1.3 / 2.1 bp; median spreads are identical (0.252 / 0.824 bp). The demo feed is a
+  throttled copy (an event every ~0.37 s vs ~0.17 s): 48449283 has 1.9-2.0x the depth events per bucket.
+- **P5 cutover** happened without the es-forwarder (never installed) and without the P5 gate, which became moot:
+  nothing reads `agg_dom` any more. `check_p5` is kept as a tool but has no role. The `es_forwarder` consumer is
+  no longer provisioned on `MD_CTRADER` (its leftover durable is deleted by hand, OPERATIONS.md).
+- **P6.** The five CFD bots read their signal from the 48449283 streams with `[data] source = "questdb"` (no KQL
+  fallback: Kusto never held 48449283/41, and its 48449283/114 rows end 2026-11-15). The parity gate is moot
+  (there is no KQL copy to compare with); the QuestDB code path itself has been the bots' primary source since
+  2026-11-22 02:12.
+- **P7d.** `export_flat` reads QuestDB (`EXPORT_FLAT_SOURCE=questdb`, Fabric for backfills); the webapp reads
+  QuestDB + Fabric only (`WEBAPP_RAW_SOURCE=platform`, `depth_source.PlatformDepth`), including the instrument
+  list, book, ticks, activity and volume-at-price; the status page takes stream freshness from `ct_depth`.
+- **P10 = retire.** Migration check (read-only, `python -m tools.fabric_sink.ct_depth_history --verify-only`):
+  every `agg_dom` stream-day 2026-11-05 … 2026-11-22 has exactly as many rows in `market.ct_depth` as distinct
+  (eventSeq, timestamp) keys in `agg_dom` (acgmarkets 49208255/136, 48449283/114 2026-11-07…15, 48664595/41 and
+  /10026), keys compared one by one for 48664595 on 2026-11-22: 0 missing either way. 1 379 acgmarkets rows with
+  epoch-zero timestamps are not migrated (by design). After the 48664595 collectors stop, the last partial day is
+  verified the same way; then Event Hub ingestion stops and `agg_dom` keeps its history untouched until the owner
+  approves deleting the Eventhouse / Eventstream items.
+- **Still reading Kusto after the switch (follow-ups, none on the live path):** `research/leadlag/kusto.py`
+  (Kusto for days not in `archive.kusto_agg_dom_*`), `research/binance1m/cfd.py` and
+  `research/strategy_factory/sources.py` (pinned to 48664595), `tools/trade_warehouse` scorecard `--quotes kusto`
+  (default; degrades to journal bars without rows), `webapp/build_vap.py` (manual CLI), the bots' `kql-check` /
+  `qdb-check --against-kql` tools, `dataplane/check_p5.py`. Each must move to `market.ct_depth` (or be dropped)
+  before the Eventhouse is deleted.
+

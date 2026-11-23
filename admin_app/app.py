@@ -372,7 +372,8 @@ def create_app(config: dict | None = None) -> Flask:
     def deploy_inputs():
         accounts = deploy.account_rows(cfg["token_dir"])
         streams = cfg["streams"] if cfg["streams"] is not None else deploy.dc().load_streams()
-        choices = deploy.signal_choices(cfg["qdb_query"] or deploy.qdb_query, streams)
+        retired = set() if cfg["streams"] is not None else deploy.dc().retired_streams()
+        choices = deploy.signal_choices(cfg["qdb_query"] or deploy.qdb_query, streams, retired)
         taken = deploy.taken_names(cfg["instances_ct_dir"], cfg["instances_unit_dir"])
         return accounts, choices, taken, streams
 

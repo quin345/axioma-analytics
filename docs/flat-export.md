@@ -14,7 +14,7 @@ that slot.
 | Table | `metrics_5m` in `webapp/data/axioma.db` (gitignored) |
 | Storage code | `webapp/db.py`: `ensure_metrics_table`, `save_metrics`, `metrics_summary` |
 | Job | `webapp/export_flat.py` |
-| Kusto reads | `queries.symbols_range`, `series_range`, `tick_times_range` (fixed UTC intervals) |
+| Raw depth reads | QuestDB `ct_depth` since 2026-11-23 (`depth_source.QuestDepth`; `fabric` for backfills, `kusto` = the legacy `queries.*_range` path) |
 | Tests | `webapp/tests/test_backend.py` (`test_export_flat_*`) |
 
 The primary key is `(ctid_trader_account, symbol_id, slot_end)`, and writes are
@@ -165,7 +165,7 @@ sqlite3 -readonly webapp/data/axioma.db \
 To hand someone a file, dump the table:
 `sqlite3 -header -csv -readonly webapp/data/axioma.db "SELECT * FROM metrics_5m" > metrics_5m.csv`.
 
-## Data-platform switches (P7d, both off by default)
+## Data-platform switches (P7d; production since 2026-11-23: `questdb` + Fabric sink)
 
 - `EXPORT_FLAT_SOURCE=kusto|questdb|fabric` (or `--source`): the raw depth source. `kusto` (default) reads `agg_dom`;
   `questdb` reads `ct_depth` (live, the window including the 240 min VAP lookback must be within 47 h, else the
@@ -175,4 +175,12 @@ To hand someone a file, dump the table:
   Fabric `bars.metrics_<tf>` (DELETE of the slot range then INSERT, per instrument, in one transaction). A Fabric
   failure is logged to stderr (`ERR fabric ...`) and the exit code is unaffected.
 - The webapp serves `/api/series` (and the analytics built on it) and `/api/tick-gaps` from QuestDB when
-  `WEBAPP_RAW_SOURCE=questdb` and the window lies within 47 h; otherwise Kusto.
+  `WEBAPP_RAW_SOURCE=questdb` and the window lies within 47 h; otherwise Kusto. `WEBAPP_RAW_SOURCE=platform`
+  (production since 2026-11-23) serves every cTrader read from QuestDB and Fabric and never queries Kusto.
+- Production cron (`deploy/axioma-flat.cron`): `EXPORT_FLAT_SOURCE=questdb`, `EXPORT_FLAT_FABRIC=1`. Since the
+  48664595 collectors stopped (2026-11-23) the exported instruments are the 48449283 streams (`48449283:41` XAUUSD,
+  `48449283:114` BTCUSD); earlier rows of 48664595 stay in the tables under their own key. A QuestDB-built slot was
+  checked against the Kusto-built SQLite rows on 2026-11-23: 12 x 5m and 20 x 1m slots of both 48664595 streams,
+  0 of 3 880 cells differ. Backfill of the 48449283 bars since its collectors started (2026-11-22 05:20), e.g. 5m:
+  `cd webapp && EXPORT_FLAT_SOURCE=fabric ../venv/bin/python export_flat.py --account 48449283 --start 2026-11-22T05:00 --end <cutover>`
+  (as `axioma`, like the cron line).
