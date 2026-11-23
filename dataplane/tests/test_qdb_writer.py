@@ -251,6 +251,51 @@ def test_load_config():
                                               ("MD_CTRADER", "qdb_writer"))
 
 
+def test_exclude_streams_leaves_md_binance_to_the_rust_writer():
+    # default: nothing excluded, today's set
+    assert w.load_config({"WRITER_EXCLUDE_STREAMS": ""}).consumers == w.load_config({}).consumers
+    c = w.load_config({"WRITER_EXCLUDE_STREAMS": "MD_BINANCE"})
+    assert c.consumers == (("OPS", "qdb_writer"), ("MD_CTRADER", "qdb_writer"))
+    c = w.load_config({"WRITER_EXCLUDE_STREAMS": " MD_BINANCE , OPS ", "WRITER_CONSUMERS": "MD_BINANCE:a,OPS:b,TR:c"})
+    assert c.consumers == (("TR", "c"),)
+    with pytest.raises(SystemExit, match="MD_BINANCEE"):            # a typo must not keep two writers on the stream
+        w.load_config({"WRITER_EXCLUDE_STREAMS": "MD_BINANCEE"})
+    with pytest.raises(SystemExit, match="every stream"):
+        w.load_config({"WRITER_EXCLUDE_STREAMS": "MD_BINANCE,OPS,MD_CTRADER"})
+
+
+def test_excluded_stream_gets_no_consumer(monkeypatch):
+    """run() looks up and starts consumers only for the configured pairs: with MD_BINANCE excluded the
+    writer never touches the MD_BINANCE durable."""
+    cfg = w.load_config({"WRITER_EXCLUDE_STREAMS": "MD_BINANCE"})
+    assert "MD_BINANCE" not in {s for s, _ in cfg.consumers}
+    started = []
+
+    class StopAtInfo(Exception):
+        pass
+
+    class JS:
+        async def consumer_info(self, stream, durable):
+            started.append((stream, durable))
+            raise StopAtInfo
+
+    class NC:
+        def jetstream(self):
+            return JS()
+
+        async def close(self):
+            pass
+
+    async def fake_connect(cfg_, stop):
+        return NC()
+
+    monkeypatch.setattr(w, "ensure_tables", lambda cfg_: None)
+    monkeypatch.setattr(w, "connect", fake_connect)
+    with pytest.raises(StopAtInfo):
+        asyncio.run(w.run(cfg))
+    assert started == [("OPS", "qdb_writer")]
+
+
 def test_qdb_skip_acks_without_writing_only_the_named_symbol_and_table():
     skip = w.parse_skip("btcusdt:bn_agg_trade")
     assert skip == frozenset({("BTCUSDT", "bn_agg_trade")})

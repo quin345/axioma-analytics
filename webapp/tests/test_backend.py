@@ -754,6 +754,7 @@ class _StPlatform:
         self.fabric_error = None
         self.visibility_ms = [20, 35, 40, 60, 120]
         self.gaps = 0
+        self.lag_skips, self.lag_skipped = 0, None      # dp_gap rows of the bn-writer's lag cap (src lagskip:*)
         self.ticker_age = {"XAUUSDT": 1.0, "BTCUSDT": 0.5}
         self.partitions = {"bn_book_ticker": 20 * 3600, "bn_agg_trade": 20 * 3600, "ct_depth": 300,
                            "dp_gap": None, "bn_book_ticker_v2": 99 * 3600, "at_trade": 99 * 3600}
@@ -801,6 +802,9 @@ class _StPlatform:
         if "FROM dp_visibility" in sql:
             return [[v * 1000] for v in sorted(self.visibility_ms)]
         if "FROM dp_gap" in sql:
+            if "src LIKE 'lagskip:%'" in sql:
+                return [[self.lag_skips, self.lag_skipped]]
+            assert "src NOT LIKE 'lagskip:%'" in sql, sql
             return [[self.gaps]]
         if "FROM bn_book_ticker " in sql:
             return [[sym, self._iso(age)] for sym, age in self.ticker_age.items() if age is not None]
@@ -1474,6 +1478,41 @@ def test_status_qdb_writer_visibility_gaps_and_unreachable():
     assert all(i["data_status"] == "down" for i in pl["binance_collectors"].values())
     assert pl["qdb_retention"]["questdb retention"]["status"] == "down"
     assert len(asked) == 1, asked
+
+
+def test_status_bn_writer_optional_until_installed_then_a_unit_and_a_consumer():
+    world = _StWorld()
+    payload = status_mod.collect(world.sources())
+    assert payload["overall"] == "ok"
+    w = _st_by_name(payload["sections"]["qdb_writer"])
+    bn = w["dataplane-bn-writer.service"]
+    assert bn["status"] == "n/a" and "not installed" in bn["detail"]
+    assert w["lag skips"]["status"] == "ok" and w["lag skips"]["skips"] == 0
+    shows = [c for c in world.calls if c[1] == "show"]
+    assert any("dataplane-bn-writer.service" in c for c in shows)
+    # installed and running: a normal unit item; its durable MD_BINANCE/bn_writer is judged like qdb_writer
+    world.units["dataplane-bn-writer.service"] = _st_block("dataplane-bn-writer.service")
+    world.platform.streams["MD_BINANCE"]["consumers"]["bn_writer"] = (0, 3, 0.2)
+    pl = _pl(world)
+    assert pl["qdb_writer"]["dataplane-bn-writer.service"]["status"] == "ok"
+    assert pl["bus"]["consumer MD_BINANCE/bn_writer"]["status"] == "ok"
+    world.platform.streams["MD_BINANCE"]["consumers"]["bn_writer"] = (900_000, 0, 301)
+    assert pl and _pl(world)["bus"]["consumer MD_BINANCE/bn_writer"]["status"] == "down"
+    world.units["dataplane-bn-writer.service"] = _st_block("dataplane-bn-writer.service", active="failed", sub="failed",
+                                                            result="exit-code", code=1)
+    assert _pl(world)["qdb_writer"]["dataplane-bn-writer.service"]["status"] == "down"
+
+
+def test_status_lag_skips_warn_and_are_not_counted_as_gaps():
+    world = _StWorld()
+    world.platform.lag_skips, world.platform.lag_skipped = 2, 1_234_567
+    w = _pl(world)["qdb_writer"]
+    assert w["gaps"]["status"] == "ok"                       # the gaps query leaves src lagskip:* out
+    ls = w["lag skips"]
+    assert ls["status"] == "warn" and ls["skips"] == 2 and ls["skipped_msgs"] == 1_234_567
+    assert "2 lag-cap skip(s) in 24 h, 1,234,567 messages not written" in ls["detail"]
+    payload = status_mod.collect(world.sources())
+    assert payload["overall"] == "warn"
 
 
 def test_status_binance_collector_freshness_and_units():

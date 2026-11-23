@@ -223,6 +223,7 @@ dedup keys). Metrics: `commits.<table>` counters, `batches`, `write_ms_last`, `v
 | `TABLE_PREFIX` | empty | scratch tests (`zz_p3_`) |
 | `NATS_URL`, `QUESTDB_HTTP` | `nats://127.0.0.1:4222`, `http://127.0.0.1:9000` | |
 | `WRITER_CONSUMERS` | `MD_BINANCE:qdb_writer,OPS:qdb_writer` | `stream:durable` pairs |
+| `WRITER_EXCLUDE_STREAMS` | empty | streams left out of `WRITER_CONSUMERS`; `MD_BINANCE` once the Rust writer (`rust/bn-qdb-writer`, unit `dataplane-bn-writer`) owns it |
 | `GAP_GRACE_S` | 30 | a pseq hole is confirmed (logged, `dp_gap`) only if still open after this |
 | `QDB_LINGER_MS` | 150 | fetches are collected for this long (from the first buffered message) and written as one ILP request per table, sorted by `ts`, then acked; 0 = write and ack per fetch (about 90 commits/s on BTC bursts) |
 | `QDB_BATCH_ROWS` | 20000 | rows per ILP request; also the message cap that flushes early (at most 15 000, below the durable's `max_ack_pending` 20 000) |
