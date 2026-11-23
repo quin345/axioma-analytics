@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-23 10:25 UTC
+Last updated: 2026-11-23 12:00 UTC
 
 ---
 
@@ -149,7 +149,7 @@ clear-win / clear-loss rules or the day caps (30 days mean ≤ 0, 60 days below 
 
 | Decision | Options | Decided by | When |
 |---|---|---|---|
-| Status page reads the collector streams overlay | `webapp/status.py` `retired_streams` reads only the repo file, so a collector stopped from the admin page shows as stale; fix needs a webapp restart | owner | after `feat/ctid-login` is merged |
+| Status page reads the collector streams overlay | `webapp/status.py` `retired_streams` reads only the repo file, so a collector stopped from the admin page shows as stale; it also names streams only from the SQLite catalogue, so a collector made from the admin page shows "unknown" until its row is added to `webapp/symbols_manual.csv` and loaded (done for 48449283 EURUSD id 1 and 21643149 GBPUSD id 2); fix needs a webapp restart | owner | after `feat/ctid-login` is merged |
 | Run collectors as a non-root user | collectors run as root and read token files in a directory the `axioma` user controls (pre-existing; found in the collector-ctl review) | owner / architect | any time |
 | **Delete the Eventhouse / Eventstream (P10)** | `agg_dom` history is fully in `market.ct_depth` (verified); first repoint the remaining Kusto readers (research leadlag/binance1m/strategy_factory, trade_warehouse `--quotes kusto`, build_vap, kql-check/qdb-check `--against-kql`, check_p5), then delete in the Fabric UI | owner | after the follow-ups |
 | **Execution-quote reference for the scorecard** | `tools.trade_warehouse` `--quotes kusto` (default of `scorecard`) reads `agg_dom` of the execution account 48664595, which has no rows after the cutover (delay legs fall back to journal bars). Options: a `market.ct_depth` quote source keyed to 48449283 (same prices, mean diff 0.00 bp) or `--quotes none` | owner / implementer | before the next Monday scorecard (2026-11-30) |
