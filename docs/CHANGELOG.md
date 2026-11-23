@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Rust Binance collector `bn-collector` (branch `feat/rust-bn-collector`, not merged, not deployed)
+- Owner decision after the burst overload: rewrite the Binance collector in Rust (the writer separately). New standalone crate `rust/bn-collector` (binary `bn-collector`), a drop-in for `python -m binance_collector` with `SINK=bus`: same subjects, `Nats-Msg-Id`, envelope v1 bytes, payloads, per-stream `(src, run, pseq)` and OPS events; same env vars (only `SINK=bus`; anything else exits 78). Single-threaded tokio, bounded outbox that drops the NEWEST message on overflow (pseq still consumed, so the writer sees the gap), counted as `md_dropped` and reported at most every 10 s as a log line plus a `collector_event` of kind `error`; SIGTERM flushes acks for up to 10 s.
+- Parity: byte-identical to `dataplane/tests/golden/binance.*.v1.json`; `rust/bn-collector/tools/equivalence.py` replays about 61 k synthetic inputs through the Python modules and the Rust core: 56 463 published messages identical (96 differ only in the JSON-decoder wording of `bad message` details), float repr identical on 300 k doubles. Found on the way: Python 3.12+ `sum()` is compensated, which the Rust `*_qty_sum_5` reproduces.
+- Benchmark (local fake Binance feed, throwaway NATS on 14222): at 2 k msgs/s Python 48 % of a core, Rust 10 %; at about 8.7 k msgs/s Rust 30 % (34 % per 10 k msgs/s, 15 MB RSS) while Python saturates (88 %), falls behind and drops. 60 s live smoke test on SOLUSDT into a scratch stream: 27 658 messages, all valid, no pseq gap. Deploy: `deploy/binance-collector-rust.conf` (ExecStart override, canary one symbol); rollback is removing the drop-in.
+
 ### collector-ctl refused an empty streams overlay
 - "Make collector" failed with "ctrader_streams.local.toml has no valid [[stream]] list": the overlay created empty by the install step parsed as no list at all. An empty file is now an empty list; a `stream` key that is not a list-of-tables is still refused. Needs a re-install of `/usr/local/sbin/collector-ctl`.
 
