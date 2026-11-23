@@ -254,3 +254,12 @@ Notes:
   env files or drop-ins that are symlinks are refused, never followed.
 - No CPU drop-in is written: a symbol as busy as BTCUSDT/ETHUSDT still needs the `CPUQuota=150%` drop-in by hand
   (docs/OPERATIONS.md section 1, step 3).
+
+## Helper audit log rotation (installed 2026-11-23)
+
+The helpers (`collector-ctl`, `binance-collector-ctl`, `autotrade-ctl`) append to `/var/log/axioma/<helper>.log`, opening the file per write, so a plain rename rotation is safe:
+
+```bash
+install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-helpers.logrotate /etc/logrotate.d/axioma-helpers
+logrotate -d /etc/logrotate.d/axioma-helpers   # dry run: no errors, three logs considered
+```

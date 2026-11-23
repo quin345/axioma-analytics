@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Helper log rotation; system map brought up to date
+- New `deploy/axioma-helpers.logrotate`, installed as `/etc/logrotate.d/axioma-helpers`: weekly, 26 kept, compressed, `create 0640 root root` for the collector-ctl, binance-collector-ctl and autotrade-ctl audit logs (no copytruncate: each helper opens its log per write). Dry run clean; a forced rotation of a scratch copy renamed the log and created an empty 0640 one.
+- SYSTEM_MAP corrections (checked against the host 13:50 UTC): no autotrade bot is deployed (the test-btc-eurusd / test-ct-btcusd rows and the timeframe-experiment description removed; all bots archived in `/root/axioma-archive/`); cTrader collectors are 48449283 XAUUSD/BTCUSD/EURUSD and 21643149 GBPUSD, the 48664595 ones removed 11:51; Binance XAGUSDT/PAXGUSDT removed from the admin page 13:00; the token store row describes the two cTrader IDs and six accounts; `feat/ctid-login`, `chore/token-store-only` and `feat/delete-default-instance` were already merged, so nothing is pending.
+
 ### Collector controls deployed
 - `feat/collector-controls` merged; `/usr/local/sbin/binance-collector-ctl` (root 0755) and `/etc/sudoers.d/axioma-binance-collector-ctl` installed (`visudo -c` OK); `axioma-admin` restarted. Checks: helper `list` via sudo as axioma returns the 6 Binance collectors; a bad symbol is a usage error (exit 2); running without sudo as axioma is refused (exit 1); `/admin/collectors` and `/admin/api/collectors` require login.
 
