@@ -34,6 +34,9 @@ SHADOW_SOURCES = ("questdb",)             # [data] shadow: a second source fetch
 STRATEGY_RENAMES = dict(journal="journal_signals", size="size_signal", filter="filter_signal")
 ROLE_FIELDS = ("direction", "zwindow_bars", "confirm", "confirm_mode", "hold_bars", "journal_signals", "size_signal",
                "filter_signal", "filter_z", "stop_sigma")
+# Settings fields left out of runs.config_json while at their default (journal.settings_to_json), so the run record of
+# an instance that does not use them is unchanged: the role fields and the optional take-profit.
+JOURNAL_OMIT_AT_DEFAULT = ROLE_FIELDS + ("take_profit_k",)
 
 
 class ConfigError(Exception):
@@ -141,6 +144,9 @@ class Settings:
     stop_sigma: Optional[str] = None        # "realised" (None) | "parkinson"
     exit_mode: str = "taker"
     stop_k: float = 4.0
+    # optional broker-side take-profit (relativeTakeProfit on the entry order) at take_profit_k x the protective
+    # stop distance; 0 (the default) = off: no take-profit, the bot behaves exactly as before
+    take_profit_k: float = 0.0
     base_size_x_min: int = 2
     max_positions: int = 2
     max_trades_day: int = 200
@@ -386,14 +392,30 @@ def _validate_signal(s: Settings) -> None:
         raise ConfigError("data.shadow is not supported together with [signal]")
 
 
+TAKE_PROFIT_K_MIN, TAKE_PROFIT_K_MAX = 0.5, 10.0
+
+
+def _validate_take_profit(s: Settings) -> None:
+    """[strategy] take_profit_k: absent or 0 = off; otherwise a finite number in [0.5, 10] (x the stop distance)."""
+    v = s.take_profit_k
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        raise ConfigError(f"strategy.take_profit_k must be a number (0 = off, or {TAKE_PROFIT_K_MIN:g} to "
+                          f"{TAKE_PROFIT_K_MAX:g} x the stop distance), got {v!r}")
+    if v != 0 and not TAKE_PROFIT_K_MIN <= v <= TAKE_PROFIT_K_MAX:
+        raise ConfigError(f"strategy.take_profit_k must be 0 (off) or between {TAKE_PROFIT_K_MIN:g} and "
+                          f"{TAKE_PROFIT_K_MAX:g} (x the stop distance), got {v!r}")
+
+
 def validate(s: Settings) -> None:
-    """Reject bad instance, strategy-role, daily-reset, kill-switch and data-source settings at start-up."""
+    """Reject bad instance, strategy-role, take-profit, daily-reset, kill-switch and data-source settings at
+    start-up."""
     _validate_instance(s)
     from . import roles as _roles
     try:
         roles = _roles.resolve(s)
     except ValueError as exc:
         raise ConfigError(str(exc)) from None
+    _validate_take_profit(s)
     from .resetday import parse_reset
     try:
         parse_reset(s.daily_reset, s.daily_reset_tz)

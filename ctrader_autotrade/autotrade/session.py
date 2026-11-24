@@ -470,7 +470,7 @@ class Session:
             name=name, symbol_id=sym.symbolId, digits=sym.digits, pip_position=sym.pipPosition,
             lot_size=opt("lotSize"), min_volume=opt("minVolume"), step_volume=opt("stepVolume"),
             max_volume=opt("maxVolume"), sl_distance=opt("slDistance"), distance_set_in=dist,
-            max_exposure=opt("maxExposure"),
+            max_exposure=opt("maxExposure"), tp_distance=opt("tpDistance"),
             schedule=[(i.startSecond, i.endSecond) for i in sym.schedule],
             schedule_tz=sym.scheduleTimeZone if sym.HasField("scheduleTimeZone") else "UTC",
             holidays=holidays)

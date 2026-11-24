@@ -56,6 +56,8 @@ class SymbolSpec:
     holidays: list
     quote_asset_id: Optional[int] = None  # from the symbols list; None = unknown (kill switch P&L)
     max_exposure: int = 0                 # ProtoOASymbol.maxExposure (volume units); 0 = unknown/none
+    tp_distance: int = 0                  # ProtoOASymbol.tpDistance: broker minimum take-profit distance (same
+                                          # units as sl_distance); 0 = none / unknown
 
 
 @dataclass(frozen=True)

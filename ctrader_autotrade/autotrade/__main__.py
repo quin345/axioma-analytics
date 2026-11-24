@@ -131,7 +131,7 @@ def spec_lines(spec, broker_name: str) -> list[str]:
         f"    digits={spec.digits} pipPosition={spec.pip_position}",
         f"    lotSize={spec.lot_size} minVolume={spec.min_volume} stepVolume={spec.step_volume} "
         f"maxVolume={spec.max_volume}",
-        f"    slDistance={spec.sl_distance} distanceSetIn={spec.distance_set_in}",
+        f"    slDistance={spec.sl_distance} tpDistance={spec.tp_distance} distanceSetIn={spec.distance_set_in}",
         f"    schedule tz={spec.schedule_tz}: {schedule_summary(spec)}",
     ]
 

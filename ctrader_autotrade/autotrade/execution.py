@@ -53,7 +53,13 @@ EXIT_BACKSTOP_S = 10.0         # safety exit this long after exit_at if the stra
 HOLD_EXTEND_MS = 5 * 60_000    # rollover (5-minute default; tf.slot_ms)
 TRADE_REASONS = ("time", "flip", "stop", "kill", "session", "disconnect", "risk", "shutdown", "manual",
                  "late_fill", "untracked")
-PROTECTIVE = "STOP_LOSS_TAKE_PROFIT"   # orderType of a position's server-side stop (relativeStopLoss)
+PROTECTIVE = "STOP_LOSS_TAKE_PROFIT"   # orderType of a position's server-side stop (relativeStopLoss) and
+                                       # optional take-profit (relativeTakeProfit, [strategy] take_profit_k)
+# Trade reason of a position the broker closed by itself (no close order of the bot in flight). Without a take-profit
+# that is the protective stop ("stop", unchanged). With take_profit_k > 0 it may be the stop OR the take-profit: the
+# execution event carries no close reason the bot can read reliably (both are STOP_LOSS_TAKE_PROFIT order fills), so
+# such closes are journalled as "broker_close" rather than guessed.
+SERVER_CLOSE_REASON, SERVER_CLOSE_REASON_TP = "stop", "broker_close"
 FILL_TYPES = ("ORDER_FILLED", "ORDER_PARTIAL_FILL")
 ORPHAN_RETRY_S = 5.0           # resend the close of an orphan position this long after a failure / no fill
 ORPHAN_MAX_ATTEMPTS = 5        # then leave it to the periodic sweep (which resends)
@@ -109,6 +115,27 @@ def clamp_stop_rel(spec: SymbolSpec, stop_rel: Optional[int], ref_price_int: int
     rel = max(int(stop_rel), min_stop_rel(spec, ref_price_int))
     rel = int(math.ceil(rel / tick)) * tick
     return min(rel, max(ref_price_int - tick, tick))
+
+
+def min_tp_rel(spec: SymbolSpec, ref_price_int: int) -> int:
+    """Smallest relativeTakeProfit the broker accepts (ProtoOASymbol.tpDistance), same units and reading of
+    distanceSetIn as min_stop_rel. 0 when the broker sends no tpDistance."""
+    d = getattr(spec, "tp_distance", 0) or 0
+    if spec.distance_set_in.upper().startswith("PERCENT"):
+        return int(math.ceil(ref_price_int * d / 10_000))
+    return d * 10 ** max(5 - spec.digits, 0)
+
+
+def take_profit_rel(spec: SymbolSpec, stop_rel: Optional[int], k: float, ref_price_int: int) -> Optional[int]:
+    """relativeTakeProfit for an entry whose relativeStopLoss is stop_rel: max(round(k * stop_rel), broker minimum),
+    rounded up to whole price ticks (like the stop) and kept below the price itself. None when the take-profit is
+    off (k <= 0) or the order carries no stop."""
+    if not k or k <= 0 or not stop_rel:
+        return None
+    tick = 10 ** max(5 - spec.digits, 0)
+    rel = max(int(round(k * int(stop_rel))), min_tp_rel(spec, ref_price_int) if ref_price_int else 0, 1)
+    rel = int(math.ceil(rel / tick)) * tick
+    return min(rel, max(ref_price_int - tick, tick)) if ref_price_int else rel
 
 
 def to_exec_report(raw: Any, money_digits: Optional[int] = None) -> ExecReport:
@@ -232,7 +259,9 @@ class Broker(Protocol):
 
     def place_entry(self, spec: SymbolSpec, side: Side, volume: int, mode: ExecMode,
                     limit_price: Optional[int], expiry_ms: Optional[int], stop_rel: Optional[int],
-                    client_order_id: str, label: str, comment: str) -> defer.Deferred: ...
+                    client_order_id: str, label: str, comment: str,
+                    take_profit_rel: Optional[int] = None) -> defer.Deferred: ...
+    # take_profit_rel is passed (as a keyword) only when [strategy] take_profit_k > 0
 
     def cancel(self, order_id: int) -> defer.Deferred: ...
 
@@ -285,7 +314,7 @@ class DemoBroker:
         return self._s.send(msg)
 
     def place_entry(self, spec, side, volume, mode, limit_price, expiry_ms, stop_rel,
-                    client_order_id, label, comment) -> defer.Deferred:
+                    client_order_id, label, comment, take_profit_rel=None) -> defer.Deferred:
         from ctrader_open_api.messages import OpenApiMessages_pb2 as m
         from ctrader_open_api.messages import OpenApiModelMessages_pb2 as mm
         if not getattr(self._s, "verified_demo", False):
@@ -311,6 +340,8 @@ class DemoBroker:
             req.orderType = mm.MARKET
         if stop_rel:
             req.relativeStopLoss = int(stop_rel)
+        if take_profit_rel:
+            req.relativeTakeProfit = int(take_profit_rel)
         return self._send(req)
 
     def cancel(self, order_id: int) -> defer.Deferred:
@@ -474,6 +505,9 @@ class OrderManager:
         self.signal_key = roles.direction           # names the strategy in the entry comment
         if self.hold_bars > 1:
             journal.enable_roles()
+        # [strategy] take_profit_k (config._validate_take_profit): 0 = off, the pre-take-profit bot exactly
+        self.take_profit_k = float(getattr(settings, "take_profit_k", 0) or 0)
+        self.server_close_reason = SERVER_CLOSE_REASON_TP if self.take_profit_k > 0 else SERVER_CLOSE_REASON
         self._syms: dict[int, _Sym] = {}
         self._quotes: dict[int, Quote] = {}
         self._pending_flat: Optional[str] = None
@@ -746,6 +780,7 @@ class OrderManager:
                 return self._note(st, now_ms, "enter_ignored: maker without limit/expiry")
             limit, expiry = round_price(spec, intent.limit_price), intent.expiry_ms
         stop = clamp_stop_rel(spec, intent.stop_rel, ref) if ref else intent.stop_rel
+        tp = take_profit_rel(spec, stop, self.take_profit_k, ref) if self.take_profit_k > 0 else None
         st.side, st.requested, st.filled, st.entry_value, st.entry_comm = intent.side, vol, 0, 0.0, 0
         st.coid, st.order_id, st.position_id = coid, None, None
         st.signal_id, st.signal_mid, st.fill_mid = intent.signal_id, _mid(q), None
@@ -767,11 +802,13 @@ class OrderManager:
                                   **self._pfx("send", st.entry_send))
         log.info("order %s %s %s %s vol=%s limit=%s (%s)", st.spec.name if st.spec else st.symbol_id,
                  intent.side.name, "LIMIT" if limit else "MARKET", mode.value, vol, limit, coid)
-        self._set(st, State.PENDING_NEW, f"send {mode.value} {intent.side.name} {vol}", now_ms)
+        self._set(st, State.PENDING_NEW, f"send {mode.value} {intent.side.name} {vol}"
+                  + (f" stop_rel={stop} tp_rel={tp}" if tp else ""), now_ms)
         self._arm(st, "reply", REPLY_TIMEOUT_S, self._reply_timeout, State.PENDING_NEW)
         comment = self.entry_comment(intent)
+        tp_kw = {"take_profit_rel": tp} if tp else {}     # off: the call is exactly the pre-take-profit one
         self._send(st, State.PENDING_NEW, lambda: self.broker.place_entry(
-            spec, intent.side, vol, mode, limit, expiry, stop, coid, self._label, comment))
+            spec, intent.side, vol, mode, limit, expiry, stop, coid, self._label, comment, **tp_kw))
 
     @staticmethod
     def _pfx(prefix: str, snap: dict) -> dict:
@@ -1009,11 +1046,15 @@ class OrderManager:
 
     def _on_exit_report(self, st: _Sym, r: ExecReport, now: int) -> None:
         et = r.execution_type
-        if st.state is State.OPEN:                   # server-side stop / external close
-            st.exit_reason = "stop"
+        if st.state is State.OPEN:                   # server-side stop (or take-profit) / external close
+            st.exit_reason = self.server_close_reason
             st.exit_attempts = 0
             self._cancel_timer(st, "exit")
-            self._set(st, State.EXIT_PENDING, "closed by server (stop)", now)
+            detail = f"closed by server ({st.exit_reason})"
+            if self.take_profit_k > 0:               # evidence for telling a take-profit from a stop later
+                entry = st.entry_value / st.filled if st.filled else None
+                detail += f" order_type={r.order_type} px={r.price} entry={entry} gross={r.gross_profit}"
+            self._set(st, State.EXIT_PENDING, detail, now)
         if st.exit_coid:
             self.journal.update_order(
                 st.exit_coid, status=et, **self._order_timing(st, st.exit_coid, r, et in ("ORDER_PARTIAL_FILL", "ORDER_FILLED")),
@@ -1449,7 +1490,7 @@ class OrderManager:
                     self.journal.record_risk_event("position_vanished", f"position {st.position_id} not at the "
                                                    f"broker (closed, report lost)", st.symbol_id, now,
                                                    client_order_id=st.coid)
-                    st.exit_reason = st.exit_reason or "stop"
+                    st.exit_reason = st.exit_reason or self.server_close_reason
                     st.closed, st.exit_value, st.exit_ms = st.filled, 0.0, now    # exit price unknown
                     self._finalize(st, now)
             for o in list(self._orphans):

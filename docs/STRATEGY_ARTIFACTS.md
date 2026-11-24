@@ -147,6 +147,14 @@ Unchanged existing keys keep their meaning: `entry_z` (enter when abs(z_dir) > e
 when the size z > vol_shrink_z), `stop_k`, `rollover_same_side`, `confirm_range` (the legacy form of
 `confirm_mode`), `exec`, `limit_ttl_s`, `grace_s`, `warmup_hours`.
 
+`take_profit_k` (number, `[strategy]`, not a role key; validated in `config.load`): absent or 0 = off (default);
+otherwise a finite number from 0.5 to 10, and the entry order carries `relativeTakeProfit = max(round(take_profit_k x
+relativeStopLoss), broker tpDistance)`, rounded up to whole ticks. Errors: `strategy.take_profit_k must be a number
+(0 = off, or 0.5 to 10 x the stop distance), got <v>` (bool, string, NaN, inf) and `strategy.take_profit_k must be 0
+(off) or between 0.5 and 10 (x the stop distance), got <v>`. While set, a broker-side close is journalled as
+`broker_close` (stop and take-profit are not told apart). Not offered by the deploy form (`SECTION_KEYS`); see
+`ctrader_autotrade/README.md` "Optional take-profit".
+
 Validation errors (exact text; `<k>` is the key, `<v>` the value as Python repr):
 
 | condition | message |

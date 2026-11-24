@@ -10,6 +10,8 @@ machine runs in dry-run. Driven by `on_quote(Quote)`. Fill model:
 - GTD: a resting order expires on the first quote at or after expiry_ms (or tick(now_ms));
 - the server-side stop is simulated on quotes (buy stop hit when bid <= stop, sell when ask >= stop;
   fills at the quote, so gaps cost extra);
+- the optional take-profit (take_profit_rel, [strategy] take_profit_k > 0) likewise: buy hit when bid >= tp, sell
+  when ask <= tp, filled at the quote;
 - gross profit is approximated as price_diff * volume / 100 in a USD-quoted account (volume is in
   1/100 of a base unit), scaled by 10**money_digits. Commission and swap are zero.
 """
@@ -40,6 +42,7 @@ class _Order:
     label: str
     remaining: int = 0
     first_fill_done: bool = False
+    tp_rel: Optional[int] = None
 
 
 @dataclass
@@ -52,6 +55,7 @@ class _Pos:
     label: str
     open_ms: int
     stop: Optional[int] = None
+    tp: Optional[int] = None
 
 
 class SimBroker:
@@ -73,10 +77,10 @@ class SimBroker:
 
     # ----- Broker interface -----------------------------------------------------------------------
     def place_entry(self, spec, side, volume, mode, limit_price, expiry_ms, stop_rel,
-                    client_order_id, label, comment) -> defer.Deferred:
+                    client_order_id, label, comment, take_profit_rel=None) -> defer.Deferred:
         o = _Order(next(self._ids), spec, side, volume, mode,
                    None if limit_price is None else round_price(spec, limit_price), expiry_ms, stop_rel,
-                   client_order_id, label, remaining=volume)
+                   client_order_id, label, remaining=volume, tp_rel=take_profit_rel)
         events = [self._report("ORDER_ACCEPTED", o, status="ORDER_STATUS_ACCEPTED")]
         q = self.quotes.get(spec.symbol_id)
         if mode is ExecMode.TAKER:
@@ -137,9 +141,13 @@ class SimBroker:
             else:
                 events += self._try_limit(o, q)
         for p in [p for p in self.positions.values() if p.spec.symbol_id == q.symbol_id]:
-            if p.stop is None or p.position_id not in self.positions:
+            if p.position_id not in self.positions:
                 continue
-            if (p.side is Side.BUY and q.bid <= p.stop) or (p.side is Side.SELL and q.ask >= p.stop):
+            stop_hit = p.stop is not None and (
+                (p.side is Side.BUY and q.bid <= p.stop) or (p.side is Side.SELL and q.ask >= p.stop))
+            tp_hit = p.tp is not None and (
+                (p.side is Side.BUY and q.bid >= p.tp) or (p.side is Side.SELL and q.ask <= p.tp))
+            if stop_hit or tp_hit:
                 price = q.bid if p.side is Side.BUY else q.ask
                 events += self._close_fill(p, p.volume, price, next(self._ids), None, ts=q.ts_ms)
         self._emit(events)
@@ -198,10 +206,12 @@ class SimBroker:
             pid = existing.position_id
         else:
             pid = next(self._ids)
-            stop = None
+            stop = tp = None
             if o.stop_rel:
                 stop = price - o.stop_rel if o.side is Side.BUY else price + o.stop_rel
-            self.positions[pid] = _Pos(pid, spec, o.side, vol, price, o.label, ts or self.clock.now_ms(), stop)
+            if o.tp_rel:
+                tp = price + o.tp_rel if o.side is Side.BUY else price - o.tp_rel
+            self.positions[pid] = _Pos(pid, spec, o.side, vol, price, o.label, ts or self.clock.now_ms(), stop, tp)
         return [self._report("ORDER_FILLED" if (final or o.remaining <= 0) else "ORDER_PARTIAL_FILL", o,
                              status="ORDER_STATUS_FILLED" if (final or o.remaining <= 0) else
                              "ORDER_STATUS_ACCEPTED", price=pf, vol=vol, ts=ts, position_id=pid)]

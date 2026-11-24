@@ -27,10 +27,13 @@ class StubBroker:
     def _ret(self):
         return defer.fail(self.fail) if self.fail else defer.succeed(None)
 
-    def place_entry(self, spec, side, volume, mode, limit_price, expiry_ms, stop_rel, coid, label, comment):
+    def place_entry(self, spec, side, volume, mode, limit_price, expiry_ms, stop_rel, coid, label, comment,
+                    **kw):
+        # kw: take_profit_rel, passed only with [strategy] take_profit_k > 0 (recorded as "tp" only then)
         self.calls.append(("place", dict(spec=spec, side=side, volume=volume, mode=mode, limit=limit_price,
                                           expiry=expiry_ms, stop=stop_rel, coid=coid, label=label,
-                                          comment=comment)))
+                                          comment=comment,
+                                          **({"tp": kw["take_profit_rel"]} if "take_profit_rel" in kw else {}))))
         return self._ret()
 
     def cancel(self, order_id):

@@ -205,6 +205,23 @@ keys `reversal_1m`, `momentum_15m`, `momentum_60m`, `range_reversal_60m`, `vol_r
 a restart adopts the position with it. The three catalog strategies are rendered as test fixtures in
 `tests/fixtures/strategy_*.toml`.
 
+## Optional take-profit (`[strategy] take_profit_k`, off by default)
+
+    [strategy]
+    # take_profit_k = 2.0             # broker-side take-profit at 2 x the stop distance (absent or 0 = off)
+
+Absent or `0` = off: the entry order, the journal and every exit are exactly as without the key (no running config
+sets it). When set it must be a finite number from 0.5 to 10 (else `config error: strategy.take_profit_k must be ...`
+at start-up). The entry order then also carries `relativeTakeProfit = max(round(take_profit_k x relativeStopLoss),
+broker minimum)`, rounded up to whole price ticks like the stop; the broker minimum is the symbol's `tpDistance`
+(read like `slDistance`; `autotrade probe` prints both). Exit orders never carry one. A position the broker closes by
+itself is journalled with trade reason `broker_close` instead of `stop` while a take-profit is configured: the
+execution event does not say whether the stop or the take-profit fired, so the bot does not guess; the transition
+row (`closed by server (broker_close) order_type=... px=... entry=... gross=...`) keeps the evidence. Time exit,
+rollover, flip, session close, kill switch, PAUSE / KILL files, lock, spread guard and the broker minimum stop distance
+are unchanged; after a broker close the symbol is idle, so a later time exit or flip sends no second close. Dry run
+simulates the take-profit on quotes like the stop. Not on the admin deploy form (hand-edited configs only).
+
 ## Control files (in `state/`, `state/ax1m/` for the 1-minute instance)
 
 - `state/KILL`: cancels own orders, flattens, exits the process (code 0). Checked every 5 s and at start-up

@@ -173,10 +173,11 @@ def pnl_net_window(conn, since_ms: int, until_ms: Optional[int] = None, account_
 def settings_to_json(settings: Any) -> str:
     """Settings as JSON without secrets (the `secrets` field is dropped)."""
     if dataclasses.is_dataclass(settings):
-        from .config import ROLE_FIELDS
-        # strategy-role fields at their default are left out: the record of an instance without roles is unchanged
+        from .config import JOURNAL_OMIT_AT_DEFAULT
+        # strategy-role fields and take_profit_k at their default are left out: the record of an instance without
+        # roles or a take-profit is unchanged
         d = {f.name: getattr(settings, f.name) for f in dataclasses.fields(settings) if f.name != "secrets"
-             and not (f.name in ROLE_FIELDS and getattr(settings, f.name) == f.default)}
+             and not (f.name in JOURNAL_OMIT_AT_DEFAULT and getattr(settings, f.name) == f.default)}
     else:
         d = {k: v for k, v in dict(settings).items() if k != "secrets"}
     return json.dumps(_scrub(d), sort_keys=True, default=str)
