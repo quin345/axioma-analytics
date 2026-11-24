@@ -1503,6 +1503,25 @@ def test_status_bn_writer_optional_until_installed_then_a_unit_and_a_consumer():
     assert _pl(world)["qdb_writer"]["dataplane-bn-writer.service"]["status"] == "down"
 
 
+def test_status_ct_writer_optional_until_installed_then_a_unit_and_a_consumer():
+    assert "ct_writer" in status_mod.BUS_CONSUMERS and "dataplane-ct-writer.service" in status_mod.PLATFORM_UNITS
+    world = _StWorld()
+    payload = status_mod.collect(world.sources())
+    assert payload["overall"] == "ok"
+    ct = _st_by_name(payload["sections"]["qdb_writer"])["dataplane-ct-writer.service"]
+    assert ct["status"] == "n/a" and "not installed" in ct["detail"]
+    assert any("dataplane-ct-writer.service" in c for c in world.calls if c[1] == "show")
+    # installed and running: a normal unit item; its durable MD_CTRADER/ct_writer is judged like bn_writer
+    world.units["dataplane-ct-writer.service"] = _st_block("dataplane-ct-writer.service")
+    world.platform.streams["MD_CTRADER"].update(bytes=2 ** 20, messages=1000, age=3600)     # a stream with data
+    world.platform.streams["MD_CTRADER"]["consumers"]["ct_writer"] = (0, 3, 0.2)
+    pl = _pl(world)
+    assert pl["qdb_writer"]["dataplane-ct-writer.service"]["status"] == "ok"
+    assert pl["bus"]["consumer MD_CTRADER/ct_writer"]["status"] == "ok"
+    world.platform.streams["MD_CTRADER"]["consumers"]["ct_writer"] = (900_000, 0, 301)
+    assert _pl(world)["bus"]["consumer MD_CTRADER/ct_writer"]["status"] == "down"
+
+
 def test_status_lag_skips_warn_and_are_not_counted_as_gaps():
     world = _StWorld()
     world.platform.lag_skips, world.platform.lag_skipped = 2, 1_234_567

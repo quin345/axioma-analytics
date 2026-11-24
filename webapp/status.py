@@ -121,7 +121,8 @@ BUS_BYTES_WARN, BUS_BYTES_DOWN = 0.5, 0.8     # stream bytes / max_bytes (sectio
 # durable consumer -> (warn, down) seconds since its ack floor last moved while it has work pending
 # (es_forwarder is retired since 2026-11-23: a leftover durable of that name is not reported)
 # bn_writer: the Rust MD_BINANCE writer (rust/bn-qdb-writer, unit dataplane-bn-writer); its lag cap keeps the floor moving
-BUS_CONSUMERS = {"qdb_writer": (60, 300), "bn_writer": (60, 300), "fabric_shipper": (900, 7200)}
+# ct_writer: the Rust MD_CTRADER writer (same binary rust/bn-qdb-writer with WRITE_CTRADER=1, unit dataplane-ct-writer)
+BUS_CONSUMERS = {"qdb_writer": (60, 300), "bn_writer": (60, 300), "ct_writer": (60, 300), "fabric_shipper": (900, 7200)}
 QDB_SUFFIX = ""                 # qdb-writer TABLE_SUFFIX of the live bn_* tables
 VISIBILITY_WINDOW_MIN = 15
 VISIBILITY_P99_WARN_MS = 500    # p99 (row queryable - recv_ts) above this -> warn
@@ -140,8 +141,10 @@ RETENTION_TARGET_S = 48 * 3600
 RETENTION_ENFORCED = True
 RETENTION_TABLE_RE = re.compile(r"^(bn|ct|dp)_[a-z0-9_]+$")
 RETENTION_SKIP = ("ct_backfill_log",)   # permanent bookkeeping, not market data
-PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-bn-writer.service", "dataplane-fabric-shipper.service")
+PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-bn-writer.service", "dataplane-ct-writer.service",
+                  "dataplane-fabric-shipper.service")
 BN_WRITER_UNIT = "dataplane-bn-writer.service"    # optional: n/a until installed (then MD_BINANCE moves to it)
+CT_WRITER_UNIT = "dataplane-ct-writer.service"    # optional: n/a until installed
 LAG_SKIP_SRC = "lagskip:"       # dp_gap.src prefix of the bn-writer's lag-cap skips (from/to = stream sequences)
 BN_COLLECTOR_PREFIX = "binance-collector@"
 
@@ -1535,8 +1538,17 @@ def _bn_writer_item(units, now):
     return _unit_or_missing(units, BN_WRITER_UNIT, now)
 
 
+def _ct_writer_item(units, now):
+    """The Rust MD_CTRADER writer: n/a while not installed."""
+    props = units.get(CT_WRITER_UNIT)
+    if props and props.get("LoadState") == "not-found":
+        return item(CT_WRITER_UNIT, NA, "not installed (MD_CTRADER has no writer)", LoadState="not-found")
+    return _unit_or_missing(units, CT_WRITER_UNIT, now)
+
+
 def qdb_writer_section(sources, units, qdb, now):
-    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now), _bn_writer_item(units, now)]
+    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now), _bn_writer_item(units, now),
+           _ct_writer_item(units, now)]
     if qdb is None:
         return out + [item("visibility", NA, "QuestDB not configured"), item("gaps", NA, "QuestDB not configured")]
     try:
