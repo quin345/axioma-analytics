@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-24
+
+### Deploy page: collected cTrader streams without a name (branch `fix/ctrader-stream-names`, not merged)
+- Finding: the "cTrader collected streams" dropdown labels (account, symbol_id) pairs only from `deploy/ctrader_streams.toml` (+ the `/etc/axioma/ctrader_streams.local.toml` overlay); QuestDB `ct_depth` has ids only. The repo has no automatic id -> name catalog usable at runtime (`symbols_manual.csv` has only 136 for 49208255 and the 48449283/48664595 pairs; ids are per broker), so the table stays hand-maintained.
+- Added the six collected pairs, verified from each collector's log line `Resolved symbols`: 48449283/1 EURUSD, 21643149/2 GBPUSD, 49208255/141 NAS100.pro, /145 US500.pro, /146 USOIL.pro (acgmarkets). No `retired` mark added.
+- Bug fixed: `load_streams` silently dropped names with lowercase letters (`NAS100.pro`) because it reused the bot-symbol regex; it now accepts the collector's `[A-Za-z0-9._]{1,24}`.
+- Unresolved: the TOML header says only 48449283 is collected since 2026-11-23, yet 21643149 (GBPUSD) and 49208255 (3 symbols) have running collectors (`collector-ctl`) and rows in the last 24 h; the header comment was not changed. 7 tests in `admin_app/tests/test_deploy.py` fail on this machine before and after (the live overlay retires 48449283/114).
+
 ## 2026-11-23
 
 ### collector-ctl refused an empty streams overlay

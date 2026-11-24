@@ -36,6 +36,7 @@ LIVE_WORD = "LIVE"
 DEPLOY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,31}$")
 NAME_MAX = 16                      # the bot's [instance] name limit (label and clientOrderId prefix)
 SYMBOL_RE = re.compile(r"^[A-Z0-9.]{2,20}$")
+STREAM_NAME_RE = re.compile(r"^[A-Za-z0-9._]{1,24}$")    # a collected stream keeps the broker's spelling (NAS100.pro)
 BINANCE_RE = re.compile(r"^[A-Z0-9]{2,20}$")
 ACCOUNT_RE = re.compile(r"^[1-9][0-9]{0,17}$")
 TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,60}$")   # artifact name = folder name
@@ -211,7 +212,7 @@ def _stream_entries(path) -> list:
             continue
         a, sid, n = str(e.get("account", "")), e.get("symbol_id"), e.get("name")
         if ACCOUNT_RE.match(a) and isinstance(sid, int) and not isinstance(sid, bool) and sid > 0 \
-                and isinstance(n, str) and SYMBOL_RE.match(n):
+                and isinstance(n, str) and STREAM_NAME_RE.match(n):
             out.append((a, sid, n, isinstance(e.get("retired"), str) and bool(e["retired"])))
     return out
 

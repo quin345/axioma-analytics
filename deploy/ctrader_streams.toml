@@ -5,6 +5,9 @@
 # but the deploy page never offers it as a signal source.
 # No secrets. Add an entry when a collector for a new (account, symbol) starts.
 #
+# Names come from the collector's own log line "Resolved symbols: {'<name>': <id>}" (journalctl -u
+# ctrader-collector@<broker>-<account>-<SYMBOL>): a symbol id is per broker, so never copy a name across accounts.
+#
 # Since 2026-11-23 (owner decision) account 48449283 (icmarketssc, live login, bus-only collectors) is the only
 # collected cTrader account; 48664595 (DEMO) is the bots' execution account only.
 
@@ -17,6 +20,31 @@ name = "XAUUSD"
 account = "48449283"
 symbol_id = 114
 name = "BTCUSD"
+
+[[stream]]
+account = "48449283"
+symbol_id = 1
+name = "EURUSD"
+
+[[stream]]
+account = "21643149"
+symbol_id = 2
+name = "GBPUSD"
+
+[[stream]]
+account = "49208255"
+symbol_id = 141
+name = "NAS100.pro"
+
+[[stream]]
+account = "49208255"
+symbol_id = 145
+name = "US500.pro"
+
+[[stream]]
+account = "49208255"
+symbol_id = 146
+name = "USOIL.pro"
 
 [[stream]]
 account = "48664595"

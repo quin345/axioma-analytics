@@ -345,6 +345,14 @@ class NameAndSignalTests(Tree):
             self.assertEqual(dc.retired_streams(f), {("1", 2)})
             self.assertEqual(dc.retired_streams(Path(d) / "missing.toml"), set())
 
+    def test_every_collected_stream_is_named_from_the_repo_file_and_an_unknown_pair_is_not(self):
+        acg = "49208255"
+        streams = dc.load_streams(local=None)      # the repo file alone (the live overlay is not read)
+        ch = deploy.signal_choices(fake_qdb(ct=((LIVE, "1"), ("21643149", "2"), (acg, "141"), (acg, "145"),
+                                                (acg, "146"), (acg, "999"))), streams, set())
+        self.assertEqual(ch["ctrader"], [("21643149", 2, "GBPUSD"), (LIVE, 1, "EURUSD"), (acg, 141, "NAS100.pro"),
+                                         (acg, 145, "US500.pro"), (acg, 146, "USOIL.pro"), (acg, 999, None)])
+
     def test_questdb_down_gives_no_choices(self):
         def down(sql):
             raise OSError("refused")
