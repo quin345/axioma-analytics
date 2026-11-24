@@ -349,7 +349,7 @@ def test_real_writer_offset_updates_then_inserts_when_missing():
 # -- config, bridge ------------------------------------------------------------------------------------------------
 def test_config_from_env():
     d = fs.load_config({})
-    assert (d.streams, d.consumer, d.interval_s, d.max_msgs, d.schema) == (("MD_BINANCE", "OPS"), "fabric_shipper", 60.0, 100_000, "market")
+    assert (d.streams, d.consumer, d.interval_s, d.max_msgs, d.schema) == (("MD_BINANCE", "OPS", "MD_CTRADER"), "fabric_shipper", 60.0, 100_000, "market")
     c = fs.load_config({"SHIP_STREAMS": "MD_BINANCE, MD_CTRADER", "SHIP_INTERVAL_S": "5", "SHIP_MAX_MSGS": "10"})
     assert c.streams == ("MD_BINANCE", "MD_CTRADER") and c.interval_s == 5 and c.max_msgs == 10
     with pytest.raises(SystemExit):
@@ -456,3 +456,63 @@ def test_check_p4_catch_up_test_since_needs_minute_equality_and_a_fresh_offset()
     short = {"2026-11-21T13:00:00.000000Z": 5}
     r = check_p4.run_checks(c, FakeQdb({"bn_book_ticker": m}), FakeFabricQ({"bn_book_ticker": short}, off_ok), NOW, lambda *_: None)
     assert r["checks"]["catch_up"] is False and r["tables"]["bn_book_ticker"]["minute"]["mismatches"] == 1
+
+
+# -- ship_durable: the durable is created at the message after the last shipped one ----------------------------------
+def test_shipper_durable_config_starts_at_a_sequence_with_the_spec_limits():
+    from nats.js.api import DeliverPolicy
+    from ..tools.ship_durable import shipper_consumer_config
+    c = shipper_consumer_config("fabric_shipper", start_seq=227_657_337)
+    assert (c.deliver_policy, c.opt_start_seq) == (DeliverPolicy.BY_START_SEQUENCE, 227_657_337)
+    assert (c.ack_wait, c.max_ack_pending, c.durable_name, c.ack_policy.value) == (600.0, 500_000, "fabric_shipper", "explicit")
+    assert fs.Config().max_msgs < c.max_ack_pending                      # a flush is always below the ack window
+    t = datetime(2026, 11, 23, 14, 4, tzinfo=timezone.utc)
+    assert shipper_consumer_config("x", start_time=t).deliver_policy == DeliverPolicy.BY_START_TIME
+    with pytest.raises(ValueError):
+        shipper_consumer_config("x")
+
+
+class DurableJS:
+    def __init__(self, existing=False, first=10, last=100):
+        self.existing, self.first, self.last, self.added = existing, first, last, []
+
+    async def stream_info(self, s):
+        return SimpleNamespace(state=SimpleNamespace(first_seq=self.first, last_seq=self.last, messages=self.last - self.first + 1))
+
+    async def consumer_info(self, s, d):
+        from nats.js.errors import NotFoundError
+        if not self.existing and not self.added:
+            raise NotFoundError()
+        cfg = self.added[0] if self.added else SimpleNamespace(max_ack_pending=500_000, ack_wait=600.0)
+        return SimpleNamespace(ack_floor=SimpleNamespace(stream_seq=0), num_pending=5, config=cfg)
+
+    async def add_consumer(self, s, cfg):
+        self.added.append(cfg)
+
+
+def run_durable(js, monkeypatch, **kw):
+    from ..tools import ship_durable as sd
+
+    async def fake_connect(url, name):
+        return SimpleNamespace(close=lambda: asyncio.sleep(0)), js
+    monkeypatch.setattr(sd, "connect", fake_connect)
+    args = dict(url="x", stream="MD_BINANCE", consumer="fabric_shipper", start_seq=50, start_time=None, apply=True)
+    return asyncio.run(sd.run(**{**args, **kw}))
+
+
+def test_ship_durable_dry_run_creates_nothing(monkeypatch):
+    js = DurableJS()
+    assert run_durable(js, monkeypatch, apply=False) == 0 and js.added == []
+
+
+def test_ship_durable_creates_once_and_never_touches_an_existing_one(monkeypatch):
+    js = DurableJS()
+    assert run_durable(js, monkeypatch) == 0 and len(js.added) == 1 and js.added[0].opt_start_seq == 50
+    old = DurableJS(existing=True)
+    assert run_durable(old, monkeypatch) == 0 and old.added == []
+
+
+def test_ship_durable_refuses_a_start_outside_the_retained_range(monkeypatch):
+    js = DurableJS(first=10, last=100)
+    assert run_durable(js, monkeypatch, start_seq=5) == 2 and js.added == []
+    assert run_durable(js, monkeypatch, start_seq=101) == 0           # the next message to come is allowed

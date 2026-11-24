@@ -355,8 +355,8 @@ zz_p3_ --suffix _v2 --v1-prefix zz_p3_ --v1-suffix _v1`.
 
 ## P4: the Fabric shipper
 
-`fabric_shipper.py` (`python -m dataplane.fabric_shipper`) is a durable consumer `fabric_shipper` on MD_BINANCE and
-OPS (`SHIP_STREAMS`; MD_CTRADER joins at P5, TR at P7a). Every `SHIP_INTERVAL_S` (60, D2) or `SHIP_MAX_MSGS`
+`fabric_shipper.py` (`python -m dataplane.fabric_shipper`) is a durable consumer `fabric_shipper` on MD_BINANCE, MD_CTRADER and
+OPS (`SHIP_STREAMS`; TR joins at P7a). Every `SHIP_INTERVAL_S` (60, D2) or `SHIP_MAX_MSGS`
 (100 000) it turns the collected envelopes into Arrow tables (the same row builders as the qdb-writer plus
 `rows/arrow.py`) and bulk-copies them, one thread and connection per table, into the PK rowstore tables of the P1 dump
 (`market.bn_book_ticker`, `bn_agg_trade`, `bn_depth_snapshot`, `bn_mark_price`; `bn_book_l5` is created at start-up with
