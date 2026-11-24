@@ -205,7 +205,12 @@ def _read_nofollow(path: Path, limit: int = MAX_READ, root: Optional[Path] = Non
         return f.read(limit)
 
 
-# ---- streams overlay (STREAMS_LOCAL): [[stream]] account, symbol_id, name, retired ----
+# ---- streams overlay (STREAMS_LOCAL): [[stream]] broker, account, symbol_id, name, retired ----
+#
+# A stream is identified by (broker, account, symbol_id): a symbol id is per broker and account, so the same id
+# can be another symbol elsewhere. Every entry needs a valid broker. A legacy entry without `broker` (written
+# before 2026-11-24) is never guessed: in the overlay (strict) it refuses every write until the owner migrates
+# the file by hand (docs/CHANGELOG.md 2026-11-24); in the repo file it is skipped.
 
 def _toml_str(s: str) -> str:
     return json.dumps(s)
@@ -214,11 +219,13 @@ def _toml_str(s: str) -> str:
 def _clean_entry(e) -> Optional[dict]:
     if not isinstance(e, dict):
         return None
-    a, sid, n = str(e.get("account", "")), e.get("symbol_id"), e.get("name")
+    b, a, sid, n = e.get("broker"), str(e.get("account", "")), e.get("symbol_id"), e.get("name")
+    if not isinstance(b, str) or not BROKER_RE.fullmatch(b):
+        return None
     if not ACCOUNT_RE.fullmatch(a) or isinstance(sid, bool) or not isinstance(sid, int) or sid <= 0 \
             or not isinstance(n, str) or not SYMBOL_RE.fullmatch(n):
         return None
-    out = dict(account=a, symbol_id=sid, name=n)
+    out = dict(broker=b, account=a, symbol_id=sid, name=n)
     r = e.get("retired")
     if isinstance(r, str) and r:
         out["retired"] = r
@@ -242,6 +249,9 @@ def load_entries(path: Path, strict: bool = False) -> list:
     if not isinstance(raw, list):
         raise Refused(f"refused: {Path(path).name} has no valid [[stream]] list")
     out = [_clean_entry(e) for e in raw]
+    if strict and any(isinstance(e, dict) and "broker" not in e for e in raw):
+        raise Refused(f"refused: {Path(path).name} has entries without broker (legacy); add broker to each "
+                      f"entry by hand (docs/CHANGELOG.md 2026-11-24)")
     if strict and any(c is None for c in out):
         raise Refused(f"refused: {Path(path).name} has entries that fail validation; fix it by hand")
     return [c for c in out if c]
@@ -251,6 +261,7 @@ def render_entries(entries: list) -> str:
     out = ["# cTrader streams added by collector-ctl (overlay on deploy/ctrader_streams.toml; no secrets).\n"]
     for e in entries:
         out.append("\n[[stream]]\n")
+        out.append(f"broker = {_toml_str(e['broker'])}\n")
         out.append(f"account = {_toml_str(e['account'])}\n")
         out.append(f"symbol_id = {e['symbol_id']}\n")
         out.append(f"name = {_toml_str(e['name'])}\n")
@@ -260,7 +271,7 @@ def render_entries(entries: list) -> str:
 
 
 def _key(e: dict) -> tuple:
-    return e["account"], e["symbol_id"]
+    return e["broker"], e["account"], e["symbol_id"]
 
 
 class Ctl:
@@ -338,16 +349,19 @@ class Ctl:
     def _save_local(self, entries: list) -> None:
         _write_atomic(self.streams_local, render_entries(entries), 0o640, self.group)
 
-    def _set_retired(self, account: str, name: str, retired: Optional[str]) -> str:
-        """Mark (date) or unmark (None) every stream of (account, name); a repo-only entry is copied to the
+    def _set_retired(self, broker: str, account: str, name: str, retired: Optional[str]) -> str:
+        """Mark (date) or unmark (None) every stream of (broker, account, name); a repo-only entry is copied to the
         overlay first. Returns a short note."""
         local = self._local()
         have = {_key(e): e for e in local}
+
+        def mine(e):
+            return e["broker"] == broker and e["account"] == account and e["name"] == name
         for e in load_entries(self.streams_repo):
-            if e["account"] == account and e["name"] == name and _key(e) not in have:
+            if mine(e) and _key(e) not in have:
                 have[_key(e)] = dict(e)
                 local.append(have[_key(e)])
-        hit = [e for e in local if e["account"] == account and e["name"] == name]
+        hit = [e for e in local if mine(e)]
         if not hit:
             return "no streams entry"
         for e in hit:
@@ -358,17 +372,19 @@ class Ctl:
         self._save_local(local)
         return "streams entry retired" if retired else "streams entry active"
 
-    def _upsert_stream(self, account: str, name: str, sid: int) -> Optional[dict]:
-        """Add or replace the overlay entry (no retired); returns the previous overlay entry (or None)."""
+    def _upsert_stream(self, broker: str, account: str, name: str, sid: int) -> Optional[dict]:
+        """Add or replace the overlay entry of (broker, account, sid) (no retired); returns the previous overlay
+        entry (or None). Entries of other brokers or accounts with the same symbol id are left alone."""
         local = self._local()
-        prev = next((dict(e) for e in local if _key(e) == (account, sid)), None)
-        local = [e for e in local if _key(e) != (account, sid)]
-        local.append(dict(account=account, symbol_id=sid, name=name))
+        k = (broker, account, sid)
+        prev = next((dict(e) for e in local if _key(e) == k), None)
+        local = [e for e in local if _key(e) != k]
+        local.append(dict(broker=broker, account=account, symbol_id=sid, name=name))
         self._save_local(local)
         return prev
 
-    def _restore_stream(self, account: str, sid: int, prev: Optional[dict]) -> None:
-        local = [e for e in self._local() if _key(e) != (account, sid)]
+    def _restore_stream(self, broker: str, account: str, sid: int, prev: Optional[dict]) -> None:
+        local = [e for e in self._local() if _key(e) != (broker, account, sid)]
         if prev:
             local.append(prev)
         self._save_local(local)
@@ -445,15 +461,15 @@ class Ctl:
         if existing + len(plan) > MAX_COLLECTORS:
             raise Refused(f"refused: at most {MAX_COLLECTORS} collectors ({existing} exist)")
         self._local()         # validate the overlay once, before anything is written
-        done: list = []       # (instance, account, sid, previous overlay entry)
+        done: list = []       # (instance, broker, account, sid, previous overlay entry)
         cur = None
         try:
             for inst, name, sid in plan:
                 cur = inst
                 _write_atomic(self.env_path(inst), self._env_text(inst, cid, sec, account, host, broker, name),
                               0o600)
-                prev = self._upsert_stream(account, name, sid)
-                done.append((inst, account, sid, prev))
+                prev = self._upsert_stream(broker, account, name, sid)
+                done.append((inst, broker, account, sid, prev))
                 self._enable(inst)
         except (Refused, OSError, subprocess.SubprocessError) as exc:
             if cur is not None and cur not in [d[0] for d in done]:
@@ -467,11 +483,11 @@ class Ctl:
             raise Refused(f"failed: {type(exc).__name__} creating {cur}; all symbols rolled back")
         states = self._poll([d[0] for d in done])
         parts, failed = [], False
-        for inst, acct, sid, prev in done:
+        for inst, brk, acct, sid, prev in done:
             st = states[inst]
             if _is_bad(st):
                 failed = True
-                self._rollback([(inst, acct, sid, prev)])
+                self._rollback([(inst, brk, acct, sid, prev)])
                 parts.append(f"rolled back {inst} ({_state_word(st)})")
             else:
                 parts.append(f"created {inst} ({_state_word(st)})")
@@ -481,7 +497,7 @@ class Ctl:
         return outcome
 
     def _rollback(self, done: list) -> None:
-        for inst, acct, sid, prev in done:
+        for inst, brk, acct, sid, prev in done:
             try:
                 self._disable(inst)
             except (OSError, subprocess.SubprocessError):
@@ -491,7 +507,7 @@ class Ctl:
             except OSError:
                 pass
             try:
-                self._restore_stream(acct, sid, prev)
+                self._restore_stream(brk, acct, sid, prev)
             except (OSError, Refused):
                 pass
 
@@ -502,8 +518,12 @@ class Ctl:
         return self._read_env(instance)
 
     def _stream_ident(self, instance: str, env: dict) -> tuple:
+        """(broker, account, symbol) of a collector: the env values (what the collector writes into ct_depth),
+        else the instance name's. A broker that is not a valid slug falls back to the instance name's."""
         m = INSTANCE_RE.fullmatch(instance)
-        return env.get("ctidTraderAccountId") or m.group(2), env.get("symbols") or m.group(3)
+        b = env.get("broker") or ""
+        return (b if BROKER_RE.fullmatch(b) else m.group(1), env.get("ctidTraderAccountId") or m.group(2),
+                env.get("symbols") or m.group(3))
 
     def stop(self, args) -> str:
         inst = args.instance

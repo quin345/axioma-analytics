@@ -3,9 +3,13 @@
 A bot's signal sources come from its config (the same keys as autotrade/config.py and webapp/status.py
 _trade_and_signal):
 - [signal] SYM = { venue = "binance", symbol = "BTCUSDT" }               -> Binance collector BTCUSDT
-- [signal] SYM = { venue = "ctrader", account = "48449283", symbol_id = 41 } -> the cTrader collector of that
-  account whose stream name (deploy/ctrader_streams.toml + the overlay) is that symbol id's; when the name is
-  unknown, EVERY collector of that account counts as used (fail closed)
+- [signal] SYM = { venue = "ctrader", account = "ID", symbol_id = 41 } -> the cTrader collector
+  BROKER-ACCOUNT-SYMBOL of that account whose stream name for (broker, account, symbol_id)
+  (deploy/ctrader_streams.toml + the overlay) is SYMBOL. A symbol id is per broker and account, so the name is
+  looked up with the collector's own broker, never borrowed from another account or broker. The bot's [signal]
+  has no broker (it reads ct_depth by account and symbol id), so a collector of ANY broker on that account can be
+  its source. When the name of (broker, account, symbol_id) is unknown (no entry, a legacy entry without a
+  broker, or the streams files unreadable), EVERY collector of that account counts as used (fail closed)
 - no [signal]: data.binance_symbols (values) / data.binance_symbol -> Binance; otherwise the bot reads its own
   (.env) account's stream of each traded symbol. The .env is never read here, so such a bot blocks every cTrader
   collector of a traded symbol name, on any account (fail closed).
@@ -83,11 +87,13 @@ def binance_blockers(symbol: str, bots: list) -> list:
 
 
 def ctrader_blockers(instance: str, bots: list, streams: Optional[dict]) -> list:
-    """streams: (account str, symbol_id int) -> name; None when unreadable (every ctrader entry then matches)."""
+    """streams: (broker str, account str, symbol_id int) -> name; None when unreadable (every ctrader entry of
+    the account then matches). The broker is the instance name's (BROKER-ACCOUNT-SYMBOL); a collector whose env
+    broker differs from its name finds no name and so fails closed."""
     mt = collectors.INSTANCE_RE.fullmatch(instance or "")
     if not mt:
         return []
-    account, sym = mt.group(2), mt.group(3)
+    broker, account, sym = mt.group(1), mt.group(2), mt.group(3)
     lines = []
     for name, uses in bots:
         for u in uses:
@@ -96,10 +102,11 @@ def ctrader_blockers(instance: str, bots: list, streams: Optional[dict]) -> list
             elif u[0] == "ctrader" and u[2] == account:
                 sid = u[3]
                 known = None if streams is None or isinstance(sid, bool) or not isinstance(sid, int) \
-                    else streams.get((account, sid))
+                    else streams.get((broker, account, sid))
                 if known is None:
                     lines.append(f"running bot {name} takes its {u[1]} signal from account {account} symbol id "
-                                 f"{sid} (stream name unknown, so every collector of this account counts)")
+                                 f"{sid} (stream name unknown for broker {broker}, so every collector of "
+                                 f"this account counts)")
                 elif known == sym:
                     lines.append(f"running bot {name} takes its {u[1]} signal from {instance}")
             elif u[0] == "own" and u[1].upper() == sym.upper():

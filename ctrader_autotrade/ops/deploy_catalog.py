@@ -38,6 +38,7 @@ NAME_MAX = 16                      # the bot's [instance] name limit (label and 
 SYMBOL_RE = re.compile(r"^[A-Z0-9.]{2,20}$")
 STREAM_NAME_RE = re.compile(r"^[A-Za-z0-9._]{1,24}$")    # a collected stream keeps the broker's spelling (NAS100.pro)
 BINANCE_RE = re.compile(r"^[A-Z0-9]{2,20}$")
+BROKER_RE = re.compile(r"^[a-z0-9]{2,32}$")        # the collector's broker slug (collector_ctl BROKER_RE)
 ACCOUNT_RE = re.compile(r"^[1-9][0-9]{0,17}$")
 TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,60}$")   # artifact name = folder name
 TIMEFRAMES = ("1m", "5m", "15m", "30m", "1h")
@@ -199,9 +200,22 @@ def get_template(tid: str, catalog_dir=None) -> Template:
 
 
 # ---- deploy choices ----
+#
+# A collected cTrader stream is identified by the triple (broker, account, symbol_id): a symbol id is per broker
+# AND per account (the same id can be a different symbol on another account), so a name is never shared across
+# accounts or brokers. Every [[stream]] entry of deploy/ctrader_streams.toml and of the overlay carries
+# `broker = "<slug>"` (the collector env's broker=, the ct_depth broker column).
+#
+# Legacy entries (no `broker` key, written before 2026-11-24) are NOT trusted for a name: the broker cannot be
+# proven from the entry, so such a stream stays unnamed (the deploy page shows it without a name, "same" never
+# matches it, collector_guard fails closed). Their `retired` mark is still honoured, for every broker of that
+# (account, symbol_id) (key (None, account, symbol_id)): a stream the owner retired is never offered again just
+# because its entry predates the broker key. Migrate such entries by adding the broker from the evidence (the
+# collector env's broker=, the ct_depth broker column); docs/CHANGELOG.md 2026-11-24 has the host overlay migration.
 
 def _stream_entries(path) -> list:
-    """Valid [[stream]] entries of one file as (account str, symbol_id int, name, retired bool); unreadable = none."""
+    """Valid [[stream]] entries of one file as (broker str or None (legacy), account str, symbol_id int, name,
+    retired bool); unreadable = none. An entry with a broker key that is not a valid slug is dropped."""
     try:
         data = tomllib.loads(Path(path).read_text())
     except (OSError, tomllib.TOMLDecodeError):
@@ -210,34 +224,44 @@ def _stream_entries(path) -> list:
     for e in data.get("stream") or ():
         if not isinstance(e, dict):
             continue
-        a, sid, n = str(e.get("account", "")), e.get("symbol_id"), e.get("name")
+        b, a, sid, n = e.get("broker"), str(e.get("account", "")), e.get("symbol_id"), e.get("name")
+        if b is not None and not (isinstance(b, str) and BROKER_RE.match(b)):
+            continue
         if ACCOUNT_RE.match(a) and isinstance(sid, int) and not isinstance(sid, bool) and sid > 0 \
                 and isinstance(n, str) and STREAM_NAME_RE.match(n):
-            out.append((a, sid, n, isinstance(e.get("retired"), str) and bool(e["retired"])))
+            out.append((b, a, sid, n, isinstance(e.get("retired"), str) and bool(e["retired"])))
     return out
 
 
 def _merged_streams(path, local) -> dict:
-    """(account, symbol_id) -> (name, retired): the repo file, then the local overlay (a local entry replaces
-    the repo entry for the same key; a missing overlay is fine)."""
+    """(broker or None, account, symbol_id) -> (name, retired): the repo file, then the local overlay (a local
+    entry replaces the repo entry for the same key; a missing overlay is fine)."""
     out = dict()
     for f in (path or STREAMS_FILE, local):
         if f is None:
             continue
-        for a, sid, n, r in _stream_entries(f):
-            out[(a, sid)] = (n, r)
+        for b, a, sid, n, r in _stream_entries(f):
+            out[(b, a, sid)] = (n, r)
     return out
 
 
 def load_streams(path=None, local=STREAMS_LOCAL) -> dict:
-    """(account str, symbol_id int) -> symbol name, from deploy/ctrader_streams.toml plus the local overlay
-    /etc/axioma/ctrader_streams.local.toml (labels only; a retired stream keeps its label: its history stays)."""
-    return {k: n for k, (n, _) in _merged_streams(path, local).items()}
+    """(broker str, account str, symbol_id int) -> symbol name, from deploy/ctrader_streams.toml plus the local
+    overlay /etc/axioma/ctrader_streams.local.toml (labels only; a retired stream keeps its label: its history
+    stays). Legacy entries without a broker name nothing (see above)."""
+    return {k: n for k, (n, _) in _merged_streams(path, local).items() if k[0] is not None}
 
 
 def retired_streams(path=None, local=STREAMS_LOCAL) -> set:
-    """(account str, symbol_id int) of the streams whose collector was stopped on purpose (retired = "<date>")."""
+    """(broker, account str, symbol_id int) of the streams whose collector was stopped on purpose (retired =
+    "<date>"); broker None = a legacy entry that retires that (account, symbol_id) for every broker (see
+    is_retired)."""
     return {k for k, (_, r) in _merged_streams(path, local).items() if r}
+
+
+def is_retired(retired, broker: str, account: str, symbol_id: int) -> bool:
+    """The stream (broker, account, symbol_id) is retired by its own entry or by a legacy (broker-less) entry."""
+    return (broker, account, symbol_id) in retired or (None, account, symbol_id) in retired
 
 
 def validate_name(name, taken=()) -> str:
@@ -474,10 +498,12 @@ def render(t: Template, name: str, account: str, symbols, signals: dict, taken=(
 
 
 def summary(t: Template, name: str, account: dict, symbols, signals: dict, streams: Optional[dict] = None,
-            overrides: Optional[dict] = None) -> dict:
+            overrides: Optional[dict] = None, brokers: Optional[dict] = None) -> dict:
     """Display summary for the preview page (no secrets): strategy, account, host, symbols, signal per symbol, and
-    the parameter table (artifact value / deployed value)."""
+    the parameter table (artifact value / deployed value). brokers: {traded symbol: broker of its chosen cTrader
+    stream}; the stream name is looked up by (broker, account, symbol_id) only (no broker: no name)."""
     streams = streams or dict()
+    brokers = brokers or dict()
     acct = str(account.get("account_id"))
     rows = []
     for s in symbols:
@@ -485,8 +511,9 @@ def summary(t: Template, name: str, account: dict, symbols, signals: dict, strea
         if e["venue"] == "binance":
             rows.append((s, f"Binance {e['symbol']} (QuestDB bn_book_ticker)"))
             continue
-        nm = streams.get((e["account"], e["symbol_id"]))
-        label = f"cTrader account {e['account']} symbol id {e['symbol_id']}"
+        b = brokers.get(s)
+        nm = streams.get((b, e["account"], e["symbol_id"])) if b else None
+        label = f"cTrader {b + ' ' if b else ''}account {e['account']} symbol id {e['symbol_id']}"
         if nm:
             label += f" ({nm})"
         if e["account"] == acct:

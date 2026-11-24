@@ -2,11 +2,14 @@
 signal guard and the routes (CSRF, login, refusals naming the bot, argv passed to the runner). Fakes only."""
 import json
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from admin_app import binance_collectors as bc
 from admin_app import collector_guard as guard
+from admin_app import deploy
 from admin_app import instances
 from admin_app.app import create_app
 from admin_app.tests.test_admin import HOST, PASSWORD
@@ -126,7 +129,7 @@ class GuardTests(unittest.TestCase):
     def test_blockers(self):
         bots = [("ax5m", [("binance", "BTCUSD", "BTCUSDT"), ("ctrader", "XAUUSD", "48449283", 41)])]
         streams = dict()
-        streams[("48449283", 41)] = "XAUUSD"
+        streams[("icmarketssc", "48449283", 41)] = "XAUUSD"
         self.assertEqual(guard.binance_blockers("BTCUSDT", bots),
                          ["running bot ax5m takes its BTCUSD signal from Binance BTCUSDT"])
         self.assertEqual(guard.binance_blockers("ETHUSDT", bots), [])
@@ -144,6 +147,42 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(guard.binance_blockers("BTCUSDT", unk))
         self.assertTrue(guard.ctrader_blockers("icmarketssc-111-EURUSD", unk, streams))
 
+    def test_blockers_are_keyed_by_broker_account_and_symbol_id(self):
+        # symbol id 41 is XAUUSD on icmarketssc 48449283 but NAS100.pro on acgmarkets 49208255 (hypothetical)
+        streams = dict()
+        streams[("icmarketssc", "48449283", 41)] = "XAUUSD"
+        streams[("acgmarkets", "49208255", 41)] = "NAS100.pro"
+        bots = [("b1", [("ctrader", "NAS100", "49208255", 41)])]
+        self.assertEqual(guard.ctrader_blockers("acgmarkets-49208255-NAS100.pro", bots, streams),
+                         ["running bot b1 takes its NAS100 signal from acgmarkets-49208255-NAS100.pro"])
+        self.assertEqual(guard.ctrader_blockers("acgmarkets-49208255-XAUUSD", bots, streams), [])
+        self.assertEqual(guard.ctrader_blockers("icmarketssc-48449283-XAUUSD", bots, streams), [])
+        bots = [("b2", [("ctrader", "XAUUSD", "48449283", 41)])]
+        self.assertEqual(guard.ctrader_blockers("icmarketssc-48449283-XAUUSD", bots, streams),
+                         ["running bot b2 takes its XAUUSD signal from icmarketssc-48449283-XAUUSD"])
+        self.assertEqual(guard.ctrader_blockers("acgmarkets-49208255-NAS100.pro", bots, streams), [])
+
+    def test_a_stream_with_no_entry_for_its_broker_is_not_named_and_fails_closed(self):
+        streams = dict()
+        streams[("icmarketssc", "48449283", 41)] = "XAUUSD"
+        bots = [("b", [("ctrader", "XAUUSD", "48449283", 41)])]
+        # the same account and symbol id under another broker: the icmarketssc name is never borrowed
+        got = guard.ctrader_blockers("otherbroker-48449283-EURUSD", bots, streams)
+        self.assertEqual(len(got), 1)
+        self.assertIn("stream name unknown for broker otherbroker", got[0])
+
+    def test_a_legacy_overlay_names_nothing_so_the_guard_fails_closed(self):
+        dc = deploy.dc()
+        with tempfile.TemporaryDirectory() as d:
+            repo, local = Path(d) / "repo.toml", Path(d) / "local.toml"
+            repo.write_text("")
+            local.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 41\nname = "XAUUSD"\n')
+            streams = dc.load_streams(repo, local=local)
+        self.assertEqual(streams, dict())
+        bots = [("b", [("ctrader", "XAUUSD", "48449283", 41)])]
+        for inst in ("icmarketssc-48449283-XAUUSD", "icmarketssc-48449283-EURUSD"):
+            self.assertIn("stream name unknown", guard.ctrader_blockers(inst, bots, streams)[0])
+
 
 class RouteBase(CtidBase):
     """The cTrader ID test app plus a Binance helper, an exchangeInfo fake, a streams map and bots."""
@@ -155,7 +194,7 @@ class RouteBase(CtidBase):
         self.ex = FakeExchange()
         self.active_units = set()
         streams = dict()
-        streams[("111", 2)] = "ETHUSD"
+        streams[("icmarketssc", "111", 2)] = "ETHUSD"
         self.app = create_app(dict(
             secret_key="k", token_dir=self.dir, users_path=str(root / "users.json"),
             creds_path=str(root / "app.env"), http=self.http, ctid_client=self.client, collector_run=self.helper,

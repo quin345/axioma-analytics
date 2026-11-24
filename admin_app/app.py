@@ -353,7 +353,8 @@ def create_app(config: dict | None = None) -> Flask:
             return None
 
     def stream_names():
-        """(account, symbol_id) -> stream name (repo streams + overlay); None when unreadable (fail closed)."""
+        """(broker, account, symbol_id) -> stream name (repo streams + overlay); None when unreadable (fail
+        closed)."""
         try:
             return cfg["streams"] if cfg["streams"] is not None else deploy.dc().load_streams()
         except Exception as e:
@@ -758,8 +759,8 @@ def create_app(config: dict | None = None) -> Flask:
                                       choices=choices, rows=range(1, deploy.FORM_ROWS + 1),
                                       ovrows=deploy.override_rows(t, form), style=research_pages.VERDICT_STYLE,
                                       dstyle=research_pages.DEPLOY_STYLE, csrf=csrf_token(),
-                                      same_ok=any(c[0] == a["account_id"] for c in choices["ctrader"] for a in accounts if a["tradable"]),
-                                      data_accounts=sorted(set(c[0] for c in choices["ctrader"]))), status
+                                      same_ok=any(c[1] == a["account_id"] for c in choices["ctrader"] for a in accounts if a["tradable"]),
+                                      data_accounts=sorted(set(f"{c[1]} ({c[0]})" for c in choices["ctrader"]))), status
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")

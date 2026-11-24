@@ -72,7 +72,8 @@ class Base(unittest.TestCase):
         self.app_env, self.local, self.repo_streams = t / "app.env", t / "local.toml", t / "repo.toml"
         self.refs = (t / "run_all.sh", t / "cron")
         self.app_env.write_text(f'CTRADER_APP_CLIENT_ID="{CLIENT_ID}"\nCTRADER_APP_CLIENT_SECRET="{CLIENT_SECRET}"\n')
-        self.repo_streams.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 41\nname = "XAUUSD"\n')
+        self.repo_streams.write_text('[[stream]]\nbroker = "icmarketssc"\naccount = "48449283"\nsymbol_id = 41\n'
+                                     'name = "XAUUSD"\n')
         self.refs[0].write_text("for b in icmarketssc-48449283; do echo $b-XAUUSD.env; done\n")
         self.token_file(ACCOUNT, False)
         self.run = FakeSystemctl()
@@ -166,8 +167,8 @@ class CreateTests(Base):
                               ctidTraderAccountId=ACCOUNT, CTRADER_HOST="demo", broker="icmarketssc",
                               symbols="ETHUSD", SINK="bus"))
         self.assertEqual(self.local_entries(),
-                         [dict(account=ACCOUNT, symbol_id=2, name="ETHUSD"),
-                          dict(account=ACCOUNT, symbol_id=114, name="BTCUSD")])
+                         [dict(broker="icmarketssc", account=ACCOUNT, symbol_id=2, name="ETHUSD"),
+                          dict(broker="icmarketssc", account=ACCOUNT, symbol_id=114, name="BTCUSD")])
         self.assertEqual(stat.S_IMODE(self.local.stat().st_mode), 0o640)
         self.assertEqual(sorted(c[-1] for c in self.run.verbs("enable")),
                          ["ctrader-collector@icmarketssc-48449283-BTCUSD.service",
@@ -222,7 +223,8 @@ class CreateTests(Base):
         self.assertFalse(self.local.exists())
 
     def test_rollback_on_failed_unit(self):
-        self.local.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 2\nname = "OLD"\n')
+        self.local.write_text('[[stream]]\nbroker = "icmarketssc"\naccount = "48449283"\nsymbol_id = 2\n'
+                              'name = "OLD"\n')
         bad = "ctrader-collector@icmarketssc-48449283-ETHUSD.service"
         self.run.after_enable[bad] = dict(ActiveState="failed", SubState="failed")
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2", "BTCUSD:114")
@@ -269,8 +271,8 @@ class LifecycleTests(Base):
         code, out = self.do("stop", self.INST)
         self.assertEqual(code, 0, out)
         self.assertIn(["disable", "--now", self.UNIT], self.run.calls)
-        self.assertEqual(self.local_entries(), [dict(account=ACCOUNT, symbol_id=41, name="XAUUSD",
-                                                     retired="2026-11-18")])
+        self.assertEqual(self.local_entries(), [dict(broker="icmarketssc", account=ACCOUNT, symbol_id=41,
+                                                     name="XAUUSD", retired="2026-11-18")])
         self.assertTrue((self.env_dir / f"{self.INST}.env").exists())
 
     def test_start_unmarks(self):
@@ -279,7 +281,8 @@ class LifecycleTests(Base):
         code, out = self.do("start", self.INST)
         self.assertEqual(code, 0, out)
         self.assertIn("(active/running; streams entry active)", out)
-        self.assertEqual(self.local_entries(), [dict(account=ACCOUNT, symbol_id=41, name="XAUUSD")])
+        self.assertEqual(self.local_entries(), [dict(broker="icmarketssc", account=ACCOUNT, symbol_id=41,
+                                                     name="XAUUSD")])
         self.assertIn(["enable", "--now", self.UNIT], self.run.calls)
 
     def test_start_does_not_roll_back(self):
@@ -366,8 +369,9 @@ class LifecycleTests(Base):
 
     def test_stop_start_refuse_broken_overlay_before_systemctl(self):
         self.write_env(self.INST, symbol="XAUUSD")
-        self.local.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 2\nname = "OK"\n'
-                              '[[stream]]\naccount = "x"\nsymbol_id = 3\nname = "BAD"\n')
+        self.local.write_text('[[stream]]\nbroker = "icmarketssc"\naccount = "48449283"\nsymbol_id = 2\n'
+                              'name = "OK"\n[[stream]]\nbroker = "icmarketssc"\naccount = "x"\nsymbol_id = 3\n'
+                              'name = "BAD"\n')
         before = self.local.read_text()
         for verb in ("stop", "start", "remove"):
             self.run.calls.clear()
@@ -401,7 +405,7 @@ class HardeningTests(Base):
         self.assertEqual(self.run.calls, [])
 
     def test_invalid_overlay_entry_not_dropped(self):
-        self.local.write_text('[[stream]]\naccount = "bad"\nsymbol_id = 3\nname = "BAD"\n')
+        self.local.write_text('[[stream]]\nbroker = "icmarketssc"\naccount = "bad"\nsymbol_id = 3\nname = "BAD"\n')
         before = self.local.read_text()
         code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "XAUUSD:41")
         self.assertEqual(code, 1)
@@ -512,6 +516,77 @@ class HardeningTests(Base):
         c.stop = lambda a: (_ for _ in ()).throw(KeyError("TOKEN-SECRET-1"))
         code, out = c.do(ctl.parse_args(["stop", "icmarketssc-48449283-ETHUSD"]))
         self.assertEqual((code, out), (1, "failed: KeyError"))
+
+
+class BrokerKeyTests(Base):
+    """A stream is (broker, account, symbol_id): the same symbol id is a different symbol on another account or
+    broker, so the overlay keeps one entry per triple and never reuses a name across them."""
+
+    def test_same_symbol_id_on_two_accounts_keeps_both_names(self):
+        self.local.write_text('[[stream]]\nbroker = "acgmarkets"\naccount = "49208255"\nsymbol_id = 2\n'
+                              'name = "GBPUSD"\n')
+        code, out = self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted((e["broker"], e["account"], e["symbol_id"], e["name"]) for e in self.local_entries()),
+                         [("acgmarkets", "49208255", 2, "GBPUSD"), ("icmarketssc", ACCOUNT, 2, "ETHUSD")])
+
+    def test_same_account_and_symbol_id_under_another_broker_is_another_stream(self):
+        self.local.write_text('[[stream]]\nbroker = "otherbroker"\naccount = "48449283"\nsymbol_id = 2\n'
+                              'name = "NOTETH"\n')
+        self.assertEqual(self.do("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2")[0], 0)
+        self.assertEqual(sorted((e["broker"], e["name"]) for e in self.local_entries()),
+                         [("icmarketssc", "ETHUSD"), ("otherbroker", "NOTETH")])
+        # stop retires only its own broker's entry
+        self.assertEqual(self.do("stop", "icmarketssc-48449283-ETHUSD")[0], 0)
+        got = dict((e["broker"], e.get("retired")) for e in self.local_entries())
+        self.assertEqual(got, dict(icmarketssc="2026-11-18", otherbroker=None))
+
+    def test_stop_uses_the_env_broker_and_never_copies_another_brokers_repo_entry(self):
+        self.repo_streams.write_text('[[stream]]\nbroker = "acgmarkets"\naccount = "48449283"\nsymbol_id = 41\n'
+                                     'name = "XAUUSD"\n')
+        self.write_env("icmarketssc-48449283-XAUUSD", symbol="XAUUSD")
+        code, out = self.do("stop", "icmarketssc-48449283-XAUUSD")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no streams entry", out)
+        self.assertEqual(self.local_entries(), [])
+
+    def test_an_account_with_a_token_file_and_no_collector_is_accepted(self):
+        self.token_file("48249112", False, broker="spotware")
+        code, out = self.do("create", "48249112", "demo", "spotware", "EURUSD:1")
+        self.assertEqual((code, out), (0, "created spotware-48249112-EURUSD (active/running)"))
+        self.assertEqual(self.local_entries(), [dict(broker="spotware", account="48249112", symbol_id=1,
+                                                     name="EURUSD")])
+        # the ownership proof still holds for it
+        self.assertIn("is not a live account", self.do("create", "48249112", "live", "spotware", "GBPUSD:2")[1])
+
+    def test_legacy_overlay_without_broker_refuses_every_write_and_is_left_alone(self):
+        legacy = '[[stream]]\naccount = "48449283"\nsymbol_id = 1\nname = "EURUSD"\n'
+        self.local.write_text(legacy)
+        self.write_env("icmarketssc-48449283-XAUUSD", symbol="XAUUSD")
+        for argv in (("create", ACCOUNT, "demo", "icmarketssc", "ETHUSD:2"), ("stop", "icmarketssc-48449283-XAUUSD"),
+                     ("start", "icmarketssc-48449283-XAUUSD")):
+            with self.subTest(argv=argv):
+                self.run.calls.clear()
+                code, out = self.do(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("without broker", out)
+                self.assertEqual([c for c in self.run.calls if c[0] in ("disable", "enable")], [])
+        self.assertEqual(self.local.read_text(), legacy)
+        self.assertEqual(sorted(os.listdir(self.env_dir)), ["icmarketssc-48449283-XAUUSD.env"])
+
+    def test_legacy_repo_entry_is_skipped_not_guessed(self):
+        self.repo_streams.write_text('[[stream]]\naccount = "48449283"\nsymbol_id = 41\nname = "XAUUSD"\n')
+        self.assertEqual(ctl.load_entries(self.repo_streams), [])
+        self.write_env("icmarketssc-48449283-XAUUSD", symbol="XAUUSD")
+        code, out = self.do("stop", "icmarketssc-48449283-XAUUSD")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no streams entry", out)
+        self.assertEqual(self.local_entries(), [])
+
+    def test_render_round_trips_the_broker(self):
+        e = [dict(broker="icmarketssc", account="1", symbol_id=2, name="X.pro", retired="2026-01-01")]
+        self.local.write_text(ctl.render_entries(e))
+        self.assertEqual(ctl.load_entries(self.local, strict=True), e)
 
 
 class ListTests(Base):

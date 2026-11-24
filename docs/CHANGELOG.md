@@ -5,6 +5,75 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-24
 
+### cTrader streams keyed by (broker, account, symbol_id); any account with a token file can be collected (branch `feat/ctrader-broker-account-keys`, not merged)
+- Owner requirement: every account with a token file in `/etc/axioma/tokens/accounts/` may be collected, and a symbol id to name mapping is per (broker, account), never per account or per broker alone. Branch built on `fix/ctrader-stream-names` (`e29f60f`) with `main` merged in (it needs `admin_app/collector_guard.py`).
+- Account restrictions: none found in code (`admin_app`, `webapp`, `ctrader_collector`, `dataplane`, `ctrader_autotrade`, `rust/`); the ids left there are comments, docs, the symbol catalogue (`webapp/symbols_manual.csv`), the Binance-to-CFD display map (`webapp/binance_source.py`) and research/tool defaults. collector-ctl `create` keeps the token-file ownership proof (`account_id` matches, `is_live` matches the host) and has no other account check; tests show an account with a token file and no collector (48249112-like) is accepted.
+- Stream identity is now the triple everywhere: `deploy/ctrader_streams.toml` entries carry `broker` (evidence per entry: `/etc/ctrader-collector/<instance>.env` `broker=`, unit names `<broker>-<account>-<SYMBOL>`, the `ct_depth` broker column; all nine entries had evidence, none left unnamed); collector-ctl overlay entries are written with `broker` and create/stop/start/remove key them by (broker, account, symbol_id) (broker from the collector env, else the instance name); `deploy_catalog.load_streams` / `retired_streams` return triples; the deploy page reads `SELECT DISTINCT broker, account, symbol_id FROM ct_depth`, offers `ct:<broker>:<account>:<symbol_id>` (the old `ct:<account>:<symbol_id>` value is refused), names a stream only from its own entry, refuses a pair collected under two brokers (the bot's `[signal]` has no broker and reads by account + symbol id) and resolves "same" per (broker, account); `collector_guard` looks up the name with the collector's own broker and still fails closed when it is unknown; `webapp/status.py` names streams per triple only (it used to copy a label to every collector broker) and retires per triple.
+- Legacy entries (no `broker`): never name a stream (the guard then fails closed, the deploy page shows the stream unnamed); their `retired` mark still holds for that account + symbol id under every broker; collector-ctl refuses every write while the overlay has one ("add broker to each entry by hand"), so nothing is rewritten with a guessed broker.
+- Host action (root; nothing under `/etc` was changed by this work). The overlay has 8 legacy entries; evidence gives every broker (48449283, 21643149, 48664595: icmarketssc; 49208255: acgmarkets). Retired marks unchanged (48664595/41, 48664595/10026, 48449283/114). Do it together with installing the new helper, with no collector action in between (the old helper drops `broker` when it rewrites the file; the new one refuses the legacy file):
+  1. `cp -a /etc/axioma/ctrader_streams.local.toml /etc/axioma/ctrader_streams.local.toml.bak-broker`
+  2. write the content below to a temp file and `install -o root -g axioma -m 0640 <file> /etc/axioma/ctrader_streams.local.toml`
+  3. after the merge: `install -o root -g root -m 0755 /root/axioma-analytics/ctrader_collector/ops/collector_ctl.py /usr/local/sbin/collector-ctl`
+  4. `systemctl restart axioma-admin axioma` (deploy page, guard, status read the new keys)
+  Rollback: restore the `.bak-broker` file and the previous helper (old readers ignore the `broker` key, so the migrated file also works with the old code).
+
+```toml
+# cTrader streams added by collector-ctl (overlay on deploy/ctrader_streams.toml; no secrets).
+
+[[stream]]
+broker = "icmarketssc"
+account = "48449283"
+symbol_id = 1
+name = "EURUSD"
+
+[[stream]]
+broker = "icmarketssc"
+account = "21643149"
+symbol_id = 2
+name = "GBPUSD"
+
+[[stream]]
+broker = "icmarketssc"
+account = "48664595"
+symbol_id = 10026
+name = "BTCUSD"
+retired = "2026-11-23"
+
+[[stream]]
+broker = "icmarketssc"
+account = "48664595"
+symbol_id = 41
+name = "XAUUSD"
+retired = "2026-11-23"
+
+[[stream]]
+broker = "icmarketssc"
+account = "48449283"
+symbol_id = 114
+name = "BTCUSD"
+retired = "2026-11-23"
+
+[[stream]]
+broker = "acgmarkets"
+account = "49208255"
+symbol_id = 146
+name = "USOIL.pro"
+
+[[stream]]
+broker = "acgmarkets"
+account = "49208255"
+symbol_id = 145
+name = "US500.pro"
+
+[[stream]]
+broker = "acgmarkets"
+account = "49208255"
+symbol_id = 141
+name = "NAS100.pro"
+```
+- Also found: the overlay retires 48449283/114 BTCUSD (2026-11-23, no unit left, last `ct_depth` row 2026-11-23 13:56) but the repo file does not; left as is (retired status not changed). Seven admin deploy tests failed before because they read this live overlay; they now read the repo file alone (`local=None`), which is what they meant to test.
+- Tests (after `main` was merged in): admin_app 7 failed / 239 passed before (2 tests + 5 subtests, all from the live overlay) -> 248 passed, 0 failed (7 new tests); ctrader_collector 106 passed, 1 skipped -> 113 passed, 1 skipped (7 new); ctrader_autotrade 2 failed / 609 passed before and after (`test_qdb_binance` shipped-config and data-check, unrelated); webapp 4 failed / 164 passed before and after (trades-report cron and SQL-mirror ODBC tests that depend on the host, unrelated; 3 stream tests rewritten for the triple).
+
 ### MD_BINANCE shipping to Fabric restored (live 2026-11-24 01:11 UTC)
 - Owner decision (reversing the 2026-11-23 14:13 stop): all QuestDB market data goes to Fabric. Merged `feat/ship-binance-fabric` (commit `b6fe0ab`) into `main`; `SHIP_STREAMS` now `MD_BINANCE,OPS,MD_CTRADER` (`/etc/dataplane/fabric-shipper.env`, old file `.bak-binance`).
 - Durable `MD_BINANCE/fabric_shipper` created with `dataplane.tools.ship_durable --start-seq 227657337 --apply` after re-reading `meta.ship_offset` (last Fabric seq 227657336, 14:04:07 UTC). Shipper restarted 01:11; first minute: 300 000 messages in three batches, no errors; backlog 110 M messages.

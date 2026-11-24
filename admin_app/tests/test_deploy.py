@@ -25,16 +25,23 @@ LEGACY = ["poc_reversion_1h-1m", "poc_reversion_4h-5m", "poc_reversion_4h-15m", 
 RESEARCH = ["XAUUSDT-rng60-rev1", "BTCUSDT-rev1-rng60", "ETHUSDT-rev1-rng60"]
 dc = deploy.dc()
 DEMO, LIVE = "48664595", "48449283"
-STREAMS = dict([((DEMO, 41), "XAUUSD"), ((DEMO, 10026), "BTCUSD"), ((LIVE, 41), "XAUUSD"), ((LIVE, 114), "BTCUSD")])
+ICM = "icmarketssc"
+STREAMS = dict([((ICM, DEMO, 41), "XAUUSD"), ((ICM, DEMO, 10026), "BTCUSD"), ((ICM, LIVE, 41), "XAUUSD"),
+                ((ICM, LIVE, 114), "BTCUSD")])
 
 
 def fake_qdb(bn=("BTCUSDT", "ETHUSDT", "XAUUSDT"), ct=((DEMO, "10026"), (LIVE, "114"), (DEMO, "41"))):
+    """ct rows: (broker, account, symbol_id) as CT_SQL selects them; an (account, symbol_id) pair is an icmarketssc
+    row (the shape of the production accounts 48449283 and 48664595)."""
     calls = []
 
     def q(sql):
         calls.append(sql)
         assert sql.lstrip().upper().startswith("SELECT")
-        return [[b] for b in bn] if "bn_book_ticker" in sql else [list(x) for x in ct]
+        if "bn_book_ticker" in sql:
+            return [[b] for b in bn]
+        assert sql == deploy.CT_SQL and "broker" in sql
+        return [list(x) if len(x) == 3 else [ICM] + list(x) for x in ct]
     q.calls = calls
     return q
 
@@ -193,23 +200,88 @@ class CatalogTests(unittest.TestCase):
     def test_streams_local_overlay(self):
         d = Path(self.tmp.name)
         repo = d / "repo.toml"
-        repo.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\n')
+        repo.write_text('[[stream]]\nbroker = "bb"\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\n')
         local = d / "local.toml"
         # a missing overlay is fine
-        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD"})
+        self.assertEqual(dc.load_streams(repo, local=local), dict([(("bb", "111", 41), "XAUUSD")]))
         self.assertEqual(dc.retired_streams(repo, local=local), set())
-        local.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\nretired = "2026-11-23"\n'
-                         '[[stream]]\naccount = "222"\nsymbol_id = 7\nname = "ETHUSD"\n'
-                         '[[stream]]\naccount = "bad"\nsymbol_id = 8\nname = "NOPE"\n')
-        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD", ("222", 7): "ETHUSD"})
-        self.assertEqual(dc.retired_streams(repo, local=local), {("111", 41)})
-        # a local entry replaces the repo entry for the same (account, symbol_id)
-        local.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "GOLD"\n')
-        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "GOLD"})
+        local.write_text('[[stream]]\nbroker = "bb"\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\n'
+                         'retired = "2026-11-23"\n'
+                         '[[stream]]\nbroker = "bb"\naccount = "222"\nsymbol_id = 7\nname = "ETHUSD"\n'
+                         '[[stream]]\nbroker = "bb"\naccount = "bad"\nsymbol_id = 8\nname = "NOPE"\n'
+                         '[[stream]]\nbroker = "B B"\naccount = "333"\nsymbol_id = 8\nname = "NOPE"\n')
+        self.assertEqual(dc.load_streams(repo, local=local),
+                         dict([(("bb", "111", 41), "XAUUSD"), (("bb", "222", 7), "ETHUSD")]))
+        self.assertEqual(dc.retired_streams(repo, local=local), set([("bb", "111", 41)]))
+        # a local entry replaces the repo entry for the same (broker, account, symbol_id)
+        local.write_text('[[stream]]\nbroker = "bb"\naccount = "111"\nsymbol_id = 41\nname = "GOLD"\n')
+        self.assertEqual(dc.load_streams(repo, local=local), dict([(("bb", "111", 41), "GOLD")]))
         self.assertEqual(dc.retired_streams(repo, local=local), set())
+        # ... but not the entry of another broker
+        local.write_text('[[stream]]\nbroker = "cc"\naccount = "111"\nsymbol_id = 41\nname = "GOLD"\n')
+        self.assertEqual(dc.load_streams(repo, local=local),
+                         dict([(("bb", "111", 41), "XAUUSD"), (("cc", "111", 41), "GOLD")]))
         local.write_text("not = [toml")
-        self.assertEqual(dc.load_streams(repo, local=local), {("111", 41): "XAUUSD"})
+        self.assertEqual(dc.load_streams(repo, local=local), dict([(("bb", "111", 41), "XAUUSD")]))
 
+    def test_legacy_entries_without_broker_name_nothing_but_keep_their_retired_mark(self):
+        d = Path(self.tmp.name)
+        repo, local = d / "repo.toml", d / "local.toml"
+        repo.write_text("")
+        local.write_text('[[stream]]\naccount = "111"\nsymbol_id = 41\nname = "XAUUSD"\n'
+                         '[[stream]]\naccount = "111"\nsymbol_id = 114\nname = "BTCUSD"\nretired = "2026-11-23"\n')
+        self.assertEqual(dc.load_streams(repo, local=local), dict())
+        retired = dc.retired_streams(repo, local=local)
+        self.assertEqual(retired, set([(None, "111", 114)]))
+        self.assertTrue(dc.is_retired(retired, "anybroker", "111", 114))
+        self.assertFalse(dc.is_retired(retired, "anybroker", "111", 41))
+        ch = deploy.signal_choices(fake_qdb(ct=(("bb", "111", "41"), ("bb", "111", "114"))),
+                                   dc.load_streams(repo, local=local), retired)
+        self.assertEqual(ch["ctrader"], [("bb", "111", 41, None)])      # offered unnamed; the retired one not at all
+
+    def test_the_same_symbol_id_names_a_different_symbol_per_broker_and_account(self):
+        streams = dict([(("icmarketssc", "48449283", 41), "XAUUSD"), (("acgmarkets", "49208255", 41), "NAS100.pro"),
+                        (("pepper", "48449283", 41), "GER40")])
+        ch = deploy.signal_choices(fake_qdb(ct=(("icmarketssc", "48449283", "41"), ("acgmarkets", "49208255", "41"),
+                                                ("other", "49208255", "77"))), streams, set())
+        self.assertEqual(ch["ctrader"], [("icmarketssc", "48449283", 41, "XAUUSD"),
+                                         ("acgmarkets", "49208255", 41, "NAS100.pro"),
+                                         ("other", "49208255", 77, None)])     # no entry for its broker: no name
+        r = deploy.resolve_choice
+        self.assertEqual(r("ct:acgmarkets:49208255:41", "US500", "48664595", ch),
+                         dict(venue="ctrader", account="49208255", symbol_id=41))
+        self.assertEqual(r("same", "XAUUSD", "48449283", ch), dict(venue="ctrader", account="48449283", symbol_id=41))
+        with self.assertRaises(dc.CatalogError):
+            r("same", "XAUUSD", "49208255", ch)          # 41 on 49208255 is NAS100.pro, never XAUUSD
+        # summary names the stream by its own broker's entry
+        t = dc.get_template("poc_reversion_4h-5m")
+        sm = dc.summary(t, "x-test", dict(account_id="48664595"), ["US500"],
+                        dict(US500=dc.ctrader_signal("49208255", 41)), streams, None, dict(US500="acgmarkets"))
+        self.assertEqual(sm["signals"], [("US500", "cTrader acgmarkets account 49208255 symbol id 41 (NAS100.pro) "
+                                                   "(QuestDB ct_depth)")])
+
+    def test_a_pair_collected_under_two_brokers_is_refused_as_ambiguous(self):
+        # the bot's [signal] reads ct_depth by account and symbol id only
+        ch = deploy.signal_choices(fake_qdb(ct=(("aa", "111", "5"), ("bb", "111", "5"))),
+                                   dict([(("aa", "111", 5), "EURUSD")]), set())
+        with self.assertRaises(dc.CatalogError) as cm:
+            deploy.resolve_choice("ct:aa:111:5", "EURUSD", "222", ch)
+        self.assertIn("several brokers", str(cm.exception))
+        with self.assertRaises(dc.CatalogError):
+            deploy.resolve_choice("same", "EURUSD", "111", ch)
+
+    def test_an_account_is_offered_only_when_it_has_ct_depth_rows(self):
+        # a connected account with a token file (48249112) but no collector and no rows is not a signal source;
+        # once its collector writes rows it is offered (unnamed until its entry exists)
+        tok = Path(self.tmp.name) / "tok"
+        write_account(tok, "48249112", False)
+        self.assertIn("48249112", [a["account_id"] for a in deploy.account_rows(str(tok))])
+        ch = deploy.signal_choices(fake_qdb(), STREAMS, set())
+        self.assertNotIn("48249112", [x[1] for x in ch["ctrader"]])
+        ch = deploy.signal_choices(fake_qdb(ct=(("spotware", "48249112", "1"),)), STREAMS, set())
+        self.assertEqual(ch["ctrader"], [("spotware", "48249112", 1, None)])
+        self.assertEqual(deploy.resolve_choice("ct:spotware:48249112:1", "EURUSD", DEMO, ch),
+                         dict(venue="ctrader", account="48249112", symbol_id=1))
 
 
 class EveryArtifactDeployableTests(unittest.TestCase):
@@ -221,7 +293,7 @@ class EveryArtifactDeployableTests(unittest.TestCase):
         [(t, dict(syms=[("XAUUSD", "bn:XAUUSDT")])) for t in ("XAUUSDT-rng60-rev1",)]
         + [("BTCUSDT-rev1-rng60", dict(syms=[("BTCUSD", "bn:BTCUSDT")])),
            ("ETHUSDT-rev1-rng60", dict(syms=[("ETHUSD", "bn:ETHUSDT")]))]
-        + [(t, dict(syms=[("XAUUSD", f"ct:{LIVE}:41"), ("BTCUSD", f"ct:{LIVE}:114")])) for t in LEGACY])
+        + [(t, dict(syms=[("XAUUSD", f"ct:{ICM}:{LIVE}:41"), ("BTCUSD", f"ct:{ICM}:{LIVE}:114")])) for t in LEGACY])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -230,13 +302,14 @@ class EveryArtifactDeployableTests(unittest.TestCase):
         write_account(tok, DEMO, False)
         write_account(tok, LIVE, True)
         self.accounts = deploy.account_rows(str(tok))
-        # the repo's own streams file: labels and the retired demo streams
+        # the repo's own streams file alone (labels and the retired demo streams); the host overlay
+        # /etc/axioma/ctrader_streams.local.toml is live state and is not read here
         self.choices = deploy.signal_choices(fake_qdb(bn=("BTCUSDT", "ETHUSDT", "XAUUSDT", "XAUTUSDT"),
-                                                      ct=((DEMO, "41"), (DEMO, "10026"), (LIVE, "41"), (LIVE, "114"))))
+                                                      ct=((DEMO, "41"), (DEMO, "10026"), (LIVE, "41"), (LIVE, "114"))),
+                                             dc.load_streams(local=None), dc.retired_streams(local=None))
 
     def test_the_collected_data_account_is_offered_and_the_retired_demo_streams_are_not(self):
-        self.assertEqual([(a, sid, nm) for a, sid, nm in self.choices["ctrader"]],
-                         [(LIVE, 41, "XAUUSD"), (LIVE, 114, "BTCUSD")])
+        self.assertEqual(self.choices["ctrader"], [(ICM, LIVE, 41, "XAUUSD"), (ICM, LIVE, 114, "BTCUSD")])
         self.assertEqual(self.choices["binance"], ["BTCUSDT", "ETHUSDT", "XAUTUSDT", "XAUUSDT"])
 
     def test_all_eight_artifacts_preview_and_pass_the_helper_and_the_bot_loader(self):
@@ -312,13 +385,17 @@ class NameAndSignalTests(Tree):
     def test_signal_choices_and_mapping(self):
         ch = deploy.signal_choices(fake_qdb(), STREAMS)
         self.assertEqual(ch["binance"], ["BTCUSDT", "ETHUSDT", "XAUUSDT"])
-        self.assertEqual(ch["ctrader"], [(LIVE, 114, "BTCUSD"), (DEMO, 41, "XAUUSD"), (DEMO, 10026, "BTCUSD")])
+        self.assertEqual(ch["ctrader"], [(ICM, LIVE, 114, "BTCUSD"), (ICM, DEMO, 41, "XAUUSD"),
+                                         (ICM, DEMO, 10026, "BTCUSD")])
         r = deploy.resolve_choice
         self.assertEqual(r("bn:ETHUSDT", "ETHUSD", DEMO, ch), dict(venue="binance", symbol="ETHUSDT"))
-        self.assertEqual(r("ct:" + LIVE + ":114", "BTCUSD", DEMO, ch), dict(venue="ctrader", account=LIVE, symbol_id=114))
+        self.assertEqual(r("ct:" + ICM + ":" + LIVE + ":114", "BTCUSD", DEMO, ch), dict(venue="ctrader", account=LIVE, symbol_id=114))
         self.assertEqual(r("same", "BTCUSD", DEMO, ch), dict(venue="ctrader", account=DEMO, symbol_id=10026))
-        for bad in (("bn:PAXGUSDT", "XAUUSD"), ("ct:" + DEMO + ":999", "XAUUSD"), ("same", "ETHUSD"), ("", "BTCUSD"),
-                    ("ct:x", "BTCUSD"), ("bn:../x", "BTCUSD")):
+        for bad in (("bn:PAXGUSDT", "XAUUSD"), ("ct:" + ICM + ":" + DEMO + ":999", "XAUUSD"), ("same", "ETHUSD"), ("", "BTCUSD"),
+                    ("ct:x", "BTCUSD"), ("bn:../x", "BTCUSD"),
+                    ("ct:" + LIVE + ":114", "BTCUSD"),                  # the old form value without the broker
+                    ("ct:acgmarkets:" + LIVE + ":114", "BTCUSD"),       # collected only under icmarketssc
+                    ("ct:IC:" + LIVE + ":114", "BTCUSD")):
             with self.subTest(bad=bad), self.assertRaises(dc.CatalogError):
                 r(bad[0], bad[1], DEMO, ch)
         # the execution account LIVE: "same" for XAUUSD is not collected (only 114 BTCUSD is)
@@ -327,31 +404,34 @@ class NameAndSignalTests(Tree):
 
     def test_retired_streams_are_never_offered(self):
         # 2026-11-23: the 48664595 collectors stop; their rows stay in QuestDB up to 47 h but are no signal source
-        ch = deploy.signal_choices(fake_qdb(), STREAMS, {(DEMO, 41), (DEMO, 10026)})
-        self.assertEqual(ch["ctrader"], [(LIVE, 114, "BTCUSD")])
+        ch = deploy.signal_choices(fake_qdb(), STREAMS, set([(ICM, DEMO, 41), (ICM, DEMO, 10026)]))
+        self.assertEqual(ch["ctrader"], [(ICM, LIVE, 114, "BTCUSD")])
         with self.assertRaises(dc.CatalogError):
             deploy.resolve_choice("same", "BTCUSD", DEMO, ch)
         with self.assertRaises(dc.CatalogError):
-            deploy.resolve_choice("ct:" + DEMO + ":41", "XAUUSD", DEMO, ch)
+            deploy.resolve_choice("ct:" + ICM + ":" + DEMO + ":41", "XAUUSD", DEMO, ch)
 
     def test_the_repo_streams_file_retires_the_demo_streams(self):
-        self.assertEqual(dc.retired_streams(), {(DEMO, 41), (DEMO, 10026)})
-        self.assertEqual(dc.load_streams()[(LIVE, 41)], "XAUUSD")
-        self.assertEqual(dc.load_streams()[(DEMO, 41)], "XAUUSD")     # label kept for history
+        self.assertEqual(dc.retired_streams(local=None), set([(ICM, DEMO, 41), (ICM, DEMO, 10026)]))
+        self.assertEqual(dc.load_streams(local=None)[(ICM, LIVE, 41)], "XAUUSD")
+        self.assertEqual(dc.load_streams(local=None)[(ICM, DEMO, 41)], "XAUUSD")     # label kept for history
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "s.toml"
-            f.write_text('[[stream]]\naccount = "1"\nsymbol_id = 2\nname = "XX"\nretired = "2026-01-01"\n'
-                         '[[stream]]\naccount = "3"\nsymbol_id = 4\nname = "YY"\n')
-            self.assertEqual(dc.retired_streams(f), {("1", 2)})
-            self.assertEqual(dc.retired_streams(Path(d) / "missing.toml"), set())
+            f.write_text('[[stream]]\nbroker = "bb"\naccount = "1"\nsymbol_id = 2\nname = "XX"\n'
+                         'retired = "2026-01-01"\n[[stream]]\nbroker = "bb"\naccount = "3"\nsymbol_id = 4\n'
+                         'name = "YY"\n')
+            self.assertEqual(dc.retired_streams(f, local=None), set([("bb", "1", 2)]))
+            self.assertEqual(dc.retired_streams(Path(d) / "missing.toml", local=None), set())
 
     def test_every_collected_stream_is_named_from_the_repo_file_and_an_unknown_pair_is_not(self):
         acg = "49208255"
         streams = dc.load_streams(local=None)      # the repo file alone (the live overlay is not read)
-        ch = deploy.signal_choices(fake_qdb(ct=((LIVE, "1"), ("21643149", "2"), (acg, "141"), (acg, "145"),
-                                                (acg, "146"), (acg, "999"))), streams, set())
-        self.assertEqual(ch["ctrader"], [("21643149", 2, "GBPUSD"), (LIVE, 1, "EURUSD"), (acg, 141, "NAS100.pro"),
-                                         (acg, 145, "US500.pro"), (acg, 146, "USOIL.pro"), (acg, 999, None)])
+        A = "acgmarkets"
+        ch = deploy.signal_choices(fake_qdb(ct=((LIVE, "1"), ("21643149", "2"), (A, acg, "141"), (A, acg, "145"),
+                                                (A, acg, "146"), (A, acg, "999"))), streams, set())
+        self.assertEqual(ch["ctrader"], [(ICM, "21643149", 2, "GBPUSD"), (ICM, LIVE, 1, "EURUSD"),
+                                         (A, acg, 141, "NAS100.pro"), (A, acg, 145, "US500.pro"),
+                                         (A, acg, 146, "USOIL.pro"), (A, acg, 999, None)])
 
     def test_questdb_down_gives_no_choices(self):
         def down(sql):
@@ -616,7 +696,7 @@ class RouteTests(Tree):
             self.assertIn(f"/admin/deploy?strategy={tid}", page)
         page = self.c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
         self.assertIn('value="bn:BTCUSDT"', page)
-        self.assertIn('value="ct:' + DEMO + ':10026"', page)
+        self.assertIn('value="ct:' + ICM + ':' + DEMO + ':10026"', page)
         self.assertRegex(page, r'value="' + LIVE + r'" disabled')
         self.assertIn("not supported for trading yet", page)
         self.assertNotIn("SECRET", page)
@@ -636,11 +716,11 @@ class RouteTests(Tree):
         c = app.test_client()
         c.post("/admin/login", data=dict(username="admin", password=PASSWORD), base_url=HOST)
         page = c.get("/admin/deploy?strategy=poc_reversion_4h-5m", base_url=HOST).get_data(as_text=True)
-        self.assertIn('value="ct:' + LIVE + ':41"', page)
-        self.assertIn('value="ct:' + LIVE + ':114"', page)
+        self.assertIn('value="ct:' + ICM + ':' + LIVE + ':41"', page)
+        self.assertIn('value="ct:' + ICM + ':' + LIVE + ':114"', page)
         self.assertNotIn(DEMO + " symbol id", page)
         self.assertNotIn('value="same"', page)                        # no collected stream on the demo account
-        self.assertIn("The collected cTrader account is\n" + LIVE, page)
+        self.assertIn("The collected cTrader account is\n" + LIVE + " (icmarketssc)", page)
         self.assertIn("Deploy status:", page)
 
     def test_preview_needs_csrf_and_renders_the_exact_toml(self):
@@ -651,7 +731,7 @@ class RouteTests(Tree):
         page = r.get_data(as_text=True)
         self.assertIn("demo.ctraderapi.com:5035", page)
         self.assertIn("Binance BTCUSDT", page)
-        self.assertIn("cTrader account " + DEMO + " symbol id 41 (XAUUSD), the execution account", page)
+        self.assertIn("cTrader icmarketssc account " + DEMO + " symbol id 41 (XAUUSD), the execution account", page)
         self.assertIn("XAUUSD = { venue = &#34;ctrader&#34;, account = &#34;" + DEMO + "&#34;, symbol_id = 41 }", page)
         self.assertEqual(self.helper.calls, [])
         self.assertFalse(list((self.ct / "staging").iterdir()))       # preview stages nothing
@@ -665,7 +745,7 @@ class RouteTests(Tree):
         self.assertIn("already used", page)
         self.assertIn("PAXGUSDT has no collected data", page)
         self.assertIn("cTrader symbol names", page)
-        r = self.preview(csrf, account=LIVE, sig2="ct:" + DEMO + ":41")
+        r = self.preview(csrf, account=LIVE, sig2="ct:" + ICM + ":" + DEMO + ":41")
         self.assertEqual(r.status_code, 400)
         self.assertIn("LIVE account: not supported for trading yet", r.get_data(as_text=True))
 

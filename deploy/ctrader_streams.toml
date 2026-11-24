@@ -1,58 +1,76 @@
-# Known collected cTrader streams: (account, symbol_id) -> symbol name. QuestDB ct_depth is keyed by account and
-# symbol_id only, so the admin deploy page uses this table to label the streams it finds there (last 24 h) and to
-# resolve "same as execution account" (the execution account's stream whose name is the traded symbol).
+# Known collected cTrader streams: (broker, account, symbol_id) -> symbol name. A symbol id is per broker AND per
+# account (the same id can be a different symbol on another account), so every entry carries all three and a
+# name is never copied across accounts or brokers. QuestDB ct_depth has the same three columns (broker, account,
+# symbol_id); the admin deploy page labels the streams it finds there (last 24 h) with this table and resolves
+# "same as execution account" (the execution account's stream whose name is the traded symbol).
 # `retired = "<date>"`: the collector is stopped; the stream keeps its label (history in Fabric market.ct_depth)
 # but the deploy page never offers it as a signal source.
-# No secrets. Add an entry when a collector for a new (account, symbol) starts.
+# No secrets. Add an entry when a collector for a new (broker, account, symbol) starts (collector-ctl adds it to
+# the host overlay /etc/axioma/ctrader_streams.local.toml itself).
 #
 # Names come from the collector's own log line "Resolved symbols: {'<name>': <id>}" (journalctl -u
-# ctrader-collector@<broker>-<account>-<SYMBOL>): a symbol id is per broker, so never copy a name across accounts.
+# ctrader-collector@<broker>-<account>-<SYMBOL>). broker = the collector env's broker= (the unit name's first part
+# and the ct_depth broker column).
 #
-# Since 2026-11-23 (owner decision) account 48449283 (icmarketssc, live login, bus-only collectors) is the only
-# collected cTrader account; 48664595 (DEMO) is the bots' execution account only.
+# An entry without `broker` (the format before 2026-11-24) names nothing: its broker is never guessed. Its
+# `retired` mark still holds for that account + symbol id under every broker.
+#
+# Broker evidence for the entries below (verified 2026-11-24): /etc/ctrader-collector/<instance>.env broker= and
+# the ct_depth broker column for 48449283 (icmarketssc; /114 from ct_depth only, no unit left), 21643149
+# (icmarketssc), 49208255 (acgmarkets); 48664595 (icmarketssc) from ct_depth and the former units
+# ctrader-collector@icmarketssc-48664595-XAUUSD and -BTCUSD.
 
 [[stream]]
+broker = "icmarketssc"
 account = "48449283"
 symbol_id = 41
 name = "XAUUSD"
 
 [[stream]]
+broker = "icmarketssc"
 account = "48449283"
 symbol_id = 114
 name = "BTCUSD"
 
 [[stream]]
+broker = "icmarketssc"
 account = "48449283"
 symbol_id = 1
 name = "EURUSD"
 
 [[stream]]
+broker = "icmarketssc"
 account = "21643149"
 symbol_id = 2
 name = "GBPUSD"
 
 [[stream]]
+broker = "acgmarkets"
 account = "49208255"
 symbol_id = 141
 name = "NAS100.pro"
 
 [[stream]]
+broker = "acgmarkets"
 account = "49208255"
 symbol_id = 145
 name = "US500.pro"
 
 [[stream]]
+broker = "acgmarkets"
 account = "49208255"
 symbol_id = 146
 name = "USOIL.pro"
 
 [[stream]]
+broker = "icmarketssc"
 account = "48664595"
 symbol_id = 41
 name = "XAUUSD"
 retired = "2026-11-23"
 
 [[stream]]
+broker = "icmarketssc"
 account = "48664595"
 symbol_id = 10026
 name = "BTCUSD"

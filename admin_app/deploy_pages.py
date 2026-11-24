@@ -45,7 +45,7 @@ Research verdict: <span style="{{ style }}">{{ t.grade }}</span> <small>{{ t.rea
 <td><select name="sig{{ i }}"><option value="">-</option>
 {% if same_ok or form.get('sig' ~ i) == 'same' %}<option value="same"{% if form.get('sig' ~ i) == 'same' %} selected{% endif %}>Same as execution account (its collected stream)</option>
 {% endif %}<optgroup label="Binance USD-M (QuestDB bn_book_ticker)">{% for b in choices.binance %}<option value="bn:{{ b }}"{% if form.get('sig' ~ i) == 'bn:' ~ b %} selected{% endif %}>Binance {{ b }}</option>{% endfor %}</optgroup>
-<optgroup label="cTrader collected streams (QuestDB ct_depth)">{% for a, sid, nm in choices.ctrader %}<option value="ct:{{ a }}:{{ sid }}"{% if form.get('sig' ~ i) == 'ct:' ~ a ~ ':' ~ sid %} selected{% endif %}>account {{ a }} symbol id {{ sid }}{% if nm %} ({{ nm }}){% endif %}</option>{% endfor %}</optgroup>
+<optgroup label="cTrader collected streams (QuestDB ct_depth)">{% for b, a, sid, nm in choices.ctrader %}<option value="ct:{{ b }}:{{ a }}:{{ sid }}"{% if form.get('sig' ~ i) == 'ct:' ~ b ~ ':' ~ a ~ ':' ~ sid %} selected{% endif %}>{{ b }} account {{ a }} symbol id {{ sid }}{% if nm %} ({{ nm }}){% else %} (name unknown){% endif %}</option>{% endfor %}</optgroup>
 </select></td></tr>{% endfor %}</table>
 {% if t.info.suggested_symbol %}<p><small>Suggested for this artifact: {{ t.info.suggested_symbol }} (traded symbol on the execution account) with the signal feed {{ t.info.signal_feed }}.</small></p>
 {% elif t.origin == "legacy" %}<p><small>Legacy artifacts read a cTrader signal. The collected cTrader account{% if data_accounts|length != 1 %}s are{% else %} is{% endif %}

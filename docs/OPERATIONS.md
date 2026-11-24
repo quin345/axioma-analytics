@@ -99,11 +99,13 @@ identical original).
 4. **Verify:**
    ```bash
    journalctl -u ctrader-collector@icmarketssc-48449283-EURUSD -n 30 --no-pager   # "Resolved symbols: {'EURUSD': <id>}", "starting ... sink=bus", bus stats with depth_acked rising
-   curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select account, symbol_id, count(), max(ts) from ct_depth group by account, symbol_id"
+   curl -s -G 127.0.0.1:9000/exec --data-urlencode "query=select broker, account, symbol_id, count(), max(ts) from ct_depth group by broker, account, symbol_id"
    ```
    The `Resolved symbols` line gives the numeric symbol id you will need elsewhere. Rows reach QuestDB
    `ct_depth`/`ct_spot` and Fabric `market.ct_depth` with no pipeline change (keys are account plus symbol id).
-   Add the stream to `deploy/ctrader_streams.toml` (labels for the admin deploy page and the status page).
+   Add the stream to `deploy/ctrader_streams.toml` (labels for the admin deploy page and the status page) with all
+   three keys `broker` (the env's `broker=`), `account` and `symbol_id`: a symbol id is per broker and account, so a
+   name is never copied from another account. An entry without `broker` names nothing.
 5. **Market hours:** FX and gold are closed from Friday about 22:00 to Sunday about 22:00 UTC (BTCUSD trades all
    weekend), so a new FX or gold collector shows no rows over the weekend. This is normal.
 6. **Webapp catalogue:** add a row to `webapp/symbols_manual.csv`

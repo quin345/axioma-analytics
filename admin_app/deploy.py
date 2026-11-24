@@ -6,8 +6,9 @@ The artifact catalog, the parameter overrides and the TOML rendering live next t
 with the bot's own loader (autotrade.config.load, the check the root helper runs again as "autotrade check"). This module gathers the form's choices, read-only and as user axioma:
 - execution accounts: the per-account token files (account id, demo/live, broker; never a token value);
 - signal sources: QuestDB over HTTP (127.0.0.1:9000/exec, SELECT only): Binance symbols with bn_book_ticker rows
-  and cTrader (account, symbol_id) streams with ct_depth rows in the last 24 h; stream names from
-  deploy/ctrader_streams.toml;
+  and cTrader (broker, account, symbol_id) streams with ct_depth rows in the last 24 h; stream names from
+  deploy/ctrader_streams.toml + the overlay, per (broker, account, symbol_id) (a symbol id is per broker and
+  account: a name is never shared across accounts or brokers);
 - names already taken: instance names and labels of every config*.toml, unit names, reserved names.
 It stages the previewed TOML as ctrader_autotrade/staging/<name>.toml and calls the root helper
 ("sudo -n /usr/local/sbin/autotrade-ctl deploy <name>"), which validates and installs it.
@@ -36,7 +37,7 @@ DEPLOY_TIMEOUT_S = 85        # helper: check <= 20 s, probe <= 65 s, enable; gun
 FORM_ROWS = 4
 PREVIEW_MAX_AGE_S = 600
 BN_SQL = "SELECT DISTINCT symbol FROM bn_book_ticker WHERE ts > dateadd('h', -24, now())"
-CT_SQL = "SELECT DISTINCT account, symbol_id FROM ct_depth WHERE ts > dateadd('h', -24, now())"
+CT_SQL = "SELECT DISTINCT broker, account, symbol_id FROM ct_depth WHERE ts > dateadd('h', -24, now())"
 
 _dc = None
 
@@ -131,9 +132,10 @@ def qdb_query(sql: str, url: str = QDB_URL, timeout: float = QDB_TIMEOUT_S) -> l
 
 
 def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None, retired: Optional[set] = None) -> dict:
-    """binance: [symbol], ctrader: [(account, symbol_id, name or None)] collected in the last 24 h and not marked
-    retired in deploy/ctrader_streams.toml; error: the failure class when QuestDB could not be asked (the lists
-    are then empty)."""
+    """binance: [symbol], ctrader: [(broker, account, symbol_id, name or None)] collected in the last 24 h (any
+    account: there is no account list here, only ct_depth rows) and not marked retired in the streams files; the
+    name is looked up by the full (broker, account, symbol_id). error: the failure class when QuestDB could not be
+    asked (the lists are then empty). A ct_depth row whose broker is not a valid slug is not offered."""
     d = dc()
     if retired is None:     # the file's retired marks go with the file's labels (tests pass both explicitly)
         retired = d.retired_streams() if streams is None else set()
@@ -143,10 +145,14 @@ def signal_choices(query: Callable = qdb_query, streams: Optional[dict] = None, 
         out["binance"] = sorted(set(str(r[0]) for r in query(BN_SQL) if r and d.BINANCE_RE.match(str(r[0]))))
         ct = set()
         for r in query(CT_SQL):
-            if len(r) >= 2 and d.ACCOUNT_RE.match(str(r[0])) and str(r[1]).isdigit() and int(r[1]) > 0:
-                if (str(r[0]), int(r[1])) not in retired:
-                    ct.add((str(r[0]), int(r[1])))
-        out["ctrader"] = [(a, sid, streams.get((a, sid))) for a, sid in sorted(ct)]
+            if len(r) < 3:
+                continue
+            b, a, sid = str(r[0]), str(r[1]), str(r[2])
+            if d.BROKER_RE.match(b) and d.ACCOUNT_RE.match(a) and sid.isdigit() and int(sid) > 0 \
+                    and not d.is_retired(retired, b, a, int(sid)):
+                ct.add((b, a, int(sid)))
+        out["ctrader"] = [(b, a, sid, streams.get((b, a, sid)))
+                          for b, a, sid in sorted(ct, key=lambda x: (x[1], x[2], x[0]))]
     except Exception as exc:
         out.update(binance=[], ctrader=[], error=type(exc).__name__)
     return out
@@ -191,31 +197,53 @@ def taken_names(ct_dir=None, unit_dir=None) -> set:
     return names
 
 
-def resolve_choice(choice: str, symbol: str, account: str, choices: dict) -> dict:
-    """A form choice -> [signal] entry: "bn:<SYMBOL>", "ct:<account>:<symbol_id>" or "same" (the execution
-    account's own collected stream whose known name is the traded symbol). Only collected sources are accepted."""
+def _ct_signal(b: str, a: str, sid: int, symbol: str, choices: dict) -> tuple:
+    """(bot [signal] entry, broker) of the collected stream (b, a, sid). The bot's [signal] entry selects ct_depth
+    rows by account and symbol id only, so a pair collected under two brokers is refused as ambiguous."""
+    d = dc()
+    others = sorted(set(x[0] for x in choices["ctrader"] if x[1] == a and x[2] == sid and x[0] != b))
+    if others:
+        raise d.CatalogError(f"{symbol}: account {a} symbol id {sid} is collected under several brokers "
+                             f"({', '.join([b] + others)}); the bot cannot tell their rows apart")
+    return d.ctrader_signal(a, sid), b
+
+
+def resolve_source(choice: str, symbol: str, account: str, choices: dict) -> tuple:
+    """A form choice -> ([signal] entry, broker of the cTrader stream or None): "bn:<SYMBOL>",
+    "ct:<broker>:<account>:<symbol_id>" or "same" (the execution account's own collected stream whose known name,
+    per (broker, account, symbol_id), is the traded symbol). Only collected sources are accepted; the old
+    "ct:<account>:<symbol_id>" form value (no broker) is refused."""
     d = dc()
     if choice.startswith("bn:"):
         b = choice[3:]
         if b not in choices["binance"]:
             raise d.CatalogError(f"{symbol}: Binance {b} has no collected data in the last 24 h")
-        return d.binance_signal(b)
+        return d.binance_signal(b), None
     if choice.startswith("ct:"):
         parts = choice.split(":")
-        if len(parts) != 3 or not parts[2].isdigit():
+        if len(parts) != 4 or not d.BROKER_RE.match(parts[1]) or not parts[3].isdigit():
             raise d.CatalogError(f"{symbol}: choose a signal source")
-        a, sid = parts[1], int(parts[2])
-        if not any(x[0] == a and x[1] == sid for x in choices["ctrader"]):
-            raise d.CatalogError(f"{symbol}: cTrader account {a} symbol id {sid} has no collected data in the last 24 h")
-        return d.ctrader_signal(a, sid)
+        b, a, sid = parts[1], parts[2], int(parts[3])
+        if not any(x[0] == b and x[1] == a and x[2] == sid for x in choices["ctrader"]):
+            raise d.CatalogError(f"{symbol}: cTrader {b} account {a} symbol id {sid} has no collected data in the "
+                                 f"last 24 h")
+        return _ct_signal(b, a, sid, symbol, choices)
     if choice == "same":
-        hit = [x for x in choices["ctrader"] if x[0] == account and x[2] == symbol]
+        hit = sorted(set((x[0], x[2]) for x in choices["ctrader"] if x[1] == account and x[3] == symbol))
         if not hit:
             raise d.CatalogError(f"{symbol}: the execution account {account} has no collected {symbol} stream in "
-                                 f"the last 24 h (or its name is not in deploy/ctrader_streams.toml, or it is retired there): "
-                                 f"choose a collected account's stream")
-        return d.ctrader_signal(account, hit[0][1])
+                                 f"the last 24 h (or its name is not in deploy/ctrader_streams.toml for its broker, "
+                                 f"or it is retired there): choose a collected account's stream")
+        if len(hit) > 1:
+            raise d.CatalogError(f"{symbol}: the execution account {account} has several collected {symbol} "
+                                 f"streams ({', '.join(f'{b} symbol id {sid}' for b, sid in hit)}): choose one")
+        return _ct_signal(hit[0][0], account, hit[0][1], symbol, choices)
     raise d.CatalogError(f"{symbol}: choose a signal source")
+
+
+def resolve_choice(choice: str, symbol: str, account: str, choices: dict) -> dict:
+    """The [signal] entry of a form choice (resolve_source without the broker)."""
+    return resolve_source(choice, symbol, account, choices)[0]
 
 
 def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, streams: Optional[dict] = None):
@@ -236,7 +264,7 @@ def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, str
     elif acct["is_live"] and not d.LIVE_TRADING_SUPPORTED:
         errors.append(f"account {account} is a LIVE account: not supported for trading yet "
                       f"(the bot trades demo accounts only); it can still be a signal source")
-    rows, symbols, signals = [], [], dict()
+    rows, symbols, signals, brokers = [], [], dict(), dict()
     for i in range(1, FORM_ROWS + 1):
         sym = (form.get(f"sym{i}") or "").strip().upper()
         sig = (form.get(f"sig{i}") or "").strip()
@@ -248,7 +276,9 @@ def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, str
             continue
         symbols.append(sym)
         try:
-            signals[sym] = resolve_choice(sig, sym, account, choices)
+            signals[sym], b = resolve_source(sig, sym, account, choices)
+            if b:
+                brokers[sym] = b
         except d.CatalogError as exc:
             errors.append(str(exc))
     try:
@@ -275,7 +305,7 @@ def build(form, accounts: list, choices: dict, taken: set, catalog_dir=None, str
                   ov=dict((f"{sec}.{key}", raw[f"{sec}.{key}"].strip()) for (sec, key) in overrides))
     return dict(template=t, params=params, overrides=overrides, account=acct, symbols=symbols, signals=signals,
                 toml=text, sha=hashlib.sha256(text.encode()).hexdigest(),
-                summary=d.summary(t, name, acct, symbols, signals, streams, overrides)), []
+                summary=d.summary(t, name, acct, symbols, signals, streams, overrides, brokers)), []
 
 
 def form_from_params(params: dict) -> dict:

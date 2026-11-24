@@ -65,7 +65,10 @@ STREAM_RECENT = "15m"           # "rows in 15 min"
 STREAM_LOOKBACK = "24h"         # streams seen in this window are expected to keep flowing
 # Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page. The repo
 # file is read first, then the local overlay written when a collector is made or stopped from the admin page
-# (an overlay entry replaces the repo entry for the same account + symbol id; either file may be missing).
+# (an overlay entry replaces the repo entry for the same broker + account + symbol id; either file may be missing).
+# A stream is keyed by (broker, account, symbol_id): a symbol id is per broker and account. A legacy entry without
+# `broker` names nothing (its broker is never guessed); its `retired` mark applies to that account + symbol id
+# under any broker (key (None, account, symbol_id)).
 STREAMS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy",
                             "ctrader_streams.toml")
 STREAMS_LOCAL = "/etc/axioma/ctrader_streams.local.toml"
@@ -176,8 +179,8 @@ class Sources:
     exists(path); now() -> epoch seconds; kusto(query) -> rows (None = no KQL
     client); sqlite(path, sql, params) -> rows from a read-only connection;
     symbol_names() -> {(broker, account, symbol_id): name}; broker(name) ->
-    the catalogue spelling of a broker; stream_labels() -> {(account, symbol_id): (name, retired or None)}
-    from the collector streams files (names fill gaps in the catalogue only).
+    the catalogue spelling of a broker; stream_labels() -> {(broker or None, account, symbol_id): (name, retired or
+    None)} from the collector streams files (names fill gaps in the catalogue only, per broker).
     """
     run: Callable
     read_text: Callable
@@ -200,7 +203,8 @@ class Sources:
     qdb: Optional[Callable] = None
     fabric: Optional[Callable] = None
     # where the depth-stream freshness comes from: "kql" (Kusto agg_dom, before 2026-11-23) or "questdb" (ct_depth,
-    # every collector publishes to the bus); retired() -> {(account, symbol_id): date} of stopped collectors
+    # every collector publishes to the bus); retired() -> {(broker or None, account, symbol_id): date} of stopped
+    # collectors
     streams_source: str = "kql"
     retired: Callable = lambda: {}
     stream_labels: Callable = lambda: {}
@@ -357,8 +361,9 @@ def _questdb():
 
 
 def _stream_file(path):
-    """{(account, symbol_id): (name or None, retired date or None)} of one streams file; a missing,
-    unreadable or malformed file (or entry) only loses its own entries."""
+    """{(broker or None (legacy entry), account, symbol_id): (name or None, retired date or None)} of one
+    streams file; a missing, unreadable or malformed file (or entry) only loses its own entries. An entry whose
+    broker is present but not a non-empty string is malformed."""
     out = {}
     try:
         with open(path, "rb") as fh:
@@ -368,8 +373,10 @@ def _stream_file(path):
             try:
                 if not isinstance(e, dict) or e.get("account") is None or e.get("symbol_id") is None:
                     continue
-                name, retired = e.get("name"), e.get("retired")
-                out[(str(e["account"]), str(e["symbol_id"]))] = (
+                name, retired, broker = e.get("name"), e.get("retired"), e.get("broker")
+                if broker is not None and not (isinstance(broker, str) and broker):
+                    continue
+                out[(broker, str(e["account"]), str(e["symbol_id"]))] = (
                     name if isinstance(name, str) and name else None,
                     str(retired) if retired else None)
             except Exception:  # noqa: BLE001 - one bad entry
@@ -380,8 +387,8 @@ def _stream_file(path):
 
 
 def stream_labels(path=STREAMS_FILE, local=STREAMS_LOCAL):
-    """{(account, symbol_id): (name, retired date or None)}: the repo file, then the local overlay (an overlay
-    entry replaces the repo entry for the same key). Never raises."""
+    """{(broker or None, account, symbol_id): (name, retired date or None)}: the repo file, then the local
+    overlay (an overlay entry replaces the repo entry for the same key). Never raises."""
     merged = {}
     for f in (path, local):
         if f:
@@ -390,8 +397,8 @@ def stream_labels(path=STREAMS_FILE, local=STREAMS_LOCAL):
 
 
 def retired_streams(path=STREAMS_FILE, local=STREAMS_LOCAL):
-    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml plus the
-    local overlay /etc/axioma/ctrader_streams.local.toml (see stream_labels)."""
+    """{(broker or None, account, symbol_id): date} of the `retired = "<date>"` streams in
+    deploy/ctrader_streams.toml plus the local overlay /etc/axioma/ctrader_streams.local.toml (see stream_labels)."""
     return {k: r for k, (_, r) in stream_labels(path, local).items() if r}
 
 
@@ -708,10 +715,17 @@ def kql_section(sources, names, now):
 
 
 def _retired(sources):
+    """{(broker in the catalogue spelling or None, account, symbol_id): date}."""
     try:
-        return sources.retired() or {}
+        return {(sources.broker(k[0]) if k[0] is not None else None, k[1], k[2]): v
+                for k, v in (sources.retired() or {}).items()}
     except Exception:  # noqa: BLE001 - a broken file only loses the retired marks
         return {}
+
+
+def _retired_date(retired, triple):
+    """The retired date of (broker, account, symbol_id), by its own entry or a legacy (broker-less) one."""
+    return retired.get(triple) or retired.get((None, triple[1], triple[2]))
 
 
 def _stream_item(triple, names, now, rows_15m, last, ingested, retired):
@@ -719,8 +733,9 @@ def _stream_item(triple, names, now, rows_15m, last, ingested, retired):
     ts_recv (questdb) minus the event stamp. A retired stream (collector stopped) is n/a, never down."""
     age = None if last is None else max(0.0, now - last)
     name = names.get(triple)
-    if (triple[1], triple[2]) in retired:
-        st, det = NA, f"collector retired {retired[(triple[1], triple[2])]} (history only)"
+    gone = _retired_date(retired, triple)
+    if gone:
+        st, det = NA, f"collector retired {gone} (history only)"
     else:
         st, det = classify_stream(age, None, expected_quiet(name, now))
     return item(
@@ -729,7 +744,7 @@ def _stream_item(triple, names, now, rows_15m, last, ingested, retired):
         rows_15m=_int(rows_15m), last_event=iso(last),
         last_event_age_s=None if age is None else round(age, 1),
         ingestion_lag_s=None if last is None or ingested is None else round(ingested - last, 3),
-        collector=None, retired=(triple[1], triple[2]) in retired,
+        collector=None, retired=bool(gone),
     )
 
 
@@ -1708,19 +1723,15 @@ def guard_qdb(qdb):
 # --- Collection -------------------------------------------------------------------
 
 def _fill_names_from_labels(sources, symbol_names, unit_names):
-    """The catalogue stays authoritative; the streams files' labels fill the triples it lacks, for the brokers
-    of the collector instances (a collector made from the admin page has no catalogue row)."""
-    brokers = set()
-    for unit in unit_names:
-        if unit.startswith(COLLECTOR_PREFIX):
-            parsed = parse_instance(unit[len(COLLECTOR_PREFIX):-len(".service")])
-            if parsed:
-                brokers.add(sources.broker(parsed[0]))
-    for (account, sid), (name, _) in (sources.stream_labels() or {}).items():
-        if name:
-            for broker in brokers:
-                if not symbol_names.get((broker, account, sid)):
-                    symbol_names[(broker, account, sid)] = name
+    """The catalogue stays authoritative; the streams files' labels fill the (broker, account, symbol_id) triples
+    it lacks (a collector made from the admin page has no catalogue row). A label names only its own broker's
+    triple: a symbol id is per broker and account. A legacy label without a broker names nothing. unit_names is
+    kept for the caller's signature (the brokers no longer come from the collector units)."""
+    for (broker, account, sid), (name, _) in (sources.stream_labels() or {}).items():
+        if name and broker:
+            key = (sources.broker(broker), account, sid)
+            if not symbol_names.get(key):
+                symbol_names[key] = name
 
 
 def collect(sources):
