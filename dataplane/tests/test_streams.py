@@ -26,7 +26,7 @@ def test_stream_definitions_follow_the_design():
 def test_consumers_per_stream():
     names = {n: [x.durable for x in s.consumers] for n, s in STREAMS.items()}
     assert names["MD_CTRADER"] == ["qdb_writer", "fabric_shipper"]     # es_forwarder retired 2026-11-23
-    assert names["MD_BINANCE"] == ["qdb_writer", "fabric_shipper"]
+    assert names["MD_BINANCE"] == []   # the Rust bn-qdb-writer owns its durable
     assert names["OPS"] == names["TR"] == ["qdb_writer", "fabric_shipper"]
     for s in STREAMS.values():
         for x in s.consumers:
@@ -78,7 +78,7 @@ def test_provision_is_idempotent_and_updates_drift():
     async def go():
         js = FakeJS()
         first = await provision(js)
-        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 8   # es_forwarder retired
+        assert {a for _, _, a, _ in first} == {"created"} and len(first) == 4 + 6   # es_forwarder retired; MD_BINANCE has no provisioned consumer
         n = len(js.calls)
         second = await provision(js)
         assert {a for _, _, a, _ in second} == {"unchanged"} and len(js.calls) == n
@@ -97,3 +97,22 @@ def test_diff_ignores_equivalent_values():
     b = stream_config(STREAMS["OPS"])
     b.subjects = list(reversed(b.subjects))
     assert diff(a, b, _STREAM_FIELDS) == {}
+
+
+def test_provision_leaves_a_durable_created_at_a_chosen_start_point_alone():
+    from nats.js.api import DeliverPolicy
+    from ..tools.ship_durable import shipper_consumer_config
+
+    async def go():
+        js = FakeJS()
+        await provision(js)
+        js.consumers[("MD_BINANCE", "fabric_shipper")] = shipper_consumer_config("fabric_shipper", start_seq=227_657_337)
+        n = len(js.calls)
+        again = {(k, nm): (a, d) for k, nm, a, d in await provision(js)}
+        assert again[("consumer", "MD_BINANCE/fabric_shipper")] == ("unchanged", {})
+        assert len(js.calls) == n                                     # no update attempt the server would refuse
+        # other drift on that durable is still repaired
+        js.consumers[("MD_BINANCE", "fabric_shipper")].max_ack_pending = 1
+        fixed = {(k, nm): (a, d) for k, nm, a, d in await provision(js)}
+        assert fixed[("consumer", "MD_BINANCE/fabric_shipper")][0] == "updated"
+    asyncio.run(go())

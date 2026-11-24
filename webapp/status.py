@@ -63,9 +63,12 @@ STREAM_LIVE_S = 60              # last depth event younger than this -> ok
 STREAM_IDLE_S = 30 * 60         # up to this -> warn "idle / market closed?"; older -> down
 STREAM_RECENT = "15m"           # "rows in 15 min"
 STREAM_LOOKBACK = "24h"         # streams seen in this window are expected to keep flowing
-# Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page
+# Collected cTrader streams (labels; `retired` = collector stopped): shared with the admin deploy page. The repo
+# file is read first, then the local overlay written when a collector is made or stopped from the admin page
+# (an overlay entry replaces the repo entry for the same account + symbol id; either file may be missing).
 STREAMS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy",
                             "ctrader_streams.toml")
+STREAMS_LOCAL = "/etc/axioma/ctrader_streams.local.toml"
 
 AUTOTRADE_STALE_SLOTS = 3       # active bot, last decision older than 3 slots (+60 s) -> warn
 AUTOTRADE_DEFAULT_SLOT_S = 300
@@ -114,7 +117,8 @@ RETENTION_CACHE_S = 300.0       # the per-table partition scan changes slowly
 BUS_BYTES_WARN, BUS_BYTES_DOWN = 0.5, 0.8     # stream bytes / max_bytes (section 3.6)
 # durable consumer -> (warn, down) seconds since its ack floor last moved while it has work pending
 # (es_forwarder is retired since 2026-11-23: a leftover durable of that name is not reported)
-BUS_CONSUMERS = {"qdb_writer": (60, 300), "fabric_shipper": (900, 7200)}
+# bn_writer: the Rust MD_BINANCE writer (rust/bn-qdb-writer, unit dataplane-bn-writer); its lag cap keeps the floor moving
+BUS_CONSUMERS = {"qdb_writer": (60, 300), "bn_writer": (60, 300), "fabric_shipper": (900, 7200)}
 QDB_SUFFIX = ""                 # qdb-writer TABLE_SUFFIX of the live bn_* tables
 VISIBILITY_WINDOW_MIN = 15
 VISIBILITY_P99_WARN_MS = 500    # p99 (row queryable - recv_ts) above this -> warn
@@ -133,7 +137,9 @@ RETENTION_TARGET_S = 48 * 3600
 RETENTION_ENFORCED = True
 RETENTION_TABLE_RE = re.compile(r"^(bn|ct|dp)_[a-z0-9_]+$")
 RETENTION_SKIP = ("ct_backfill_log",)   # permanent bookkeeping, not market data
-PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-fabric-shipper.service")
+PLATFORM_UNITS = ("dataplane-qdb-writer.service", "dataplane-bn-writer.service", "dataplane-fabric-shipper.service")
+BN_WRITER_UNIT = "dataplane-bn-writer.service"    # optional: n/a until installed (then MD_BINANCE moves to it)
+LAG_SKIP_SRC = "lagskip:"       # dp_gap.src prefix of the bn-writer's lag-cap skips (from/to = stream sequences)
 BN_COLLECTOR_PREFIX = "binance-collector@"
 
 # --- Unit whitelist ---------------------------------------------------------------
@@ -170,7 +176,8 @@ class Sources:
     exists(path); now() -> epoch seconds; kusto(query) -> rows (None = no KQL
     client); sqlite(path, sql, params) -> rows from a read-only connection;
     symbol_names() -> {(broker, account, symbol_id): name}; broker(name) ->
-    the catalogue spelling of a broker.
+    the catalogue spelling of a broker; stream_labels() -> {(account, symbol_id): (name, retired or None)}
+    from the collector streams files (names fill gaps in the catalogue only).
     """
     run: Callable
     read_text: Callable
@@ -196,6 +203,7 @@ class Sources:
     # every collector publishes to the bus); retired() -> {(account, symbol_id): date} of stopped collectors
     streams_source: str = "kql"
     retired: Callable = lambda: {}
+    stream_labels: Callable = lambda: {}
 
 
 # --- Default (real) sources -------------------------------------------------------
@@ -348,20 +356,49 @@ def _questdb():
     return lambda sql: (slow if "table_partitions(" in sql or "tables()" in sql else qdb_query)(sql)
 
 
-def retired_streams(path=STREAMS_FILE):
-    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml."""
+def _stream_file(path):
+    """{(account, symbol_id): (name or None, retired date or None)} of one streams file; a missing,
+    unreadable or malformed file (or entry) only loses its own entries."""
+    out = {}
     try:
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    return {(str(e.get("account")), str(e.get("symbol_id"))): str(e["retired"])
-            for e in data.get("stream") or () if isinstance(e, dict) and e.get("retired")}
+        entries = data.get("stream") or ()
+        for e in entries:
+            try:
+                if not isinstance(e, dict) or e.get("account") is None or e.get("symbol_id") is None:
+                    continue
+                name, retired = e.get("name"), e.get("retired")
+                out[(str(e["account"]), str(e["symbol_id"]))] = (
+                    name if isinstance(name, str) and name else None,
+                    str(retired) if retired else None)
+            except Exception:  # noqa: BLE001 - one bad entry
+                continue
+    except Exception:  # noqa: BLE001 - OSError, TOMLDecodeError, a non-list `stream`: this file only
+        pass
+    return out
+
+
+def stream_labels(path=STREAMS_FILE, local=STREAMS_LOCAL):
+    """{(account, symbol_id): (name, retired date or None)}: the repo file, then the local overlay (an overlay
+    entry replaces the repo entry for the same key). Never raises."""
+    merged = {}
+    for f in (path, local):
+        if f:
+            merged.update(_stream_file(f))
+    return merged
+
+
+def retired_streams(path=STREAMS_FILE, local=STREAMS_LOCAL):
+    """{(account, symbol_id): date} of the `retired = "<date>"` streams in deploy/ctrader_streams.toml plus the
+    local overlay /etc/axioma/ctrader_streams.local.toml (see stream_labels)."""
+    return {k: r for k, (_, r) in stream_labels(path, local).items() if r}
 
 
 def default_sources(kusto, kql_table, kql_database, app_db, symbol_names, broker=lambda n: n, reports_dir=None,
                     streams_source="kql"):
     return Sources(streams_source=streams_source, retired=retired_streams,
+                   stream_labels=stream_labels,
                    run=run_command, read_text=read_text, listdir=os.listdir,
                    mtime=os.path.getmtime, exists=os.path.exists, now=time.time,
                    kusto=kusto, sqlite=sqlite_query, symbol_names=symbol_names,
@@ -784,7 +821,7 @@ def collectors_section(sources, units, streams, names, kql_ok, env_instances, no
             if stream is None:
                 data_status, data_detail = classify_stream(None, active, quiet)
             elif stream.get("retired"):
-                # deploy/ctrader_streams.toml marks it retired: nothing reads it, its freshness is not a fault
+                # the streams files (repo + local overlay) mark it retired: nothing reads it, its freshness is not a fault
                 stream["collector"] = instance
                 data_status, data_detail = NA, stream["detail"]
             else:
@@ -1474,8 +1511,17 @@ def _percentile(sorted_values, p):
     return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (k - lo)
 
 
+def _bn_writer_item(units, now):
+    """The Rust MD_BINANCE writer: n/a while not installed (the Python writer still has MD_BINANCE)."""
+    props = units.get(BN_WRITER_UNIT)
+    if props and props.get("LoadState") == "not-found":
+        return item(BN_WRITER_UNIT, NA, "not installed (MD_BINANCE is written by dataplane-qdb-writer)",
+                    LoadState="not-found")
+    return _unit_or_missing(units, BN_WRITER_UNIT, now)
+
+
 def qdb_writer_section(sources, units, qdb, now):
-    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now)]
+    out = [_unit_or_missing(units, "dataplane-qdb-writer.service", now), _bn_writer_item(units, now)]
     if qdb is None:
         return out + [item("visibility", NA, "QuestDB not configured"), item("gaps", NA, "QuestDB not configured")]
     try:
@@ -1494,12 +1540,25 @@ def qdb_writer_section(sources, units, qdb, now):
     except Exception as exc:  # noqa: BLE001
         out.append(item("visibility", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
     try:
-        gaps = int(qdb(f"SELECT count() FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now())")[0][0])
+        gaps = int(qdb(f"SELECT count() FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now()) "
+                       f"AND src NOT LIKE '{LAG_SKIP_SRC}%'")[0][0])
         out.append(item("gaps", OK if gaps == 0 else DOWN,
                         f"no confirmed gaps in {GAP_WINDOW_H} h" if gaps == 0
                         else f"{gaps} confirmed gap(s) in {GAP_WINDOW_H} h (see dp_gap)", gaps=gaps))
     except Exception as exc:  # noqa: BLE001
         out.append(item("gaps", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
+        return out
+    try:
+        # the bn-writer's lag cap drops a backlog on purpose (bounded lag over completeness): warn, not down
+        row = qdb(f"SELECT count(), sum(to_pseq - from_pseq + 1) FROM dp_gap WHERE ts > dateadd('h', -{GAP_WINDOW_H}, now()) "
+                  f"AND src LIKE '{LAG_SKIP_SRC}%'")[0]
+        skips, skipped = int(row[0] or 0), int(row[1] or 0)
+        out.append(item("lag skips", OK if skips == 0 else WARN,
+                        f"no lag-cap skips in {GAP_WINDOW_H} h" if skips == 0
+                        else f"{skips} lag-cap skip(s) in {GAP_WINDOW_H} h, {_count(skipped)} messages not written "
+                             f"(see dp_gap src {LAG_SKIP_SRC}*)", skips=skips, skipped_msgs=skipped))
+    except Exception as exc:  # noqa: BLE001
+        out.append(item("lag skips", DOWN, f"QuestDB unreachable ({type(exc).__name__})"))
     return out
 
 
@@ -1648,6 +1707,22 @@ def guard_qdb(qdb):
 
 # --- Collection -------------------------------------------------------------------
 
+def _fill_names_from_labels(sources, symbol_names, unit_names):
+    """The catalogue stays authoritative; the streams files' labels fill the triples it lacks, for the brokers
+    of the collector instances (a collector made from the admin page has no catalogue row)."""
+    brokers = set()
+    for unit in unit_names:
+        if unit.startswith(COLLECTOR_PREFIX):
+            parsed = parse_instance(unit[len(COLLECTOR_PREFIX):-len(".service")])
+            if parsed:
+                brokers.add(sources.broker(parsed[0]))
+    for (account, sid), (name, _) in (sources.stream_labels() or {}).items():
+        if name:
+            for broker in brokers:
+                if not symbol_names.get((broker, account, sid)):
+                    symbol_names[(broker, account, sid)] = name
+
+
 def collect(sources):
     """The whole status payload. Never raises: a failing part becomes `unknown`."""
     now = sources.now()
@@ -1670,10 +1745,14 @@ def collect(sources):
     except Exception as exc:  # noqa: BLE001
         units_error = exc
     try:
-        symbol_names = sources.symbol_names() or {}
+        symbol_names = dict(sources.symbol_names() or {})
     except Exception as exc:  # noqa: BLE001
         symbol_names = {}
         notes.append(f"symbol catalogue: {type(exc).__name__}")
+    try:
+        _fill_names_from_labels(sources, symbol_names, names)
+    except Exception as exc:  # noqa: BLE001 - a failing labels call only loses the fallback
+        notes.append(f"stream labels: {type(exc).__name__}")
 
     sections = {}
 

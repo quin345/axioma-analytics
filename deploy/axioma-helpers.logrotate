@@ -1,0 +1,12 @@
+# Audit logs of the admin app's root helpers (collector-ctl, binance-collector-ctl, autotrade-ctl).
+# Each helper opens its log per write (O_APPEND), so a rename + create is safe; no copytruncate.
+# Install: install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-helpers.logrotate /etc/logrotate.d/axioma-helpers
+/var/log/axioma/collector-ctl.log /var/log/axioma/binance-collector-ctl.log /var/log/axioma/autotrade-ctl.log {
+    weekly
+    rotate 26
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root root
+}

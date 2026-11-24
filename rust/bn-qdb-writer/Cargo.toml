@@ -1,0 +1,32 @@
+[package]
+name = "bn-qdb-writer"
+version = "0.1.0"
+edition = "2021"
+description = "MD_BINANCE (NATS JetStream) -> QuestDB ILP writer; takes the MD_BINANCE part of dataplane/qdb_writer.py"
+publish = false
+
+[[bin]]
+name = "bn-qdb-writer"
+path = "src/main.rs"
+
+[lib]
+name = "bn_qdb_writer"
+path = "src/lib.rs"
+
+[dependencies]
+async-nats = "0.53"
+tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync"] }
+futures-util = "0.3"
+bytes = "1"
+itoa = "1"
+ryu = "1"
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: correctly rounded float parsing (same doubles as orjson), required for row parity
+serde_json = { version = "1", features = ["float_roundtrip"] }
+ureq = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false

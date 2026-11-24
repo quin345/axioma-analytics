@@ -217,3 +217,49 @@ Notes:
   flag, or when the instance env exists. A new unit that fails or restarts within 15 s is rolled back (disabled,
   env and streams entry removed). `remove` is refused while the unit is active or the tick backfill reads the env.
 - The helper writes the app client id/secret into the new env files and never prints or logs them.
+
+## Binance collector control (after feat/collector-controls is merged; none of this has been run)
+
+The collectors page (`/admin/collectors`) stops, starts, removes and adds Binance collectors through a third root
+helper, `binance_collector/ops/binance_collector_ctl.py`, installed as `/usr/local/sbin/binance-collector-ctl`
+(fixed argv `list | create|stop|start|remove <SYMBOL>`, one outcome line, log
+`/var/log/axioma/binance-collector-ctl.log`, lock `/run/binance-collector-ctl.lock`). It writes
+`/etc/binance-collector/<SYMBOL>.env` from fixed content (`QUESTDB_HTTP=http://127.0.0.1:9000`, `SINK=bus`; root
+0644, no secrets) and runs `systemctl enable --now|disable [--now] binance-collector@<SYMBOL>`. It does no network
+access: the admin app checks the symbol against Binance exchangeInfo (a TRADING perpetual) first. The cTrader and
+Binance Stop/Remove routes refuse while a running autotrade bot takes its signal from that collector.
+
+```bash
+cd /root/axioma-analytics
+install -o root -g root -m 0755 binance_collector/ops/binance_collector_ctl.py /usr/local/sbin/binance-collector-ctl
+visudo -cf deploy/admin-app/sudoers.d/axioma-binance-collector-ctl
+install -o root -g root -m 0440 deploy/admin-app/sudoers.d/axioma-binance-collector-ctl /etc/sudoers.d/axioma-binance-collector-ctl
+visudo -c
+install -d -o root -g root -m 0775 /var/log/axioma        # exists already (collector-ctl); no-op then
+systemctl restart axioma-admin.service
+sudo -u axioma sudo -n /usr/local/sbin/binance-collector-ctl list                 # one JSON line, 6 rows today
+/usr/local/sbin/binance-collector-ctl create solusdt; echo "exit $?"             # expect usage error, exit 2
+sudo -u axioma /usr/local/sbin/binance-collector-ctl list; echo "exit $?"        # expect refused (not root), exit 1
+```
+
+Notes:
+- Re-install the root-owned helper after every change to the repo file.
+- SYMBOL is `[A-Z0-9]{1,16}` followed by `USDT` or `USDC` (5-20 characters); anything else is a usage error.
+- `create` refuses when the env file exists (use Start), when the unit is already running, without the unit template
+  `/etc/systemd/system/binance-collector@.service`, or above 12 collectors (env files plus loaded units). A unit that
+  fails, is in auto-restart or has restarted within 15 s is rolled back (disabled, env removed). `start` stops a unit
+  that comes up that way again. `remove` is refused unless the unit is inactive or failed and moves the env file and
+  any drop-in dir `binance-collector@<SYMBOL>.service.d` into `/root/axioma-archive/binance-collector-<SYMBOL>-<UTC>/`.
+- `/etc/binance-collector` must be a real directory owned by root and not world-writable (today 0775 root:root);
+  env files or drop-ins that are symlinks are refused, never followed.
+- No CPU drop-in is written: a symbol as busy as BTCUSDT/ETHUSDT still needs the `CPUQuota=150%` drop-in by hand
+  (docs/OPERATIONS.md section 1, step 3).
+
+## Helper audit log rotation (installed 2026-11-23)
+
+The helpers (`collector-ctl`, `binance-collector-ctl`, `autotrade-ctl`) append to `/var/log/axioma/<helper>.log`, opening the file per write, so a plain rename rotation is safe:
+
+```bash
+install -m 644 -o root -g root /root/axioma-analytics/deploy/axioma-helpers.logrotate /etc/logrotate.d/axioma-helpers
+logrotate -d /etc/logrotate.d/axioma-helpers   # dry run: no errors, three logs considered
+```

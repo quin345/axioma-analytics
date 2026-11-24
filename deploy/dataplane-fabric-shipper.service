@@ -1,14 +1,16 @@
-# fabric-shipper: durable NATS JetStream consumers (MD_BINANCE, OPS) -> Fabric SQL market.* (docs/DATA_PLATFORM.md, phase P4).
-#   cp deploy/dataplane-fabric-shipper.service /etc/systemd/system/ && systemctl daemon-reload
+# fabric-shipper: durable NATS JetStream consumers (MD_BINANCE, OPS, MD_CTRADER) -> Fabric SQL market.* (docs/DATA_PLATFORM.md, phase P4).
+#   cp deploy/dataplane-fabric-shipper.service /etc/systemd/system/ && mkdir -p /etc/systemd/system/dataplane-fabric-shipper.service.d && cp deploy/dataplane-fabric-shipper.service.d/priority.conf /etc/systemd/system/dataplane-fabric-shipper.service.d/ && systemctl daemon-reload
 #   systemctl enable --now dataplane-fabric-shipper
 #   journalctl -u dataplane-fabric-shipper -f
 # Fabric credentials: the shipper parses /root/axioma-analytics/.env itself (tools/fabric_sink/config.py); no
 # EnvironmentFile for secrets. Optional overrides (NATS_URL, SHIP_STREAMS, SHIP_INTERVAL_S, SHIP_MAX_MSGS, BATCH,
 # SHIP_RETRIES, SHIP_BACKFILL_FROM, METRICS_INTERVAL_S) go in /etc/dataplane/fabric-shipper.env.
 # A Fabric or WAN outage only delays the shipper: nothing is acked, JetStream keeps the messages (72 h) and
-# redelivers them; the primary keys of the market.* tables make the replay idempotent. The consumers must exist
-# (python -m dataplane provision). On the first start the durable (deliver ALL) works through everything the
-# streams retain, which also covers the gap after the P1 dump.
+# redelivers them; the primary keys of the market.* tables make the replay idempotent. The durable of each stream in
+# SHIP_STREAMS must exist: `python -m dataplane provision` makes it with deliver ALL (everything retained), or
+# `python -m dataplane.tools.ship_durable --stream S --start-seq N --apply` starts it after the last shipped message
+# (meta.ship_offset.last_seq + 1), which is what to use when Fabric already holds most of the retained data.
+# Default SHIP_STREAMS = every stream with a Fabric layout; deploy/dataplane-fabric-shipper.env.example is the env file.
 
 [Unit]
 Description=Data platform fabric-shipper (NATS JetStream -> Fabric SQL)

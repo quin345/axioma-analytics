@@ -2,7 +2,7 @@
 
     python -m dataplane.fabric_shipper [--backfill-from ISO]     # configuration by environment, see Config
 
-One `Consumer` per stream (default MD_BINANCE and OPS, durable `fabric_shipper`). Messages are collected for
+One `Consumer` per stream (default MD_BINANCE, OPS and MD_CTRADER, durable `fabric_shipper`). Messages are collected for
 SHIP_INTERVAL_S (default 60, decision D2) or SHIP_MAX_MSGS (flush early, below the durable's max_ack_pending
 of 500 000), turned into rows with the same builders as the qdb-writer, converted to Arrow with
 `rows.arrow.to_arrow` and bulk-copied (`cursor.bulkcopy_arrow`) into the PK rowstore tables the P1 dump
@@ -29,7 +29,7 @@ Transient Fabric errors (40197, 40613, link failures, throttling) are retried wi
 error (bad data for a column, permissions) also raises and so blocks the stream with an ERROR log every retry:
 never acking is deliberate, the alternative is silent data loss.
 
-Environment: NATS_URL, SHIP_STREAMS (default MD_BINANCE,OPS; MD_CTRADER from P5 on), SHIP_CONSUMER
+Environment: NATS_URL, SHIP_STREAMS (default MD_BINANCE,OPS,MD_CTRADER: all market data in QuestDB), SHIP_CONSUMER
 (fabric_shipper), SHIP_INTERVAL_S (60), SHIP_MAX_MSGS (100 000), BATCH (1000 messages per fetch), SHIP_RETRIES (4),
 SHIP_SCHEMA (market) / SHIP_META_SCHEMA (meta) for scratch runs, SHIP_BACKFILL_FROM, METRICS_INTERVAL_S (60).
 Fabric credentials: the repo .env, parsed in-process by tools.fabric_sink.config, never exported or logged.
@@ -92,7 +92,7 @@ CREATE TABLE {s}.ship_offset (
 @dataclass(frozen=True)
 class Config:
     nats_url: str = "nats://127.0.0.1:4222"
-    streams: tuple = ("MD_BINANCE", "OPS")
+    streams: tuple = ("MD_BINANCE", "OPS", "MD_CTRADER")
     consumer: str = "fabric_shipper"
     interval_s: float = 60.0
     max_msgs: int = 100_000
@@ -116,7 +116,7 @@ def _num(e, name, default, cast=float, minimum=0):
 
 def load_config(env=None):
     e = os.environ if env is None else env
-    streams = tuple(s.strip() for s in e.get("SHIP_STREAMS", "MD_BINANCE,OPS").split(",") if s.strip())
+    streams = tuple(s.strip() for s in e.get("SHIP_STREAMS", "MD_BINANCE,OPS,MD_CTRADER").split(",") if s.strip())
     bad = [s for s in streams if s not in STREAM_TABLES]
     if bad:
         raise SystemExit(f"SHIP_STREAMS: no Fabric layout for {bad} (known: {sorted(STREAM_TABLES)}; TR waits for P7a)")

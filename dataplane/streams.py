@@ -33,7 +33,8 @@ _ES = ConsumerSpec("es_forwarder", 60.0, 5_000, "md.ctrader.depth.>")
 
 STREAMS = {
     "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC]),
-    "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 150 * GB, [_QDB, _FABRIC]),   # 150 GB logical (~20 GB on disk, s2): BTCUSDT alone ~38 GB/day logical, keep the full 72 h
+    "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 150 * GB, []),   # since 2026-11-23 no provisioned consumer: the Rust bn-qdb-writer creates its own durable (bn_writer, deliver new); Binance is not shipped to Fabric
+      # 150 GB logical (~20 GB on disk, s2): BTCUSDT alone ~38 GB/day logical, keep the full 72 h
     "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB_OPS, _FABRIC]),
     "TR": StreamSpec("TR", ["tr.>"], 7 * DAY, 2 * GB, [_QDB, _FABRIC]),
 }
@@ -100,7 +101,9 @@ async def ensure_consumer(js, stream, cfg):
     except NotFoundError:
         await js.add_consumer(stream, cfg)
         return "created", {}
-    d = diff(cfg, info.config, _CONSUMER_FIELDS)
+    # deliver_policy is fixed when a durable is created and the server refuses to change it: a durable made at a
+    # chosen start point (tools/ship_durable.py, the shipper after a pause) is not drift, and updating it would fail
+    d = diff(cfg, info.config, tuple(f for f in _CONSUMER_FIELDS if f != "deliver_policy"))
     if not d:
         return "unchanged", {}
     await js.add_consumer(stream, cfg)     # same durable name: server updates it in place

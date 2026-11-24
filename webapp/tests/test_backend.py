@@ -754,6 +754,7 @@ class _StPlatform:
         self.fabric_error = None
         self.visibility_ms = [20, 35, 40, 60, 120]
         self.gaps = 0
+        self.lag_skips, self.lag_skipped = 0, None      # dp_gap rows of the bn-writer's lag cap (src lagskip:*)
         self.ticker_age = {"XAUUSDT": 1.0, "BTCUSDT": 0.5}
         self.partitions = {"bn_book_ticker": 20 * 3600, "bn_agg_trade": 20 * 3600, "ct_depth": 300,
                            "dp_gap": None, "bn_book_ticker_v2": 99 * 3600, "at_trade": 99 * 3600}
@@ -801,6 +802,9 @@ class _StPlatform:
         if "FROM dp_visibility" in sql:
             return [[v * 1000] for v in sorted(self.visibility_ms)]
         if "FROM dp_gap" in sql:
+            if "src LIKE 'lagskip:%'" in sql:
+                return [[self.lag_skips, self.lag_skipped]]
+            assert "src NOT LIKE 'lagskip:%'" in sql, sql
             return [[self.gaps]]
         if "FROM bn_book_ticker " in sql:
             return [[sym, self._iso(age)] for sym, age in self.ticker_age.items() if age is not None]
@@ -1474,6 +1478,41 @@ def test_status_qdb_writer_visibility_gaps_and_unreachable():
     assert all(i["data_status"] == "down" for i in pl["binance_collectors"].values())
     assert pl["qdb_retention"]["questdb retention"]["status"] == "down"
     assert len(asked) == 1, asked
+
+
+def test_status_bn_writer_optional_until_installed_then_a_unit_and_a_consumer():
+    world = _StWorld()
+    payload = status_mod.collect(world.sources())
+    assert payload["overall"] == "ok"
+    w = _st_by_name(payload["sections"]["qdb_writer"])
+    bn = w["dataplane-bn-writer.service"]
+    assert bn["status"] == "n/a" and "not installed" in bn["detail"]
+    assert w["lag skips"]["status"] == "ok" and w["lag skips"]["skips"] == 0
+    shows = [c for c in world.calls if c[1] == "show"]
+    assert any("dataplane-bn-writer.service" in c for c in shows)
+    # installed and running: a normal unit item; its durable MD_BINANCE/bn_writer is judged like qdb_writer
+    world.units["dataplane-bn-writer.service"] = _st_block("dataplane-bn-writer.service")
+    world.platform.streams["MD_BINANCE"]["consumers"]["bn_writer"] = (0, 3, 0.2)
+    pl = _pl(world)
+    assert pl["qdb_writer"]["dataplane-bn-writer.service"]["status"] == "ok"
+    assert pl["bus"]["consumer MD_BINANCE/bn_writer"]["status"] == "ok"
+    world.platform.streams["MD_BINANCE"]["consumers"]["bn_writer"] = (900_000, 0, 301)
+    assert pl and _pl(world)["bus"]["consumer MD_BINANCE/bn_writer"]["status"] == "down"
+    world.units["dataplane-bn-writer.service"] = _st_block("dataplane-bn-writer.service", active="failed", sub="failed",
+                                                            result="exit-code", code=1)
+    assert _pl(world)["qdb_writer"]["dataplane-bn-writer.service"]["status"] == "down"
+
+
+def test_status_lag_skips_warn_and_are_not_counted_as_gaps():
+    world = _StWorld()
+    world.platform.lag_skips, world.platform.lag_skipped = 2, 1_234_567
+    w = _pl(world)["qdb_writer"]
+    assert w["gaps"]["status"] == "ok"                       # the gaps query leaves src lagskip:* out
+    ls = w["lag skips"]
+    assert ls["status"] == "warn" and ls["skips"] == 2 and ls["skipped_msgs"] == 1_234_567
+    assert "2 lag-cap skip(s) in 24 h, 1,234,567 messages not written" in ls["detail"]
+    payload = status_mod.collect(world.sources())
+    assert payload["overall"] == "warn"
 
 
 def test_status_binance_collector_freshness_and_units():
@@ -3868,6 +3907,61 @@ def test_webapp_platform_mode_never_queries_kusto():
     assert fake.calls == []
 
 
+def _st_toml(tmp, name, text):
+    path = os.path.join(tmp, name)
+    with open(path, "w") as fh:
+        fh.write(text)
+    return path
+
+
+def test_status_streams_overlay_merge_semantics():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _st_toml(tmp, "repo.toml", '[[stream]]\naccount = "1"\nsymbol_id = 5\nname = "EURUSD"\n'
+                                          'retired = "2026-01-01"\n[[stream]]\naccount = "1"\nsymbol_id = 6\n'
+                                          'name = "GBPUSD"\n')
+        over = _st_toml(tmp, "over.toml", '[[stream]]\naccount = "1"\nsymbol_id = 5\nname = "EURUSD"\n'
+                                          '[[stream]]\naccount = "2"\nsymbol_id = 7\nname = "XAUUSD"\n'
+                                          'retired = "2026-11-23"\n')
+        missing = os.path.join(tmp, "none.toml")
+        bad = _st_toml(tmp, "bad.toml", "[[stream\n")
+        assert status_mod.retired_streams(repo, missing) == {("1", "5"): "2026-01-01"}
+        assert status_mod.retired_streams(repo, over) == {("2", "7"): "2026-11-23"}   # overlay replaces the repo entry
+        assert status_mod.retired_streams(repo, bad) == {("1", "5"): "2026-01-01"}    # a bad overlay loses only itself
+        assert status_mod.retired_streams(bad, over) == {("2", "7"): "2026-11-23"}
+        assert status_mod.retired_streams(missing, missing) == {} and status_mod.retired_streams(bad, bad) == {}
+        labels = status_mod.stream_labels(repo, over)
+        assert labels[("1", "6")] == ("GBPUSD", None) and labels[("2", "7")] == ("XAUUSD", "2026-11-23")
+
+
+def test_status_collector_named_only_by_the_overlay_gets_a_data_status():
+    import tempfile
+    world = _StWorld()
+    inst = "ctrader-collector@icmarketssc-21643149-GBPUSD.service"
+    world.units[inst] = _st_block(inst)
+    world.list_units.append(inst)
+    world.wants.append(inst)
+    world.kusto_rows.append({"broker": "icmarketssc", "ctidTraderAccountId": "21643149", "symbolId": "77",
+                             "rows_15m": 5, "last_event": "2026-11-18T11:59:59.5+00:00",
+                             "last_ingested": "2026-11-18T12:00:00.1+00:00"})
+    with tempfile.TemporaryDirectory() as tmp:
+        over = _st_toml(tmp, "over.toml", '[[stream]]\naccount = "21643149"\nsymbol_id = 77\nname = "GBPUSD"\n')
+        plain = status_mod.collect(dataclasses.replace(world.sources(), retired=lambda: {}))
+        src = dataclasses.replace(world.sources(), stream_labels=lambda: status_mod.stream_labels(over, over))
+        payload = status_mod.collect(src)
+        broken = status_mod.collect(dataclasses.replace(world.sources(), stream_labels=lambda: 1 / 0))
+
+    def coll(p):
+        return _st_by_name(p["sections"]["collectors"])["icmarketssc-21643149-GBPUSD"]
+    assert coll(plain)["data_status"] == "unknown" and "catalogue" in coll(plain)["detail"]
+    got = coll(payload)
+    assert got["symbolId"] == "77" and got["data_status"] != "unknown", got
+    named = {s["symbolId"]: s for s in payload["sections"]["kql"]["streams"]}
+    assert named["77"]["symbol"] == "GBPUSD"
+    assert named["41"]["symbol"] == "XAUUSD"                       # the catalogue stays authoritative
+    assert coll(broken)["data_status"] == "unknown"                # a failing labels call only loses the fallback
+
+
 def test_status_streams_from_questdb_and_retired_streams_are_na():
     world = _StWorld()
     rows = [["icmarketssc", "48449283", "41", "2026-11-18T11:59:59.500000Z", "2026-11-18T11:59:59.630000Z", 2300],
@@ -3883,5 +3977,5 @@ def test_status_streams_from_questdb_and_retired_streams_are_na():
     by = {(s["account"], s["symbolId"]): s for s in sec["streams"]}
     assert by[("48449283", "41")]["ingestion_lag_s"] == 0.13 and by[("48449283", "41")]["rows_15m"] == 2300
     assert by[("48664595", "10026")]["status"] == "n/a" and "retired 2026-11-23" in by[("48664595", "10026")]["detail"]
-    assert status_mod.retired_streams()[("48664595", "41")] == "2026-11-23"      # the repo file
-    assert status_mod.retired_streams("/no/such/file") == {}
+    assert status_mod.retired_streams(local="/no/such/overlay")[("48664595", "41")] == "2026-11-23"  # the repo file
+    assert status_mod.retired_streams("/no/such/file", local="/no/such/overlay") == {}
