@@ -1,7 +1,10 @@
 # AXIOMA Analytics
 
-Market microstructure analytics: a Flask API over the Fabric Kusto order-book
-feed, a React analytics terminal, and a product landing page (public; the rest is behind the pilot login).
+Market microstructure analytics: a Flask API over the order-book feeds (cTrader depth and Binance USD-M
+futures, collected through a NATS bus into QuestDB with Fabric as the permanent store), a React analytics
+terminal, an admin app, the cTrader demo autotraders, and a product landing page (public; the rest is behind
+the pilot login). What runs where is in [docs/SYSTEM_MAP.md](docs/SYSTEM_MAP.md); how to operate it is in
+[docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Repository layout
 
@@ -9,17 +12,25 @@ feed, a React analytics terminal, and a product landing page (public; the rest i
 .
 ├── run.py              # Local dev launcher (Flask's built-in server)
 ├── gunicorn.conf.py    # Production server settings (gunicorn on 127.0.0.1:8000)
-├── deploy/axioma.service  # reference systemd unit; adjust User, paths and EnvironmentFile to the host
+├── deploy/             # systemd units and drop-ins, cron files, logrotate, NATS container script, admin app install notes
+│                       #   (axioma.service is a reference unit: adjust User, paths and EnvironmentFile to the host)
+├── dataplane/          # NATS JetStream bus tooling: streams, Python qdb-writer (OPS stream), fabric-shipper, QuestDB retention
+├── rust/               # bn-collector, ct-collector (production collectors), bn-qdb-writer (binary of bn-writer and ct-writer)
+├── binance_collector/  # Python Binance collector, kept for rollback; ops/binance_collector_ctl.py (root helper)
+├── ctrader_collector/  # Python cTrader collector, kept for rollback; ops/collector_ctl.py (root helper)
+├── ctrader_autotrade/  # cTrader demo autotrader (config.<name>.toml per instance); ops/autotrade_ctl.py (root helper)
+├── admin_app/          # admin app (admin.axiomanalytics.info): cTrader ID login, collectors, bots, deploy, status
+├── tools/              # fabric_sink, trade_warehouse, ctrader_backfill
 ├── webapp/             # Flask backend: API, page serving, cron jobs
 │   ├── app.py          #   routes (pages + /api/*)
 │   ├── config.py       #   environment-driven Config
 │   ├── analytics.py    #   pure analytics (VAP, order flow, volatility, ...)
-│   ├── queries.py      #   KQL builders
-│   ├── kusto_client.py #   Fabric Kusto reader
-│   ├── depth_source.py #   cTrader ct_depth from QuestDB / Fabric (WEBAPP_RAW_SOURCE)
-│   ├── binance_source.py # Binance USD-M venue: QuestDB bn_* (23 h) + Fabric market.bn_* history
+│   ├── queries.py      #   KQL builders (legacy Kusto path, only with WEBAPP_RAW_SOURCE=kusto or questdb)
+│   ├── kusto_client.py #   Kusto reader (legacy; no new rows are written to Kusto)
+│   ├── depth_source.py #   cTrader ct_depth from QuestDB (47 h) / Fabric market.ct_depth (WEBAPP_RAW_SOURCE)
+│   ├── binance_source.py # Binance USD-M venue: QuestDB bn_* (47 h) + Fabric market.bn_* history
 │   ├── db.py           #   local SQLite record store (webapp/data/, untracked)
-│   ├── build_vap.py    #   5-minute volume-at-price job (cron/systemd)
+│   ├── build_vap.py    #   volume-at-price job (reads Kusto; no cron entry on this host, see docs/volume-at-price.md)
 │   ├── export_vap_run.py / sql_mirror.py  # daily Fabric SQL mirror
 │   ├── export_flat.py  #   5-minute research table `metrics_5m` in axioma.db (docs/flat-export.md)
 │   ├── snapshot_symbols.py
@@ -31,6 +42,10 @@ feed, a React analytics terminal, and a product landing page (public; the rest i
 ├── landing/            # React + Vite product landing page -> served at /
 ├── research/           # Quant research pipeline over webapp/data/axioma.db (research/README.md)
 └── docs/
+    ├── SYSTEM_MAP.md   # what runs where (current state); CHANGELOG.md is the history
+    ├── OPERATIONS.md   # runbook: collectors, bots, tokens
+    ├── EXECUTION_PLAYBOOK.md
+    ├── DATA_PLATFORM.md
     ├── volume-at-price.md
     ├── flat-export.md
     └── system-status.md
@@ -63,12 +78,15 @@ requests redirect to `/login?next=<path>`; `/api/*` answers 401.
 
 ## Binance venue
 
-The Binance USD-M futures the collector records (`binance_collector/`) are a second venue in the terminal,
-next to the cTrader order-book feed. `webapp/binance_source.py` serves them.
+The Binance USD-M futures the collector records (Rust `rust/bn-collector`; the Python `binance_collector/` is kept
+for rollback) are a second venue in the terminal, next to the cTrader order-book feed. `webapp/binance_source.py`
+serves them.
 
 - **Identity.** Broker `binance`, account `usdm`, symbol id = the exchange symbol: `BTCUSDT`, `ETHUSDT`,
-  `XAUUSDT`, `XAUTUSDT` (collected) and `XAGUSDT`, `PAXGUSDT` (stopped 2026-11-21, listed as
-  `... (historical)`). The list is `binance_source.SYMBOLS` (a whitelist: it is the only way a symbol
+  `XAUUSDT` are collected (one `binance-collector@<SYMBOL>` unit each, managed from the admin app's
+  `/admin/collectors`). `XAUTUSDT`, `XAGUSDT` and `PAXGUSDT` are no longer collected; `XAGUSDT` and `PAXGUSDT` are listed
+  as `... (historical)`. A collected symbol that is not in the list below (SOLUSDT today) is stored but not served
+  by the webapp. The list is `binance_source.SYMBOLS` (a whitelist: it is the only way a symbol
   reaches SQL). `/api/symbols` appends them after the cTrader triples (with `venue`, `venueLabel`,
   `historical`, `pair`); `/api/asset-classes` counts them. Every per-instrument route takes them as
   `?symbol=BTCUSDT&account=usdm`.
@@ -79,7 +97,8 @@ next to the cTrader order-book feed. `webapp/binance_source.py` serves them.
   tick-rule proxy) and volume-at-price (traded quantity per trade price, computed on request and never
   written to `vap_run`); `bn_mark_price` -> funding on the comparison. An "event" on this venue is a
   book-ticker update. `rel_vwap_spread` is null (no VWAP on Binance).
-- **Routing.** QuestDB (`QUESTDB_URL`, default `http://127.0.0.1:9000`) holds 23 h. A window is split at
+- **Routing.** QuestDB (`QUESTDB_URL`, default `http://127.0.0.1:9000`) holds 47 h (hourly partitions, TTL 47 hours;
+  the retention backstop keeps the oldest row under 48 h). A window is split at
   the symbol's oldest QuestDB row (ceiled to the hour): the older part is read from Fabric
   `market.bn_*` (same credentials as the status page: `.env`, or for the service user
   `FABRIC_SERVER`/`FABRIC_DATABASE` from `axioma.service.d/fabric.conf` plus the `AZURE_*` values).
@@ -92,8 +111,10 @@ next to the cTrader order-book feed. `webapp/binance_source.py` serves them.
   an N/A state. No store answering at all: 503.
 - **Comparison.** `GET /api/compare?symbol=..&account=..&minutes=..` (either side of a pair:
   `BTCUSDT` / `BTCUSD` 10026 and `XAUUSDT` / `XAUUSD` 41, both `icmarketssc` 48664595,
-  `binance_source.PAIRS`). The window is the cTrader instrument's lookback through the current cTrader
-  source path (`_series_rows`: Kusto, or QuestDB `ct_depth` with `WEBAPP_RAW_SOURCE=questdb`); the
+  `binance_source.PAIRS`; account 48664595 is no longer collected, so its cTrader side has no rows newer than the
+  2026-11-23 cutover). The window is the cTrader instrument's lookback through the current cTrader
+  source path (`_series_rows`: with `WEBAPP_RAW_SOURCE=platform`, production, QuestDB `ct_depth` then Fabric
+  `market.ct_depth`); the
   Binance side is read over exactly that range. Returns both mids per 10 s bucket, `basis_bp =
   (binance_mid / ctrader_mid - 1) * 10000` with a summary (n, last, mean, median, min, max, std) and
   the `bn_mark_price` row at the window end (funding rate, next funding, mark premium). An unpaired
@@ -109,7 +130,8 @@ admin app's proxy call: from 127.0.0.1, no `X-Forwarded-For`, header
 polls `/admin/api/status` (which proxies it) every 15 s; the server collects at most once per 10 s per gunicorn
 worker and never answers 500 (a failing check becomes `unknown`). The
 collection is `webapp/status.py`; permissions and operations are in
-`docs/system-status.md`. There are no start/stop buttons.
+`docs/system-status.md`. The status page has no start/stop buttons; other admin pages do
+(see [Admin app](#admin-app)).
 
 ```text
 { checked_at, overall: ok|warn|down, notes: [...],
@@ -123,7 +145,7 @@ collection is `webapp/status.py`; permissions and operations are in
                     slot_s, kill_file, pause_file, run_id, run_mode, is_live, last_decision,
                     last_decision_age_s, last_decision_value, last_slot_end, open_positions,
                     last_data_event: {kind, at, age_s, symbolId, summary} | null, log_age_s} ],
-    kql:         {name, status, detail, database, table, latency_s, error?,
+    kql:         {name (the depth-stream store: QuestDB `ct_depth` in production), status, detail, database, table, latency_s, error?,
                   streams: [ {name, status, detail, broker, account, symbolId, symbol, rows_15m,
                               last_event, last_event_age_s, ingestion_lag_s, collector} ]},
     cron:        {name, status, detail, service: {cron.service unit},
@@ -135,7 +157,7 @@ collection is `webapp/status.py`; permissions and operations are in
     app:         [ axioma.service, nginx.service, cron.service (unit fields), {name: "record store"} ],
     bus:                [ {name: "nats" | "stream <S>" | "consumer <S>/<C>", status, detail, msgs, bytes,
                            max_bytes, fill, oldest_age_s, pending, ack_pending, ack_floor_age_s} ],
-    qdb_writer:         [ dataplane-qdb-writer.service, {name: "visibility", p50_ms, p99_ms, probes},
+    qdb_writer:         [ dataplane-qdb-writer.service, dataplane-bn-writer.service, {name: "visibility", p50_ms, p99_ms, probes},
                           {name: "gaps", gaps} ],
     binance_collectors: [ {name (symbol), status, detail, unit_status, data_status, last_row_age_s} ],
     fabric_shipper:     [ dataplane-fabric-shipper.service, {name: "ship offset (MD_BINANCE)", updated_age_s, offsets} ],
@@ -155,7 +177,7 @@ Rules (constants at the top of `webapp/status.py`):
 | systemd unit | `active`/`running` | `activating`/`reloading`, started < 60 s ago, or `NRestarts` > 0 and started < 10 min ago (flapping), or `active` but not `running` | `inactive`/`failed` (including enabled but not running), not installed |
 | | | collector env file present but unit not enabled | (disabled and stopped: `n/a`) |
 | depth stream (per collector) | last event < 60 s | 60 s - 30 min ("idle / market closed?"); silent inside the gold/silver daily break or weekend (Fri 20:55 - Sun 23:10 UTC, daily 20:55-23:10 UTC) | silent > 30 min outside those windows; collector active but no row in 24 h |
-| KQL | query < 5 s | query >= 5 s | error or 10 s timeout (error class only) |
+| depth-stream store (`kql` section) | query < 5 s | query >= 5 s | error or 10 s timeout (error class only) |
 | cron job `metrics_5m` (every 5 min) | table written <= 10 min ago | 10-20 min | > 20 min, table empty/missing, or `cron.service` not active |
 | cron job `metrics_1m` (every minute) | <= 3 min | 3-10 min | > 10 min, or as above |
 | | | | job not in cron: `n/a` |
@@ -169,12 +191,12 @@ Data platform checks (docs/DATA_PLATFORM.md section 3.6; constants in the "Data 
 | --- | --- | --- | --- |
 | bus (`nats`) | monitor `/healthz` ok | | monitor unreachable or unhealthy |
 | bus stream | < 50 % of `max_bytes` | 50-80 % | >= 80 % (oldest events are being discarded); never used: `n/a` |
-| bus consumer (`qdb_writer`, `fabric_shipper`, `es_forwarder`) | nothing pending, or ack floor moved < 1 min (writer) / 15 min (others) ago | 1-5 min / 15 min-2 h | >= 5 min / 2 h; a consumer that never acked is judged by the stream's oldest message |
-| qdb-writer `visibility` | p99 < 500 ms over 15 min | p99 >= 500 ms, or no probes | p99 >= 5 s, QuestDB unreachable |
+| bus consumer (`qdb_writer`, `bn_writer`, `fabric_shipper`; `ct_writer` is not checked yet, `status.py:124`) | nothing pending, or ack floor moved < 1 min (writer) / 15 min (others) ago | 1-5 min / 15 min-2 h | >= 5 min / 2 h; a consumer that never acked is judged by the stream's oldest message |
+| qdb-writer `visibility` (Python writer, OPS only now) | p99 < 500 ms over 15 min | p99 >= 500 ms, or no probes | p99 >= 5 s, QuestDB unreachable |
 | qdb-writer `gaps` | none confirmed in 24 h | | any (`dp_gap`) |
-| `binance-collector@<SYM>` | unit ok and newest `bn_book_ticker` row < 30 s | 30-120 s | >= 120 s or no row in 30 min |
+| `binance-collector@<SYM>` (Rust `bn-collector`) | unit ok and newest `bn_book_ticker` row < 30 s | 30-120 s | >= 120 s or no row in 30 min |
 | fabric-shipper `ship offset` | `meta.ship_offset` updated < 5 min ago | 5 min-2 h | >= 2 h |
-| QuestDB retention (per table) | oldest partition <= 48 h | > 48 h once `RETENTION_ENFORCED` (after P9) | `n/a` until then |
+| QuestDB retention (per table) | oldest partition <= 48 h | > 48 h (`RETENTION_ENFORCED = True`) | |
 | Fabric `last shipped event` | newest shipped event < 15 min old | 15 min-2 h | >= 2 h |
 
 The Fabric checks read `meta.ship_offset` over one short-lived connection (12 s timeout, cached
@@ -192,11 +214,54 @@ read-only SQLite reads and file stats. The response never carries env-file
 contents, unit command lines, secrets or full cron commands (cron commands are
 reduced to script and options, e.g. `export_flat.py --timeframe 1m --recent 5`).
 
+## Data path
+
+```text
+cTrader Open API  -> ctrader-collector@<broker>-<account>-<SYMBOL>  (Rust ct-collector)  -> NATS MD_CTRADER ->
+Binance USD-M WS  -> binance-collector@<SYMBOL>                      (Rust bn-collector)  -> NATS MD_BINANCE ->
+    dataplane-ct-writer / dataplane-bn-writer (Rust bn-qdb-writer) -> QuestDB ct_depth ct_spot / bn_*   (TTL 47 h)
+    dataplane-qdb-writer (Python; OPS stream only)                 -> QuestDB bn_collector_event, dp_writer_event
+    dataplane-fabric-shipper (Python)                               -> Fabric SQL market.* (permanent store)
+QuestDB ct_depth --export_flat cron (1m, 5m, 15m, 30m, 1h)          -> SQLite webapp/data/axioma.db metrics_* and Fabric bars.*
+```
+
+- **Collectors** are one systemd instance per stream, started by the templates `ctrader-collector@.service` and
+  `binance-collector@.service`. The Rust binaries (`/usr/local/bin/ct-collector`, `/usr/local/bin/bn-collector`) are
+  selected by the template drop-in `rust.conf` (`deploy/ctrader-collector-rust.conf`,
+  `deploy/binance-collector-rust.conf`); the Python collectors in `ctrader_collector/` and `binance_collector/` stay
+  in the repo only for rollback (delete `rust.conf`, `systemctl daemon-reload`, restart). Both collectors need
+  `SINK=bus` in their env file (`/etc/ctrader-collector/<instance>.env`, `/etc/binance-collector/<SYMBOL>.env`).
+- **Bus.** NATS JetStream in a docker container (`deploy/nats/run.sh`, config `deploy/nats/nats-server.conf`, client port
+  127.0.0.1:4222, monitor 127.0.0.1:8222). Streams are defined in `dataplane/streams.py` (`python -m dataplane
+  provision | status`).
+- **QuestDB** (docker, 127.0.0.1:9000) is the hot store: hourly partitions, `TTL 47 HOURS`, plus the 10-minute backstop
+  `dataplane-qdb-retention.timer` (`dataplane/p9.py`: `QDB_RETENTION_HOURS = 48`, `TTL_H = 47`). Anything older is read
+  from Fabric.
+- **Fabric** (SQL database, schemas `market`, `bars`, `trading`, `archive`) is the permanent store, written by
+  `dataplane-fabric-shipper` and the export and trade-warehouse crons.
+- **Eventhouse / Kusto** receives no new rows since 2026-11-23 and the Event Hub forwarder
+  (`dataplane/es_forwarder.py`, unit file `deploy/dataplane-es-forwarder.service`) is not installed. The history is in
+  Fabric `market.ct_depth`. The owner plans to retire the Eventhouse once nothing reads it; the remaining readers are
+  listed in `docs/SYSTEM_MAP.md` (open decisions).
+
+## Admin app
+
+`admin_app/` (gunicorn on 127.0.0.1:8100, unit `axioma-admin`, nginx host `admin.axiomanalytics.info`, its own login;
+install notes `deploy/admin-app/INSTALL.md`). Pages: `/admin/` (cTrader ID login and account tokens),
+`/admin/status`, `/admin/collectors` (add, stop, start and remove cTrader and Binance collectors),
+`/admin/instances` (pause, resume, start, stop, flatten, delete the bots), `/admin/catalog`, `/admin/deploy`
+(deploy a catalog strategy as a bot), `/admin/research`. The app runs as the unprivileged `axioma` user and changes
+the system only through three fixed-argument root helpers called with `sudo` (sudoers in `deploy/admin-app/sudoers.d/`):
+`/usr/local/sbin/autotrade-ctl`, `/usr/local/sbin/collector-ctl` and `/usr/local/sbin/binance-collector-ctl`
+(sources `ctrader_autotrade/ops/autotrade_ctl.py`, `ctrader_collector/ops/collector_ctl.py`,
+`binance_collector/ops/binance_collector_ctl.py`; audit logs `/var/log/axioma/<helper>.log`). The installed copy of a helper
+is a copy: install it again after changing the repo file.
+
 ## Configuration (`.env`)
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `KUSTO_CLUSTER_URI`, `KUSTO_DATABASE`, `KUSTO_TABLE` | yes | Order-book feed source |
+| `KUSTO_CLUSTER_URI`, `KUSTO_DATABASE`, `KUSTO_TABLE` | yes | Legacy Kusto order-book source. Still required by `config.load_config` (`webapp/config.py:107`), but with `WEBAPP_RAW_SOURCE=platform` it is not queried; `build_vap.py` and `export_vap_run.py` still read it. Kusto holds history only and is to be retired by the owner once nothing reads it |
 | `PRICE_SCALE` | yes | Integer price -> decimal divisor |
 | `TERMINAL_DIST` | yes | Path to `terminal/dist` (legacy name `FRONTEND_DIST` still accepted) |
 | `LANDING_DIST` | no | Path to `landing/dist` (defaults to `<repo>/landing/dist`) |
@@ -208,7 +273,7 @@ reduced to script and options, e.g. `export_flat.py --timeframe 1m --recent 5`).
 | `MAINTENANCE_MODE` | no | `1` swaps `/terminal/` for the holding page |
 | `DB_PATH`, `VAP_*`, `CACHE_REFRESH_MINUTES` | no | Record store and VAP job tuning, see `docs/volume-at-price.md` |
 | `SQL_SERVER`, `SQL_DATABASE`, `SQL_SCHEMA`, `SQL_TABLE` | no | Fabric SQL mirror |
-| `WEBAPP_RAW_SOURCE` | no | `questdb` serves cTrader series / tick gaps from QuestDB `ct_depth` within 23 h (default `kusto`) |
+| `WEBAPP_RAW_SOURCE` | no | `platform` (production, set in `deploy/axioma.service.d/raw-source.conf`): every cTrader read from QuestDB `ct_depth` (47 h) and Fabric `market.ct_depth`, Kusto is never queried. `questdb`: series / tick gaps from QuestDB within 47 h, older or failing reads fall back to Kusto. Default `kusto` (legacy: Kusto no longer receives new rows) |
 | `QUESTDB_URL` | no | QuestDB HTTP endpoint for `ct_depth` and the Binance venue (default `http://127.0.0.1:9000`) |
 | `WEBAPP_BINANCE` | no | `0` removes the Binance venue (default on; see [Binance venue](#binance-venue)) |
 | `WEBAPP_BINANCE_FABRIC` | no | `0` keeps the Binance venue to QuestDB (no Fabric history) |
@@ -240,13 +305,20 @@ venv/bin/python3 run.py --host 127.0.0.1 --port 8000
 
 nginx terminates TLS for `axiomanalytics.info`, `www.` and `app.` and proxies
 everything to gunicorn on `127.0.0.1:8000`, run by the `axioma` systemd unit
-(`deploy/axioma.service`). Server tuning is in `gunicorn.conf.py`
-(`GUNICORN_WORKERS`, `GUNICORN_THREADS` and `GUNICORN_BIND` override it).
+(`deploy/axioma.service` is the reference; the installed unit runs as user `axioma` from `/root/axioma-analytics`).
+Server tuning is in `gunicorn.conf.py`
+(`GUNICORN_WORKERS`, `GUNICORN_THREADS` and `GUNICORN_BIND` override it). The admin app is a separate unit
+(`axioma-admin`, `deploy/admin-app/axioma-admin.service`).
+
+Production runs from the main checkout `/root/axioma-analytics` (units, cron files and the webapp point there): a
+change takes effect only after it is merged into `main` and the service restarted. The other units are listed in
+`docs/SYSTEM_MAP.md`; the runbook for adding collectors, stopping bots and tokens is `docs/OPERATIONS.md`.
 
 ```bash
 venv/bin/pip install -r requirements.txt            # once
 (cd landing && pnpm build) && (cd terminal && pnpm build)
 sudo systemctl restart axioma                        # or: reload, for a graceful worker swap
+sudo systemctl restart axioma-admin                  # after an admin_app/ change
 journalctl -u axioma -f                              # access and error logs
 ```
 
