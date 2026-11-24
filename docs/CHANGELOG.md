@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-24
 
+### MD_BINANCE stream cap raised to 200 GiB (NATS file store 240 GB)
+- The `MD_BINANCE` stream had reached its 150 GiB cap (161.1 GB) and was discarding the oldest messages (about 56 h retained, not the 72 h in the docs). Raised `max_bytes` to 200 GiB via a JetStream update (messages and consumers kept; `bn_writer` 0 pending). That needed `max_file_store` 200 GB → 240 GB (reservation 213 GiB) in `deploy/nats/nats-server.conf` (also `/etc/nats/`), so the NATS container was restarted once (collectors and writers reconnected; `write_errors` 0).
+
 ### cTrader moved to the Rust writer and collector (deployed)
 - **Writer:** `dataplane-ct-writer` (Rust, `bn-qdb-writer` with `WRITE_CTRADER=1`, durable `MD_CTRADER/ct_writer`, deliver new, no lag cap) started 00:14:41 UTC and writes `ct_depth`/`ct_spot`. `/etc/dataplane/qdb-writer.env`: `WRITER_EXCLUDE_STREAMS=MD_BINANCE,MD_CTRADER` (old file kept as `.bak-ctcutover`), `dataplane-qdb-writer` restarted 00:14:58 and now consumes OPS only. Its `MD_CTRADER/qdb_writer` durable is idle, not deleted. `/usr/local/bin/bn-qdb-writer` replaced; the running Binance writer keeps its old binary until its next restart.
 - **Collector:** `/usr/local/bin/ct-collector` installed. Canary `ctrader-collector@icmarketssc-48449283-EURUSD` (own drop-in `rust.conf`) restarted 00:15:15 UTC; then the template drop-in `/etc/systemd/system/ctrader-collector@.service.d/rust.conf` and restarts of `icmarketssc-48449283-XAUUSD`, `icmarketssc-21643149-GBPUSD`, `acgmarkets-49208255-{NAS100,US500,USOIL}.pro` at 00:17 UTC. All six run `impl: rust`, depth/spot acked, `depth_dropped` 0, no rejects. Every instance had `SINK=bus`.
