@@ -54,7 +54,8 @@ def test_every_retention_table_has_a_rule_and_a_writer():
     assert p9.writer_of("at_bar") == ("lock", p9.TW_LOCK)
     assert p9.writer_of("bn_book_ticker") == ("unit", p9.BN_WRITER_UNIT)
     assert p9.writer_of("bn_collector_event") == ("unit", p9.WRITER_UNIT)
-    assert p9.writer_of("ct_depth") == ("unit", p9.WRITER_UNIT)
+    assert p9.writer_of("ct_depth") == ("unit", p9.CT_WRITER_UNIT)
+    assert p9.writer_of("ct_spot") == ("unit", "dataplane-ct-writer.service")
 
 
 def test_held_lock_is_exclusive(tmp_path):
