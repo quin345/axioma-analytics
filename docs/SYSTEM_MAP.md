@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-24 07:15 UTC
+Last updated: 2026-11-24 07:20 UTC
 
 ---
 
@@ -170,6 +170,7 @@ Keep/drop rule and minimum sample: `docs/EXECUTION_PLAYBOOK.md` §B. Weekly verd
 - A cTrader symbol id is per broker and account: a stream name is only valid for its own (broker, account, symbol_id). The host overlay `/etc/axioma/ctrader_streams.local.toml` has no `broker` keys yet (8 entries, migration pending; evidence for every entry: collector env `broker=` and the `ct_depth` broker column). It also retires 48449283/114 BTCUSD (2026-11-23), which the repo file does not.
 - The collected feed is account 48449283 (live host) since 2026-11-23; the bots trade DEMO 48664595. Both carry the same quotes: 10 s bucket mids differ by mean +0.002 bp (XAUUSD) / +0.006 bp (BTCUSD), sd 0.28 / 0.57 bp, identical median spreads (0.252 / 0.824 bp); the demo feed is a throttled copy with about half the depth events (one per ~0.37 s vs ~0.17 s).
 - The bot's Binance 1m bars (10 s mids) reproduce the factory's archive-kline reversal_1m almost exactly (z corr ≥ 0.9998) but not range_reversal_60m (z corr 0.84 XAUUSDT, 0.98–0.99 BTC/ETH: bucket mids span ~70 % of the trade high-low); XAUUSDT-rng60-rev1 entries agree on 2 of 3 bars (`docs/STRATEGY_ARTIFACTS.md`).
+- A take-profit at 2 x the stop distance lowers net per trade on the BTCUSD / XAUUSD / ETHUSD bot templates (-0.18 to -0.36 bp/trade, validation and test; ETHUSD not significant); US500 untested (no history). `research/output/tp2r_backtest.md`.
 
 ## 10. Where to look
 

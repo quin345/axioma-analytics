@@ -153,6 +153,32 @@ class TestBacktest(unittest.TestCase):
         self.assertEqual(tr["reason"].iloc[0], "stop")
         self.assertAlmostEqual(tr["gross_bp"].iloc[0], -40.0, places=6)
 
+    def test_take_profit(self):
+        # fallback stop 60 bp (< 6 vol bars): 2R TP = 120 bp above a 100 entry = 101.2
+        z = np.array([2, 0, 0, 0, 0], float)
+        px = np.array([100, 100.5, 100.5, 100.5, 100.5], float)
+        hi = np.array([100, 101.3, 100.5, 100.5, 100.5], float)
+        F = _frame(z, px, hi=hi)
+        base = BT.simulate(F, _spec(hold=3), self.pa(F), 1.0)
+        self.assertEqual(list(base["reason"]), ["time"])               # default: no take-profit, as registered
+        tr = BT.simulate(F, _spec(hold=3), self.pa(F), 1.0, tp_r=2.0)
+        self.assertEqual(list(tr["reason"]), ["take_profit"])
+        self.assertEqual(int(tr["exit_i"].iloc[0]), 1)
+        self.assertAlmostEqual(tr["gross_bp"].iloc[0], 120.0, places=6)
+        cl = BT.simulate(F, _spec(hold=3), self.pa(F), 1.0, tp_r=2.0, tp_mode="close")
+        self.assertEqual(list(cl["reason"]), ["time"])                 # the close never reaches 101.2
+        # one bar touching both the stop (99.4) and the TP: stop first by default, TP with tp_first
+        F2 = _frame(z, px, hi=hi, lo=np.array([100, 99.0, 100.5, 100.5, 100.5], float))
+        a = BT.simulate(F2, _spec(hold=3), self.pa(F2), 1.0, tp_r=2.0)
+        b = BT.simulate(F2, _spec(hold=3), self.pa(F2), 1.0, tp_r=2.0, tp_first=True)
+        self.assertEqual((a["reason"].iloc[0], b["reason"].iloc[0]), ("stop", "take_profit"))
+        self.assertEqual(a.attrs["tp_stop_same_bar"], 1)
+        # short side: TP below
+        F3 = _frame(-z, 200 - px, lo=200 - hi)
+        tr3 = BT.simulate(F3, _spec(hold=3), self.pa(F3), 1.0, tp_r=2.0)
+        self.assertEqual(list(tr3["reason"]), ["take_profit"])
+        self.assertAlmostEqual(tr3["gross_bp"].iloc[0], 120.0, places=6)
+
     def test_confirm_and_size(self):
         F = _frame(np.array([2, 0, 2, 0], float), np.array([100, 101, 100, 101], float))
         F["z_confirm"] = [1.0, 0, -1.0, 0]
