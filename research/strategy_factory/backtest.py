@@ -60,8 +60,22 @@ def _fin(x, alt):
     return x if np.isfinite(x) else alt
 
 
-def simulate(F, sp, pa, entry_z):
-    """Trades (one row per round trip) for one contiguous segment frame F (with z columns) and path arrays pa."""
+TP_MODES = ("hilo", "through", "close")
+
+
+def simulate(F, sp, pa, entry_z, tp_r=None, tp_mode="hilo", tp_first=False):
+    """Trades (one row per round trip) for one contiguous segment frame F (with z columns) and path arrays pa.
+
+    Optional take-profit (research only; not a registered rule, default off = the registered simulation):
+    tp_r: exit at entry +/- tp_r x the stop distance (the same distance the stop uses), reason "take_profit".
+    tp_mode: "hilo"     touched by the bar high / low, filled at the TP price (as the stop);
+             "through"  the bar must pass the TP by half the spread (fill haircut);
+             "close"    checked on the bar close only, exit at the close.
+    tp_first: when the stop and the TP are both touched in one bar, take the TP (optimistic bound); default the stop.
+    The number of such bars is returned in trades.attrs["tp_stop_same_bar"].
+    """
+    if tp_mode not in TP_MODES:
+        raise ValueError("tp_mode " + str(tp_mode))
     zd = F["z_dir"].to_numpy(float)
     zc, zf, zs = (F[c].to_numpy(float) for c in ("z_confirm", "z_filter", "z_size"))
     has_c, has_f, has_s = ("confirm" in sp["roles"]), ("filter" in sp["roles"]), ("size" in sp["roles"])
@@ -71,7 +85,19 @@ def simulate(F, sp, pa, entry_z):
     hold = int(sp["hold_bars"])
     days = pd.to_datetime(F["day"]).to_numpy()
     rows = []
-    st = dict(pos=0, e_i=0, e_px=0.0, e_sp=0.0, stop=0.0, size=1.0, exit_at=0)
+    st = dict(pos=0, e_i=0, e_px=0.0, e_sp=0.0, stop=0.0, tp=float("nan"), size=1.0, exit_at=0)
+    same_bar = 0
+
+    def tp_touch(i):
+        """TP fill price if the TP is reached on bar i (high / low modes), else None."""
+        if tp_r is None or st["pos"] == 0 or tp_mode == "close":
+            return None
+        h = 0.0
+        if tp_mode == "through":
+            h = pa["spread_bp"] / 2e4 if pa["proxy"] else _fin(spr[i], st["e_sp"]) / 2
+        if st["pos"] > 0:
+            return st["tp"] if np.isfinite(hi[i]) and hi[i] >= st["tp"] * (1 + h) else None
+        return st["tp"] if np.isfinite(lo[i]) and lo[i] <= st["tp"] * (1 - h) else None
 
     def close(i, price, reason, sp_out):
         g = st["pos"] * (price / st["e_px"] - 1.0) * 1e4
@@ -82,9 +108,14 @@ def simulate(F, sp, pa, entry_z):
     last_ok = -1
     for i in range(len(zd)):
         pos = st["pos"]
-        if pos > 0 and np.isfinite(lo[i]) and lo[i] <= st["stop"]:
-            close(i, st["stop"], "stop", _fin(spr[i], st["e_sp"]))
-        elif pos < 0 and np.isfinite(hi[i]) and hi[i] >= st["stop"]:
+        stop_hit = ((pos > 0 and np.isfinite(lo[i]) and lo[i] <= st["stop"])
+                    or (pos < 0 and np.isfinite(hi[i]) and hi[i] >= st["stop"]))
+        tp_px = tp_touch(i)
+        if stop_hit and tp_px is not None:
+            same_bar += 1
+        if tp_px is not None and (tp_first or not stop_hit):
+            close(i, tp_px, "take_profit", _fin(spr[i], st["e_sp"]))
+        elif stop_hit:
             close(i, st["stop"], "stop", _fin(spr[i], st["e_sp"]))
         if np.isfinite(px[i]):
             last_ok = i
@@ -92,6 +123,9 @@ def simulate(F, sp, pa, entry_z):
             j = i if np.isfinite(px[i]) else last_ok
             close(i, px[j], "gap", _fin(spr[j], st["e_sp"]))
             continue
+        if (tp_r is not None and tp_mode == "close" and st["pos"] != 0
+                and (px[i] >= st["tp"] if st["pos"] > 0 else px[i] <= st["tp"])):
+            close(i, px[i], "take_profit", _fin(spr[i], st["e_sp"]))
         side = 0
         z = zd[i]
         if tradable[i] and np.isfinite(z) and abs(z) > entry_z:
@@ -119,13 +153,17 @@ def simulate(F, sp, pa, entry_z):
                 dist = sp["fallback_stop_bp"] / 1e4
             e_sp = _fin(spr[i], 0.0)
             dist = max(dist, 3 * e_sp)
+            tp_d = (tp_r * dist) if tp_r is not None else float("nan")
             st.update(pos=side, e_i=i, e_px=px[i], e_sp=e_sp, exit_at=i + hold,
                       stop=px[i] * (1 - dist) if side > 0 else px[i] * (1 + dist),
+                      tp=px[i] * (1 + tp_d) if side > 0 else px[i] * (1 - tp_d),
                       size=0.5 if (has_s and np.isfinite(zs[i]) and zs[i] > sp["size_z"]) else 1.0)
     if st["pos"] != 0 and last_ok >= 0:
         close(last_ok, px[last_ok], "end", _fin(spr[last_ok], st["e_sp"]))
     cols = ["entry_i", "exit_i", "side", "size", "gross_bp", "cost_bp", "net_bp", "reason", "day"]
-    return pd.DataFrame(rows, columns=cols)
+    out = pd.DataFrame(rows, columns=cols)
+    out.attrs["tp_stop_same_bar"] = same_bar
+    return out
 
 
 def metrics(trades, n_days, ann_days, draws=R.BOOTSTRAP_DRAWS, seed=R.SEED):
@@ -170,9 +208,10 @@ def metrics(trades, n_days, ann_days, draws=R.BOOTSTRAP_DRAWS, seed=R.SEED):
     return out
 
 
-def run_segment(F, sp, symbol, path, entry_z, binance_spread_bp, fee_bp=R.BINANCE_TAKER_FEE_BP):
+def run_segment(F, sp, symbol, path, entry_z, binance_spread_bp, fee_bp=R.BINANCE_TAKER_FEE_BP, **tp):
+    """tp: optional take-profit keywords of simulate (tp_r, tp_mode, tp_first); none = the registered rules."""
     pa = path_arrays(F, symbol, path, binance_spread_bp, fee_bp)
-    tr = simulate(F, sp, pa, entry_z)
+    tr = simulate(F, sp, pa, entry_z, **tp)
     live_days = pd.Series(pd.to_datetime(F["day"]).to_numpy())[np.isfinite(pa["price"])]
     ann = 252 if symbol == "XAUUSDT" else 365
     m = metrics(tr, int(live_days.nunique()), ann)

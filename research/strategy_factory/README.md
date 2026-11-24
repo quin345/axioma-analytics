@@ -25,6 +25,7 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 | strategy.py | strategy spec from the top 3 and the role z-signals |
 | backtest.py | bot-like simulation (rollover, flip, time exit, stop, size, confirm, filter), Binance taker and cTrader CFD cost paths, metrics with day-block bootstrap, entry_z choice on discovery |
 | deploy.py | deployability gap against the live bot |
+| tp_study.py | research only: reproduces a recorded run and compares an opt-in take-profit (backtest.simulate tp_r / tp_mode / tp_first) with the registered exits; report research/output/tp2r_backtest.md |
 | catalog.py | naming, card.json / card.md / strategy.toml, INDEX.md / index.json, regenerate() |
 | run.py, __main__.py | one run; CLI |
 | inventory.py | data coverage counts |

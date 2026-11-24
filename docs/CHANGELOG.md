@@ -3,6 +3,13 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-24
+
+### Finding: a 2R take-profit makes the 1m bots worse (research only, nothing deployed)
+- Backtest of a take-profit at 2 x the stop distance against the current exits (stop 4 sigma, hold 15, rollover, flip) on the strategy-factory simulator, after reproducing the BTCUSD / ETHUSD / XAUUSD verdict runs trade for trade. Opt-in `tp_r` / `tp_mode` / `tp_first` in `research/strategy_factory/backtest.py` (default off = registered simulation), driver `research/strategy_factory/tp_study.py`.
+- Primary-path net bp/trade, 2R minus current (paired day-block 5-95 %): BTCUSD validation -0.36 [-0.57, -0.16], test -0.20 [-0.42, +0.03] (worse); XAUUSD -0.18 [-0.29, -0.07] / -0.19 [-0.26, -0.12] (worse); ETHUSD -0.25 / -0.31, intervals cross 0 (inconclusive, leaning worse). TP-first and close-only fills do not change the sign consistently. All verdicts stay "no edge after costs".
+- US500 not testable: legacy poc_reversion_1h-1m artifact, no factory template or verdict, US500 quotes collected only since 2026-11-23 23:46 UTC. Report: `research/output/tp2r_backtest.md` (gitignored, copied to the main checkout).
+
 ## 2026-11-23
 
 ### collector-ctl refused an empty streams overlay
