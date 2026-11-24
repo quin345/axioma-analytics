@@ -103,6 +103,10 @@ name = "NAS100.pro"
 - Bug fixed: `load_streams` silently dropped names with lowercase letters (`NAS100.pro`) because it reused the bot-symbol regex; it now accepts the collector's `[A-Za-z0-9._]{1,24}`.
 - Unresolved: the TOML header says only 48449283 is collected since 2026-11-23, yet 21643149 (GBPUSD) and 49208255 (3 symbols) have running collectors (`collector-ctl`) and rows in the last 24 h; the header comment was not changed. 7 tests in `admin_app/tests/test_deploy.py` fail on this machine before and after (the live overlay retires 48449283/114).
 
+### Autotrade instances page: Start action and broker-symbol signal label
+- A stopped bot had no Start button (only the shell could restart it). New `autotrade-ctl start <name>` (helper) and a Start button on `/admin/instances` for every bot that is not running and has a unit. The helper does `systemctl start` only: it is a no-op when the unit already runs and refuses without a unit, when the instance lock is held outside the unit, and when `state/KILL` exists (a bot with KILL exits at once; the helper never removes KILL). PAUSE is kept (a paused bot starts paused). Needs a re-install of `/usr/local/sbin/autotrade-ctl` and a restart of `axioma-admin`.
+- The "Signal source" column of a `[signal]` bot now reads `<broker>-<symbol>` (e.g. `icmarketssc-BTCUSD`, `binance-BTCUSDT`) instead of `signal: BTCUSD`. The broker of a cTrader signal comes from the optional `broker` key of the collected-stream table (`deploy/ctrader_streams.toml` plus `/etc/axioma/ctrader_streams.local.toml`) by (account, symbol_id); with no row the label is `?-<symbol> (account <a> id <sid>)`. The four repo stream rows now carry `broker = "icmarketssc"`.
+
 ## 2026-11-23
 
 ### Rust cTrader writer and collector merged to `main` (not deployed)

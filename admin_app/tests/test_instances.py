@@ -1,6 +1,7 @@
 """Autotrade instance controls: the admin listing/routes (admin_app/instances.py) and the root helper
 (ctrader_autotrade/ops/autotrade_ctl.py). Fakes only: no sudo, no systemctl, no network, temp dirs."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from admin_app import auth, instances
 from admin_app.app import create_app
@@ -88,6 +90,20 @@ source = "questdb_binance"
 binance_symbols = { BTCUSD = "BTCUSDT", ETHUSD = "ETHUSDT" }
 """
 
+CONFIG_SIG = """symbols = ["BTCUSD", "XAUUSD"]
+host = "demo.ctraderapi.com"
+state_dir = "state/sig"
+log_dir = "logs/sig"
+[instance]
+name = "sig"
+timeframe = "5m"
+[signal]
+BTCUSD = { venue = "ctrader", account = "48449283", symbol_id = 114 }
+XAUUSD = { venue = "ctrader", account = "11111111", symbol_id = 41 }
+ETHUSD = { venue = "binance", symbol = "ETHUSDT" }
+"""
+BROKERS = {("48449283", 114): "icmarketssc"}
+
 
 def make_journal(state_dir, last_states=(), mode="DEMO"):
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -149,6 +165,22 @@ class DiscoveryTests(Tree):
         self.assertTrue(found["ax5m"].is_default and not bn.is_default)
         self.assertEqual(bn.meta["symbols"], ["BTCUSD", "ETHUSD"])
         self.assertIn("BTCUSD<-BTCUSDT", bn.meta["source"])
+
+    def test_signal_source_label_is_broker_and_symbol(self):
+        (self.ct / "config.sig.toml").write_text(CONFIG_SIG)
+        src = ctl.discover(self.ct, self.units, BROKERS)["sig"].meta["source"]
+        self.assertEqual(src, "icmarketssc-BTCUSD, binance-ETHUSDT, ?-XAUUSD (account 11111111 id 41)")
+        self.assertIn("BTCUSD<-BTCUSDT", ctl.discover(self.ct, self.units, BROKERS)["ax5m-bn"].meta["source"])
+
+    def test_stream_brokers_read_the_repo_table_and_the_overlay(self):
+        (self.ct.parent / "deploy").mkdir()
+        (self.ct.parent / "deploy" / "ctrader_streams.toml").write_text(
+            '[[stream]]\nbroker = "icmarketssc"\naccount = "48449283"\nsymbol_id = 114\nname = "BTCUSD"\n'
+            '[[stream]]\naccount = "5"\nsymbol_id = 6\nname = "XAUUSD"\n')
+        local = self.ct.parent / "local.toml"
+        local.write_text('[[stream]]\nbroker = "acgmarkets"\naccount = "7"\nsymbol_id = 8\nname = "US500"\n')
+        self.assertEqual(ctl.stream_brokers(self.ct, local),
+                         {("48449283", 114): "icmarketssc", ("7", 8): "acgmarkets"})
 
     def test_duplicate_names_are_dropped(self):
         (self.ct / "config.copy.toml").write_text(CONFIG_BN)
@@ -244,6 +276,59 @@ class ActionTests(Tree):
         self.assertEqual(self.do(["resume", "ax5m-bn"], run)[0], 0)
         self.assertFalse((self.bn_state / "PAUSE").exists())
         self.assertIn("not paused", self.do(["resume", "ax5m-bn"], run)[1])
+
+    # -- start --
+    def _start(self, states=None):
+        run = FakeRun(dict(states or {}))
+        code, out = self.do(["start", "ax5m-bn"], run)
+        return code, out, run
+
+    def test_start_of_a_stopped_unit_calls_systemctl_start(self):
+        code, out, run = self._start()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(run.systemctl("start"), [[ctl.SYSTEMCTL, "start", BN_UNIT]])
+        self.assertIn("started " + BN_UNIT, out)
+        self.assertEqual(run.bot_calls(), [])
+
+    def test_start_of_a_running_unit_does_nothing(self):
+        code, out, run = self._start({BN_UNIT: "active"})
+        self.assertEqual((code, out), (0, "already running; nothing done"))
+        self.assertEqual(run.systemctl("start"), [])
+
+    def test_start_is_refused_with_a_kill_file_and_never_removes_it(self):
+        (self.bn_state / "KILL").write_text("x")
+        code, out, run = self._start()
+        self.assertEqual(code, 1)
+        self.assertIn("KILL", out)
+        self.assertTrue((self.bn_state / "KILL").exists())
+        self.assertEqual(run.systemctl("start"), [])
+
+    def test_start_is_refused_without_a_unit(self):
+        (self.ct / "config.nounit.toml").write_text(CONFIG_BN.replace("ax5m-bn", "nounit"))
+        run = FakeRun()
+        code, out = self.do(["start", "nounit"], run)
+        self.assertEqual((code, out), (1, "refused: nounit has no installed unit"))
+        self.assertEqual(run.systemctl("start"), [])
+
+    def test_start_is_refused_when_the_lock_is_held(self):
+        with open(self.bn_state / "instance.lock", "w") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            code, out, run = self._start()
+        self.assertEqual(code, 1)
+        self.assertIn("instance lock held", out)
+        self.assertEqual(run.systemctl("start"), [])
+
+    def test_start_failure_reports_the_exit_code(self):
+        run = FakeRun()
+        base = run.__call__
+
+        def failing(argv, **kw):
+            if argv[:2] == [ctl.SYSTEMCTL, "start"]:
+                return Result(5)
+            return base(argv, **kw)
+        code, out = self.do(["start", "ax5m-bn"], failing)
+        self.assertEqual(code, 1)
+        self.assertIn("exited 5", out)
 
     def _stop(self, argv, caps_pid):
         if caps_pid is not None:
@@ -461,6 +546,32 @@ class RouteTests(Tree):
 
     def post(self, url, **data):
         return self.c.post(url, data=data, base_url=HOST)
+
+    def test_page_shows_start_for_a_stopped_bot_and_stop_for_a_running_one(self):
+        self.login()
+        for state, want, absent in (("inactive", "/ax5m-bn/start", "/ax5m-bn/stop"),
+                                    ("active", "/ax5m-bn/stop", "/ax5m-bn/start")):
+            with self.subTest(state=state):
+                self.show.states[BN_UNIT] = state
+                html = self.c.get("/admin/instances", base_url=HOST).get_data(as_text=True)
+                self.assertIn(want, html)
+                self.assertNotIn(absent, html)
+
+    def test_start_post_runs_the_helper(self):
+        self.login()
+        r = self.post("/admin/instances/ax5m-bn/start", csrf=self.csrf())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.helper.calls, [[instances.SUDO, "-n", instances.HELPER, "start", "ax5m-bn"]])
+
+    def test_page_renders_the_signal_source_label(self):
+        (self.ct / "config.sig.toml").write_text(CONFIG_SIG)
+        (self.ct.parent / "deploy").mkdir()
+        (self.ct.parent / "deploy" / "ctrader_streams.toml").write_text(
+            '[[stream]]\nbroker = "icmarketssc"\naccount = "48449283"\nsymbol_id = 114\nname = "BTCUSD"\n')
+        self.login()
+        with mock.patch.object(ctl, "STREAMS_LOCAL", self.ct.parent / "none.toml"):
+            html = self.c.get("/admin/instances", base_url=HOST).get_data(as_text=True)
+        self.assertIn("icmarketssc-BTCUSD, binance-ETHUSDT, ?-XAUUSD (account 11111111 id 41)", html)
 
     def test_login_required(self):
         r = self.c.get("/admin/instances", base_url=HOST)
