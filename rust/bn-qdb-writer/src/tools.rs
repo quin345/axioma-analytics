@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::envelope::decode;
 use crate::gaps::GapReporter;
-use crate::rows::{Batch, Builder, Built};
+use crate::rows::{Batch, Built};
 use crate::sink::plan;
 use std::io::{BufRead, Read, Write};
 use std::time::Instant;
@@ -28,7 +28,7 @@ fn now_arg(args: &[String]) -> i128 {
 
 /// Per message: REJECT / BAD (+ reason) / UNSUPPORTED / ROWS n skipped + its ILP lines.
 pub fn dump_text(cfg: &Config, msgs: &[Vec<u8>], now: i128) -> String {
-    let b = Builder::new(cfg.names(), cfg.skip.clone());
+    let b = cfg.builder();
     let mut out = Vec::new();
     for data in msgs {
         match decode(data, now) {
@@ -55,7 +55,7 @@ pub fn dump_text(cfg: &Config, msgs: &[Vec<u8>], now: i128) -> String {
 
 /// All valid messages as one batch: the ILP request bodies in order, each after "--- table n".
 pub fn batch_text(cfg: &Config, msgs: &[Vec<u8>], now: i128) -> String {
-    let b = Builder::new(cfg.names(), cfg.skip.clone());
+    let b = cfg.builder();
     let mut batch = Batch::default();
     for data in msgs {
         if let Ok(env) = decode(data, now) {
@@ -87,7 +87,7 @@ pub fn batch_dump(cfg: &Config, args: &[String]) -> i32 {
 }
 
 pub fn ddl(cfg: &Config) -> i32 {
-    let s = crate::ddl::statements(&cfg.names());
+    let s = crate::ddl::statements_for(&cfg.names(), cfg.write_ctrader);
     println!("{}", serde_json::to_string(&s).unwrap());
     0
 }
@@ -124,7 +124,7 @@ pub fn bench(cfg: &Config, args: &[String]) -> i32 {
     let batch_msgs: usize = args.get(4).map(|s| s.parse().unwrap()).unwrap_or(cfg.max_batch_msgs);
     let f = std::fs::File::open(path).expect("open FILE");
     let msgs: Vec<bytes::Bytes> = read_messages(std::io::BufReader::new(f)).into_iter().map(bytes::Bytes::from).collect();
-    let b = Builder::new(cfg.names(), cfg.skip.clone());
+    let b = cfg.builder();
     let now = crate::log::now_us() + 365 * 86_400 * 1_000_000;
     let mut best = f64::MAX;
     let mut rows = 0usize;

@@ -10,6 +10,11 @@ Why: on 2026-11-23 a market burst (BTCUSDT/ETHUSDT agg trades ~40x) took the Pyt
 tenth of the CPU per message and bounds the lag instead of the completeness (owner decision: losing minutes to
 hours of data is acceptable).
 
+With `WRITE_CTRADER=1` the same binary also writes the cTrader tables `ct_depth` / `ct_spot` (rows identical to
+the Python writer); a second instance with `BN_STREAM=MD_CTRADER` (durable `ct_writer`, unit template
+`deploy/dataplane-ct-writer.service`) can take MD_CTRADER over from the Python writer, see "cTrader cutover runbook".
+Not deployed yet: the Python writer still writes MD_CTRADER.
+
 Standalone crate (no workspace at `rust/`), binary `bn-qdb-writer`, unit `deploy/dataplane-bn-writer.service`.
 
 ## Design
@@ -47,12 +52,15 @@ JetStream pull (async-nats, durable bn_writer, AckPolicy::All)
   warning and the `lag_skips` / `lag_skipped_msgs` counters. Producer gap tracking is reset (the hole is not a
   producer loss). At most one skip per `LAG_CAP_MIN_INTERVAL_S` (30 s).
 * **Gap tracking and visibility** are kept: both are cheap (a hash lookup per message; one SQL probe every
-  `PROBE_INTERVAL_S` on its own thread, the newest `bn_book_ticker` row of a batch, else `bn_agg_trade`, as in Python).
+  `PROBE_INTERVAL_S` on its own thread, the newest `bn_book_ticker` row of a batch, else `bn_agg_trade`, as in Python;
+  with `WRITE_CTRADER=1` the newest `ct_depth` row is probed in its own slot by account, symbol_id and event_seq, as
+  `qdb_writer.PROBE_GROUP` does).
 * **SIGTERM**: stop pulling, write and ack the batch in hand within `STOP_TIMEOUT_S` (20 s), write a
   `dp_writer_event` stop row, exit. If QuestDB does not answer in time, the batch stays unacked (redelivered) and
   the exit code is 1. Measured: 0.01 s normally, 20.0 s with QuestDB down.
-* **Startup**: `CREATE TABLE IF NOT EXISTS` for the five `bn_*` tables it writes, `bn_collector_event` and the three
-  `dp_*` tables (DDL identical to `qdb_writer.ddl_statements`; `ENSURE_TABLES=0` skips it), a `dp_writer_event` start
+* **Startup**: `CREATE TABLE IF NOT EXISTS` for the five `bn_*` tables it writes, `bn_collector_event`, with
+  `WRITE_CTRADER=1` also `ct_depth` / `ct_spot`, and the three `dp_*` tables (DDL identical to
+  `qdb_writer.ddl_statements`; `ENSURE_TABLES=0` skips it), a `dp_writer_event` start
   row (`detail` starts with `writer=bn-qdb-writer`), then the durable: created on first start with
   `BN_DELIVER_POLICY` (`new` default: skips any backlog; `all`, `last`), resumed from its cursor afterwards.
 
@@ -77,9 +85,14 @@ QuestDB client protocol versions.
 * Known, deliberate differences (none reachable from the collectors):
   a list or object in a column or symbol is a bad message here (Python writes `str(list)`: QuestDB rejects it in
   a numeric column, so that table ends the same, but would store it as a symbol value); the JSON integer `-0` is read as `-0.0` (orjson: `0`);
-  duplicate JSON keys are an error here (orjson: last wins); `ctrader.*` envelopes (never on MD_BINANCE) are
-  counted as `skipped_msgs` instead of written to `ct_*`; a non-string `type` is a reject here (Python raises
-  TypeError and the consumer task dies).
+  duplicate JSON keys are an error here (orjson: last wins); a non-string `type` is a reject here (Python raises
+  TypeError and the consumer task dies). Without `WRITE_CTRADER` (default) `ctrader.*` envelopes are counted as
+  `skipped_msgs` instead of written to `ct_*`; with it, a JSON object inside the ct_depth levels is a bad message
+  (Python writes `json.dumps` of it; the parser here does not keep object content; the collector sends
+  `[price, size]` number pairs only).
+* Request order (not rows): the per-table requests of one batch go out in the order the tables first appear in it.
+  Here a table whose first message in the batch is bad (or dropped by QDB_SKIP) already takes its place; Python
+  orders by the first row kept. Each request body is still byte-identical, the tables end the same.
 
 ## Configuration (environment; `/etc/dataplane/bn-writer.env` under systemd)
 
@@ -89,7 +102,8 @@ QuestDB client protocol versions.
 | `QUESTDB_HTTP` | `http://127.0.0.1:9000` | ILP `/write` and SQL `/exec` |
 | `TABLE_PREFIX` / `TABLE_SUFFIX` | empty | physical names as in qdb_writer.Config: `bn_*` get prefix + suffix, `dp_*` the prefix only |
 | `QDB_SKIP` | empty | `SYMBOL:table,...` as in the Python writer (rows dropped, message acked, `skipped_rows`) |
-| `BN_STREAM` / `BN_DURABLE` | `MD_BINANCE` / `bn_writer` | the durable this writer owns (independent of the Python `qdb_writer`) |
+| `BN_STREAM` / `BN_DURABLE` | `MD_BINANCE` / `bn_writer` (`ct_writer` when `BN_STREAM=MD_CTRADER`) | the durable this writer owns (independent of the Python `qdb_writer`) |
+| `WRITE_CTRADER` | 0 | 1 = also write `ctrader.depth` / `ctrader.spot` to `ct_depth` / `ct_spot` (prefix only, never the suffix) and create them; required with `BN_STREAM=MD_CTRADER` (refused otherwise: every message would be acked unwritten) |
 | `BN_DELIVER_POLICY` | `new` | start policy when the durable is created: `new` (skip any backlog), `all`, `last` |
 | `BN_ACK_POLICY` | `all` | on creation: `all` (one ack per batch) or `explicit` (one per message) |
 | `BN_ACK_WAIT_S` | 60 | on creation: redelivery after this long unacked |
@@ -134,13 +148,26 @@ cd ../.. && venv/bin/python -m pytest rust/bn-qdb-writer/tests/parity -q   # liv
   4 000 synthetic ones with edge values, symbols needing escapes, ints in float columns, missing and extra keys,
   0-6 levels, legacy types, and every reject rule) against the Python output, per message and as the exact
   request bodies of one batch.
+* `tests/ct_parity.rs`: `WRITE_CTRADER=1` against the Python output on 3 020 cTrader cases
+  (`tests/fixtures/ct_parity_*`: the two `ctrader.*` goldens compact and as stored, the `golden_cases` /
+  `test_ct_writer` adapter inputs with the raw integer levels, synthetic depth and spot envelopes with edge values,
+  escapes and unicode in symbols and levels, nulls, ints in float columns, missing keys, some Binance messages, the
+  cTrader reject rules); per-table request bodies; prefix without suffix; with the switch off every ct message is
+  `UNSUPPORTED` exactly as before; with it on the Binance fixtures are unchanged.
 * `tests/writer_loop.rs`: the loop with a fake bus and a fake QuestDB: no ack before the write of every message
   it covers (AckAll and explicit), retry in place, lag cap by age and by pending (batch in hand written first,
-  skip recorded), rejects, bad and legacy messages, producer gaps, stop row.
+  skip recorded), rejects, bad and legacy messages, producer gaps, stop row; a ct instance (rows, acks, one
+  visibility probe per group) and ct messages skipped with the switch off.
+* `tests/parity/e2e_ct.py QDB_URL NATS_URL`: end to end against a **throwaway** QuestDB and NATS (refuses ports
+  9000 / 4222): the Python writer code and the binary (over a fresh MD_CTRADER stream) write the ct cases; compares
+  columns, DEDUP keys and every row of `ct_depth` / `ct_spot`. Throwaway instances from the local images:
+  `docker run -d --rm --name zz-ctw-test-qdb -p 127.0.0.1:19900:9000 questdb/questdb:10.1.0` and
+  `docker run -d --rm --name zz-ctw-test-nats -p 127.0.0.1:14222:4222 nats:2.15.2 -js`, `docker stop` both after.
 * `tests/parity/test_parity.py`: regenerates the cases and compares the binary with the current Python code live
   (plain, prefix + suffix, QDB_SKIP), reject reasons, DDL, 200 k float reprs, and that the committed fixtures are
-  current. Regenerate the fixtures after an intentional change: `pyref.py cases`, `pyref.py dump`,
-  `pyref.py batch` (see its docstring).
+  current (also the ct ones, and the ct DDL with `WRITE_CTRADER=1`). Regenerate the fixtures after an intentional
+  change: `pyref.py cases`, `pyref.py dump`, `pyref.py batch`, and `pyref.py ctcases` with `dump` / `batch` on its
+  output for `ct_parity_*` (see its docstring).
 
 ## Benchmark (2026-11-23, this host, 8 cores at load ~18)
 
@@ -258,3 +285,67 @@ systemctl restart dataplane-qdb-writer
 The data written by the Rust writer stays (same rows). The `bn_writer` durable can stay for a later attempt (it
 then accumulates pending messages and shows as down on the status page: delete it the same way as in step 6 with
 `'bn_writer'` if the Rust writer is not coming back soon).
+
+## cTrader cutover runbook
+
+Not done by the branch. Moves MD_CTRADER (`ct_depth` / `ct_spot`) from `dataplane-qdb-writer` to a second Rust
+instance, `dataplane-ct-writer` (same binary, `BN_STREAM=MD_CTRADER`, `WRITE_CTRADER=1`, durable `ct_writer`, no lag
+cap). Commands as root, after the branch is merged into `main`.
+
+**1. Build and install the binary.** The running `dataplane-bn-writer` keeps the old inode until it is restarted;
+the new binary writes byte-identical MD_BINANCE rows, so restarting it is optional (do it to run one version).
+
+```
+cd /root/axioma-analytics/rust/bn-qdb-writer
+/root/.cargo/bin/cargo build --release --locked
+BN_STREAM=MD_CTRADER WRITE_CTRADER=1 ./target/release/bn-qdb-writer ddl | grep -c ct_depth   # 1: the ct DDL is there
+install -m 0755 target/release/bn-qdb-writer /usr/local/bin/bn-qdb-writer
+cp /root/axioma-analytics/deploy/dataplane-ct-writer.service /etc/systemd/system/ && systemctl daemon-reload
+```
+
+**2. Start the Rust ct writer first.** It creates `MD_CTRADER/ct_writer` with deliver new (nothing is replayed); the
+overlap with the Python writer is harmless (both write the same rows into DEDUP tables).
+
+```
+systemctl enable --now dataplane-ct-writer
+journalctl -u dataplane-ct-writer -n 20 --no-pager   # creating durable MD_CTRADER/ct_writer, starting: ... ctrader=1
+```
+
+**3. Then drop MD_CTRADER from the Python writer** (it keeps OPS, i.e. `bn_collector_event`):
+
+```
+sed -i "/^WRITER_EXCLUDE_STREAMS=/c WRITER_EXCLUDE_STREAMS=MD_BINANCE,MD_CTRADER" /etc/dataplane/qdb-writer.env
+grep WRITER_EXCLUDE_STREAMS /etc/dataplane/qdb-writer.env      # MD_BINANCE,MD_CTRADER
+systemctl restart dataplane-qdb-writer
+journalctl -u dataplane-qdb-writer -n 5 --no-pager    # starting: ... consumers=[(OPS, qdb_writer)]
+```
+
+**4. Verify** (within 5 minutes): `MD_CTRADER.processed` growing and `sink.write_errors` 0 in the
+`dataplane-ct-writer` metrics line; `ct_depth` / `ct_spot` rows less than a few seconds old for every collected
+symbol; `dp_visibility` rows with `target = ct_depth`; `ct_writer` pending near 0 (jsz command of the Binance
+runbook, step 5).
+
+```
+journalctl -u dataplane-ct-writer --since -2min --no-pager | grep metrics | tail -1
+curl -sG localhost:9000/exec --data-urlencode "query=SELECT account, symbol_id, max(ts), count() FROM ct_depth WHERE ts > dateadd('m', -5, now())"
+curl -sG localhost:9000/exec --data-urlencode "query=SELECT account, symbol_id, max(ts), count() FROM ct_spot WHERE ts > dateadd('m', -5, now())"
+curl -sG localhost:9000/exec --data-urlencode "query=SELECT target, count(), avg(latency_us) / 1000 FROM dp_visibility WHERE ts > dateadd('m', -10, now())"
+```
+
+**5. Follow-ups once it looks right** (code changes, own branch): `dataplane/streams.py` stops provisioning
+`MD_CTRADER/qdb_writer` (until then `python -m dataplane provision` re-creates it with deliver all), then delete that
+durable as in step 6 of the Binance runbook (stream `MD_CTRADER`, durable `qdb_writer`); `p9.writer_of` must name
+`dataplane-ct-writer` for `ct_depth` / `ct_spot` (a P9 swap of a ct table must stop the Rust ct writer) and every
+writer for a dp_* swap; `webapp/status.py` should list the unit and the `MD_CTRADER/ct_writer` durable.
+
+### Rollback (cTrader)
+
+```
+sed -i "/^WRITER_EXCLUDE_STREAMS=/c WRITER_EXCLUDE_STREAMS=MD_BINANCE" /etc/dataplane/qdb-writer.env
+systemctl restart dataplane-qdb-writer          # resumes MD_CTRADER/qdb_writer from its cursor (it still exists)
+systemctl disable --now dataplane-ct-writer
+```
+
+Restart the Python writer before stopping the Rust one so there is no hole. If `MD_CTRADER/qdb_writer` was already
+deleted, re-create it first as in the Binance rollback (stream `MD_CTRADER`, deliver new). The rows the Rust writer
+wrote stay (identical). Delete `MD_CTRADER/ct_writer` if the Rust writer is not coming back soon.

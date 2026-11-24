@@ -13,7 +13,7 @@ use crate::gaps::{GapReporter, Obs};
 use crate::json::py_str;
 use crate::log;
 use crate::metrics::{round, Metrics};
-use crate::rows::{event_row, gap_row, visibility_row, Batch, Builder, Built, Names, BN_AGG_TRADE, BN_BOOK_TICKER};
+use crate::rows::{event_row, gap_row, visibility_row, Batch, Builder, Built, Names, BN_AGG_TRADE, BN_BOOK_TICKER, CT_DEPTH};
 use crate::sink::{execute, plan, IlpSend, WriteStats};
 use bytes::Bytes;
 use std::collections::VecDeque;
@@ -69,12 +69,15 @@ pub fn spawn_writer<S: IlpSend + Send + 'static>(mut sink: S, chunk_rows: usize,
 // -- the visibility probe thread ------------------------------------------------------------------
 
 pub struct ProbeReq {
+    /// probe group (PROBE_BN / PROBE_CT): one probe at a time per group
+    pub group: usize,
     pub table: String,
     pub sql: String,
     pub recv_ts: i128,
 }
 
 pub struct ProbeRes {
+    pub group: usize,
     pub table: String,
     pub recv_ts: i128,
     /// Ok(visible_us) | Err(true = timeout, false = error)
@@ -110,7 +113,7 @@ pub fn spawn_prober(base: String, timeout_s: f64) -> (std::sync::mpsc::Sender<Pr
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                if otx.send(ProbeRes { table: req.table, recv_ts: req.recv_ts, visible }).is_err() {
+                if otx.send(ProbeRes { group: req.group, table: req.table, recv_ts: req.recv_ts, visible }).is_err() {
                     break;
                 }
             }
@@ -121,6 +124,16 @@ pub fn spawn_prober(base: String, timeout_s: f64) -> (std::sync::mpsc::Sender<Pr
 
 // -- the loop ---------------------------------------------------------------------------------------
 
+/// Visibility probe groups (qdb_writer.PROBE_GROUP): bn_book_ticker and bn_agg_trade share the "bn"
+/// slot, ct_depth has its own "ct" slot (a ct probe is not starved by Binance volume).
+pub const PROBE_BN: usize = 0;
+pub const PROBE_CT: usize = 1;
+/// Probe candidate slots: the newest message with a row of book_ticker, agg_trade, ct_depth.
+const CAND_BOOK_TICKER: usize = 0;
+const CAND_AGG_TRADE: usize = 1;
+const CAND_CT_DEPTH: usize = 2;
+type Cands = [Option<Bytes>; 3];
+
 struct Pending {
     batch: Batch,
     acks: Acks,
@@ -129,7 +142,7 @@ struct Pending {
     since: Instant,
     newest_pub: Option<i128>,
     newest_recv: Option<i128>,
-    probe: [Option<Bytes>; 2], // newest book_ticker / agg_trade message with a row
+    probe: Cands, // newest book_ticker / agg_trade / ct_depth message with a row
 }
 
 impl Pending {
@@ -142,7 +155,7 @@ impl Pending {
             since: Instant::now(),
             newest_pub: None,
             newest_recv: None,
-            probe: [None, None],
+            probe: [None, None, None],
         }
     }
 }
@@ -154,7 +167,7 @@ struct InFlight {
     valid: u64,
     newest_pub: Option<i128>,
     newest_recv: Option<i128>,
-    probe: [Option<Bytes>; 2],
+    probe: Cands,
     t0: Instant,
 }
 
@@ -189,8 +202,8 @@ pub struct Loop<'a, B: Bus> {
     stop: watch::Receiver<bool>,
     probe_tx: Option<std::sync::mpsc::Sender<ProbeReq>>,
     probe_rx: Option<mpsc::UnboundedReceiver<ProbeRes>>,
-    probe_running: bool,
-    last_probe: Option<Instant>,
+    probe_running: [bool; 2],
+    last_probe: [Option<Instant>; 2],
     latencies: VecDeque<f64>,
     pub sink_m: Metrics,
     pub cons_m: Metrics,
@@ -229,15 +242,15 @@ impl<'a, B: Bus> Loop<'a, B> {
         Loop {
             cfg,
             bus,
-            builder: Builder::new(names.clone(), cfg.skip.clone()),
+            builder: cfg.builder(),
             names,
             writer,
             abort,
             stop,
             probe_tx,
             probe_rx,
-            probe_running: false,
-            last_probe: None,
+            probe_running: [false; 2],
+            last_probe: [None; 2],
             latencies: VecDeque::with_capacity(1000),
             sink_m: Metrics::default(),
             cons_m: Metrics::default(),
@@ -340,8 +353,9 @@ impl<'a, B: Bus> Loop<'a, B> {
                         self.hot.skipped_rows += skipped as i64;
                         if n > 0 {
                             match env.ty {
-                                MsgType::BookTicker => self.pend.probe[0] = Some(m.data.clone()),
-                                MsgType::AggTrade => self.pend.probe[1] = Some(m.data.clone()),
+                                MsgType::BookTicker => self.pend.probe[CAND_BOOK_TICKER] = Some(m.data.clone()),
+                                MsgType::AggTrade => self.pend.probe[CAND_AGG_TRADE] = Some(m.data.clone()),
+                                MsgType::CtDepth => self.pend.probe[CAND_CT_DEPTH] = Some(m.data.clone()),
                                 _ => {}
                             }
                         }
@@ -529,47 +543,66 @@ impl<'a, B: Bus> Loop<'a, B> {
         true
     }
 
-    /// One probe at a time, every PROBE_INTERVAL_S: the newest book_ticker row of the batch, else
-    /// the newest agg_trade row (the shared "bn" slot of qdb_writer.PROBE_GROUP).
-    fn maybe_probe(&mut self, cand: &[Option<Bytes>; 2]) {
-        if self.cfg.probe_interval_s <= 0.0 || self.probe_running || self.probe_tx.is_none() {
+    /// One probe at a time per group, every PROBE_INTERVAL_S (qdb_writer._maybe_probe): group bn = the
+    /// newest book_ticker row of the batch, else the newest agg_trade row; group ct = the newest
+    /// ct_depth row.
+    fn maybe_probe(&mut self, cand: &Cands) {
+        if self.cfg.probe_interval_s <= 0.0 || self.probe_tx.is_none() {
             return;
         }
-        if let Some(t) = self.last_probe {
-            if t.elapsed().as_secs_f64() < self.cfg.probe_interval_s {
-                return;
+        for (group, slots) in [(PROBE_BN, &[CAND_BOOK_TICKER, CAND_AGG_TRADE][..]), (PROBE_CT, &[CAND_CT_DEPTH][..])] {
+            if self.probe_running[group] {
+                continue;
+            }
+            if let Some(t) = self.last_probe[group] {
+                if t.elapsed().as_secs_f64() < self.cfg.probe_interval_s {
+                    continue;
+                }
+            }
+            for &i in slots {
+                let Some(data) = &cand[i] else { continue };
+                let Some(req) = self.probe_request(group, i, data) else { continue };
+                if self.probe_tx.as_ref().unwrap().send(req).is_ok() {
+                    self.probe_running[group] = true;
+                    self.last_probe[group] = Some(Instant::now());
+                }
+                break;
             }
         }
-        for (i, logical, keycol) in [(0usize, BN_BOOK_TICKER, "update_id"), (1, BN_AGG_TRADE, "agg_id")] {
-            let Some(data) = &cand[i] else { continue };
-            let Ok(env) = decode(data, log::now_us()) else { continue };
-            let key = if i == 0 { env.payload.update_id.get() } else { env.payload.agg_id.get() };
-            let key = match key {
-                Some(crate::json::J::Int(k)) => *k,
-                Some(crate::json::J::Float(f)) => f.trunc() as i128,
-                _ => continue,
-            };
-            let sym = match env.payload.symbol.get().map(py_str) {
-                Some(Ok(Some(s))) => s.replace('\'', ""),
-                _ => continue,
-            };
-            let (Some(at), table) = (env.ts_exch, self.names.phys[logical].clone()) else { continue };
-            let sql = format!(
-                "SELECT 1 FROM {} WHERE ts = cast({} as timestamp) AND symbol = '{}' AND {} = {} LIMIT 1",
-                table, at, sym, keycol, key
-            );
-            if self.probe_tx.as_ref().unwrap().send(ProbeReq { table, sql, recv_ts: env.ts_recv }).is_ok() {
-                self.probe_running = true;
-                self.last_probe = Some(Instant::now());
+    }
+
+    /// `SELECT 1 FROM <table> WHERE ts = .. AND <symbols> AND <key column> = .. LIMIT 1`
+    /// (qdb_writer._probe_row with PROBE_KEYS); None if the message has no usable key.
+    fn probe_request(&self, group: usize, cand: usize, data: &Bytes) -> Option<ProbeReq> {
+        let env = decode(data, log::now_us()).ok()?;
+        let p = &env.payload;
+        let (logical, keycol, key, symbols) = match cand {
+            CAND_BOOK_TICKER => (BN_BOOK_TICKER, "update_id", p.update_id.get(), vec![("symbol", p.symbol.get())]),
+            CAND_AGG_TRADE => (BN_AGG_TRADE, "agg_id", p.agg_id.get(), vec![("symbol", p.symbol.get())]),
+            _ => (CT_DEPTH, "event_seq", p.eventSeq.get(), vec![("account", p.ctidTraderAccountId.get()), ("symbol_id", p.symbolId.get())]),
+        };
+        let key = match key {
+            Some(crate::json::J::Int(k)) => *k,
+            Some(crate::json::J::Float(f)) => f.trunc() as i128,
+            _ => return None,
+        };
+        let mut wh = Vec::new();
+        for (col, v) in symbols {
+            match v.map(py_str) {
+                Some(Ok(Some(s))) => wh.push(format!("{} = '{}'", col, s.replace('\'', ""))),
+                _ => return None,
             }
-            return;
         }
+        let at = env.ts_exch?;
+        let table = self.names.phys[logical].clone();
+        let sql = format!("SELECT 1 FROM {} WHERE ts = cast({} as timestamp) AND {} AND {} = {} LIMIT 1", table, at, wh.join(" AND "), keycol, key);
+        Some(ProbeReq { group, table, sql, recv_ts: env.ts_recv })
     }
 
     fn drain_probes(&mut self) {
         let Some(rx) = self.probe_rx.as_mut() else { return };
         while let Ok(r) = rx.try_recv() {
-            self.probe_running = false;
+            self.probe_running[r.group] = false;
             match r.visible {
                 Ok(vis) => {
                     let lat = vis - r.recv_ts;

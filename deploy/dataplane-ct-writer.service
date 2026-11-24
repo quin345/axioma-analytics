@@ -1,0 +1,52 @@
+# /etc/systemd/system/dataplane-ct-writer.service
+# ct-writer: NATS JetStream MD_CTRADER (durable ct_writer) -> QuestDB ct_depth / ct_spot, in Rust: the same binary as
+# dataplane-bn-writer (rust/bn-qdb-writer) with BN_STREAM=MD_CTRADER and WRITE_CTRADER=1. Takes MD_CTRADER over from
+# dataplane-qdb-writer, which then runs with WRITER_EXCLUDE_STREAMS=MD_BINANCE,MD_CTRADER and keeps OPS only.
+# Full cutover / rollback: rust/bn-qdb-writer/README.md ("cTrader cutover runbook"). Not installed by the repository:
+#   cd /root/axioma-analytics/rust/bn-qdb-writer && cargo build --release --locked
+#   install -m 0755 target/release/bn-qdb-writer /usr/local/bin/bn-qdb-writer
+#   cp /root/axioma-analytics/deploy/dataplane-ct-writer.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now dataplane-ct-writer
+#   journalctl -u dataplane-ct-writer -f
+# Overrides go in /etc/dataplane/ct-writer.env (its own file; values there override the Environment= lines below).
+# The durable is created on the first start with BN_DELIVER_POLICY (default new: no backlog); later starts resume.
+#
+# LAG_CAP_S=0 / LAG_CAP_PENDING=0: no lag cap, as in the Python writer: after a QuestDB outage the backlog is written,
+# not skipped (MD_CTRADER is ~5 msgs/s, ~16 k rows/h on 2026-11-23; the stream keeps 72 h).
+# CPUQuota=10%: the flow is three orders of magnitude below what the bn writer handles in 50 %. BN_MAX_BATCH_MSGS=10000
+# (ct messages are ~1 KB, 5x a book_ticker): two batches in memory stay well inside MemoryMax during a catch-up.
+
+[Unit]
+Description=Data platform ct-writer (NATS JetStream MD_CTRADER -> QuestDB, Rust)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=simple
+Environment=BN_STREAM=MD_CTRADER WRITE_CTRADER=1 BN_DURABLE=ct_writer LAG_CAP_S=0 LAG_CAP_PENDING=0 BN_MAX_BATCH_MSGS=10000
+EnvironmentFile=-/etc/dataplane/ct-writer.env
+ExecStart=/usr/local/bin/bn-qdb-writer
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+Nice=0
+MemoryMax=256M
+CPUQuota=10%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

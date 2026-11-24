@@ -46,7 +46,7 @@ fn main() {
 fn ensure_tables(cfg: &Config) -> Result<(), String> {
     let a = agent(Duration::from_secs(15));
     let end = Instant::now() + Duration::from_secs(300);
-    let stmts = bn_qdb_writer::ddl::statements(&cfg.names());
+    let stmts = bn_qdb_writer::ddl::statements_for(&cfg.names(), cfg.write_ctrader);
     for (name, ddl) in &stmts {
         let mut delay = 1.0;
         loop {
@@ -78,7 +78,7 @@ fn write_now(cfg: &Config, b: &Batch) -> Result<(), String> {
 fn describe(cfg: &Config) -> String {
     let mut skip: Vec<String> = cfg.skip.iter().map(|(s, t)| format!("{}:{}", s, bn_qdb_writer::rows::LOGICAL[*t])).collect();
     skip.sort();
-    format!(
+    let mut d = format!(
         "writer=bn-qdb-writer stream={} durable={} suffix='{}' prefix='{}' deliver={:?} ack={} linger_ms={} max_batch={} lag_cap_s={} lag_cap_pending={} skip={:?}",
         cfg.stream,
         cfg.durable,
@@ -91,7 +91,11 @@ fn describe(cfg: &Config) -> String {
         cfg.lag_cap_s,
         cfg.lag_cap_pending,
         skip
-    )
+    );
+    if cfg.write_ctrader {
+        d += " ctrader=1"; // only when on: the MD_BINANCE start event text is unchanged
+    }
+    d
 }
 
 fn run(cfg: Config) -> i32 {
