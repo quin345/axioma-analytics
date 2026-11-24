@@ -1,0 +1,41 @@
+[package]
+name = "ct-collector"
+version = "0.1.0"
+edition = "2021"
+description = "cTrader depth collector to NATS JetStream (drop-in for the Python ctrader_collector, SINK=bus)"
+publish = false
+
+[[bin]]
+name = "ct-collector"
+path = "src/main.rs"
+
+[lib]
+name = "ct_collector"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1.47", features = ["rt", "net", "time", "macros", "signal", "sync", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+async-nats = "0.53"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+prost = "0.14"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ryu = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+
+[build-dependencies]
+prost-build = "0.14"
+prost-types = "0.14"
+prost = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = false
