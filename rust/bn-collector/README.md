@@ -110,19 +110,25 @@ end-to-end cost is kernel networking (one websocket frame per recv at these rate
 NATS port) and the async-nats client; the Python feed could not generate more than about 8.6 k msgs/s,
 so 20 k/s was not measured.
 
-## Deploy (not installed by this branch)
+## Deploy and production state
+
+In production for all Binance collector instances since 2026-11-23 16:08-16:11 UTC (`binance-collector@BTCUSDT`, `ETHUSDT`,
+`XAUUSDT`, `SOLUSDT`; zero systemd restarts on 2026-11-24). Binary `/usr/local/bin/bn-collector`; one template drop-in
+`/etc/systemd/system/binance-collector@.service.d/rust.conf` (identical to `deploy/binance-collector-rust.conf`) applies
+to every instance, including ones added later from `/admin/collectors`. BTCUSDT and ETHUSDT keep their `cpu.conf`
+drop-ins (`CPUQuota=150%`).
+
+To rebuild and install a new binary:
 
 1. Build on the host: `cd /root/axioma-analytics/rust/bn-collector && cargo build --release --offline`.
 2. Install the binary atomically:
    `install -m 755 target/release/bn-collector /usr/local/bin/bn-collector.new && mv /usr/local/bin/bn-collector.new /usr/local/bin/bn-collector`
-3. Make sure `/etc/binance-collector/<SYMBOL>.env` has `SINK=bus` (bn-collector exits 78 otherwise).
-4. Canary one symbol with the drop-in `deploy/binance-collector-rust.conf`:
-   `install -D -m 644 deploy/binance-collector-rust.conf /etc/systemd/system/binance-collector@BTCUSDT.service.d/rust.conf && systemctl daemon-reload && systemctl restart binance-collector@BTCUSDT`
-5. Check: `journalctl -u binance-collector@BTCUSDT -n 20 -o cat` (`starting ... "impl": "rust"`, a
-   `snapshot` event, `sink stats` with `md_acked` rising and `md_dropped` 0), the qdb-writer has no
-   rejects, `bn_book_ticker`/`bn_book_l5` keep filling, `systemctl show -p CPUUsageNSec`.
-6. Then the other symbols (per-instance drop-ins, or one `binance-collector@.service.d/rust.conf`).
+3. `/etc/binance-collector/<SYMBOL>.env` must have `SINK=bus` (bn-collector exits 78 otherwise).
+4. Restart one instance first (`systemctl restart binance-collector@<SYMBOL>`) and check:
+   `journalctl -u binance-collector@<SYMBOL> -n 20 -o cat` (`starting ... "impl": "rust"`, a `snapshot` event, `sink stats` with
+   `md_acked` rising and `md_dropped` 0), no rejects in the writer, `bn_book_ticker`/`bn_book_l5` keep filling.
+5. Then the others.
 
-Rollback: remove the `rust.conf` drop-in, `systemctl daemon-reload`, `systemctl restart
-binance-collector@<SYMBOL>`: the unchanged Python unit runs again. A restart (either way) starts a new run
-id, like any restart; message ids are identical, so overlapping replays dedupe.
+Rollback to the Python collector: remove the `rust.conf` drop-in, `systemctl daemon-reload`, `systemctl restart
+binance-collector@<SYMBOL>`: the unchanged Python unit runs again. A restart (either way) starts a new run id, like any
+restart; message ids are identical, so overlapping replays dedupe.

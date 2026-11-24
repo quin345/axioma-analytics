@@ -1,19 +1,24 @@
 # bn-qdb-writer
 
-The MD_BINANCE half of the data-plane QuestDB writer, in Rust. It pulls the `MD_BINANCE` JetStream stream
-(durable `bn_writer`) and writes the `bn_*` tables over QuestDB ILP/HTTP, with the same rows the Python
-`dataplane-qdb-writer` (`dataplane/qdb_writer.py`) writes. The Python writer keeps `OPS` (collector events) and
-`MD_CTRADER` and drops `MD_BINANCE` with `WRITER_EXCLUDE_STREAMS=MD_BINANCE`.
+The data-plane QuestDB writer, in Rust. In production it runs as two instances of the same binary
+(`/usr/local/bin/bn-qdb-writer`): `dataplane-bn-writer` pulls the `MD_BINANCE` JetStream stream (durable `bn_writer`)
+and writes the `bn_*` tables, and `dataplane-ct-writer` pulls `MD_CTRADER` (durable `ct_writer`) and writes `ct_depth` /
+`ct_spot`. Both write over QuestDB ILP/HTTP with the same rows the Python `dataplane-qdb-writer`
+(`dataplane/qdb_writer.py`) writes. The Python writer handles **OPS only** (collector events, `bn_collector_event`;
+`WRITER_EXCLUDE_STREAMS=MD_BINANCE,MD_CTRADER` in `/etc/dataplane/qdb-writer.env`) and is the rollback path for the
+other two.
 
 Why: on 2026-11-23 a market burst (BTCUSDT/ETHUSDT agg trades ~40x) took the Python writer past its ~5 k msgs/s
 (one core, `CPUQuota=100%`) and the MD_BINANCE backlog past 2.3 M on a CPU-starved host. This writer uses about a
 tenth of the CPU per message and bounds the lag instead of the completeness (owner decision: losing minutes to
 hours of data is acceptable).
 
-With `WRITE_CTRADER=1` the same binary also writes the cTrader tables `ct_depth` / `ct_spot` (rows identical to
-the Python writer); a second instance with `BN_STREAM=MD_CTRADER` (durable `ct_writer`, unit template
-`deploy/dataplane-ct-writer.service`) can take MD_CTRADER over from the Python writer, see "cTrader cutover runbook".
-Not deployed yet: the Python writer still writes MD_CTRADER.
+With `WRITE_CTRADER=1` the binary also writes the cTrader tables `ct_depth` / `ct_spot` (rows identical to the Python
+writer); the `ct_writer` instance runs with `BN_STREAM=MD_CTRADER`, `WRITE_CTRADER=1`, no lag cap
+(`deploy/dataplane-ct-writer.service`). Production state: `dataplane-bn-writer` since 2026-11-23 16:05 UTC,
+`dataplane-ct-writer` since 2026-11-24 00:14 UTC. The installed binary (replaced 2026-11-24 00:14) has `WRITE_CTRADER`;
+the running `dataplane-bn-writer` process still runs the older build, which writes identical MD_BINANCE rows, until its
+next restart.
 
 Standalone crate (no workspace at `rust/`), binary `bn-qdb-writer`, unit `deploy/dataplane-bn-writer.service`.
 
@@ -130,8 +135,8 @@ shape of the Python line. `sink`: `rows`, `rows.<table>`, `commits.<table>`, `ba
 the last delivery), `num_pending`, `num_ack_pending`, `num_redelivered_server`, `ack_floor_age_s` (consumer info
 every 5 s).
 
-The status page (`webapp/status.py`) shows the unit `dataplane-bn-writer.service` in the qdb_writer section (n/a
-until installed), the durable `MD_BINANCE/bn_writer` in the bus section (warn 60 s / down 300 s without ack-floor
+The status page (`webapp/status.py`) shows the unit `dataplane-bn-writer.service` in the qdb_writer section (it does not
+yet show `dataplane-ct-writer` or the `ct_writer` durable), the durable `MD_BINANCE/bn_writer` in the bus section (warn 60 s / down 300 s without ack-floor
 progress while work is pending), counts `dp_gap` producer gaps without the `lagskip:*` rows, and has a "lag skips"
 item (warn when the lag cap fired in the last 24 h).
 
@@ -184,11 +189,12 @@ journal metrics lines only carry commit counts per table, not rows, so the row c
 End to end into the real QuestDB (scratch `zz_bench_*` tables, dropped afterwards): 30 k current messages and the
 4 043 parity cases, written once by each writer, gave identical tables (columns, types, every row).
 
-## Cutover runbook
+## Cutover runbook (MD_BINANCE; executed 2026-11-23, kept as the reinstall and rollback reference)
 
-Production runs from the main checkout; nothing here is done by the branch itself. Commands as root.
+Production runs from the main checkout. Commands as root. Steps 1-6 are how the writer was installed; to reinstall
+a binary use steps 1 and 4a only.
 
-**1. Build and install the binary** (after the branch is merged into `main`):
+**1. Build and install the binary** (from `main`):
 
 ```
 cd /root/axioma-analytics/rust/bn-qdb-writer
@@ -239,9 +245,8 @@ near 0, the newest `dp_writer_event` a `start` with `writer=bn-qdb-writer`, and 
 showing `dataplane-bn-writer.service` ok and "lag skips" ok. Compare rates with the previous hour if in doubt
 (the rows written per table are also in the metrics line, `rows.<table>`).
 
-**6. Delete the old Python durable `MD_BINANCE/qdb_writer`** once step 5 looks right (about 30 minutes in). Its
-cursor is hours behind and only grows; the status page reports it as down until it is gone, and it is of no use
-for a rollback (see below, a rollback starts a fresh one).
+**6. Delete the old Python durable `MD_BINANCE/qdb_writer`** (done 2026-11-23 16:43). Its cursor was hours behind and
+only grew; it is of no use for a rollback (see below, a rollback starts a fresh one).
 
 ```
 /root/axioma-analytics/venv/bin/python -c "
@@ -253,12 +258,12 @@ async def main():
 asyncio.run(main())"
 ```
 
-Until `dataplane/streams.py` drops `qdb_writer` from MD_BINANCE (follow-up), `python -m dataplane provision`
-re-creates it (deliver all = the whole 72 h stream as pending): do not run provision before that change, or
-delete the durable again after it.
+`dataplane/streams.py` no longer provisions a consumer on MD_BINANCE, so `python -m dataplane provision` does not
+re-create it. (Do not run `provision` before `streams.py` is fixed: it still says MD_BINANCE `max_bytes` 150 GB while
+the live stream is 200 GiB, and would lower it.)
 
-Also after the cutover: a P9 table swap of a `bn_*` table (`dataplane/qdb_recreate.py`) must stop
-`dataplane-bn-writer`, not only `dataplane-qdb-writer` (`p9.writer_of` names `dataplane-bn-writer` for the bn_* market tables; a dp_* swap must stop both writers).
+A P9 table swap of a `bn_*` table (`dataplane/qdb_recreate.py`) must stop `dataplane-bn-writer`, not only
+`dataplane-qdb-writer`: `p9.writer_of` names `dataplane-bn-writer` for the bn_* market tables. A dp_* swap must stop both writers (see the ct caveat below).
 
 ### Rollback
 
@@ -286,11 +291,11 @@ The data written by the Rust writer stays (same rows). The `bn_writer` durable c
 then accumulates pending messages and shows as down on the status page: delete it the same way as in step 6 with
 `'bn_writer'` if the Rust writer is not coming back soon).
 
-## cTrader cutover runbook
+## cTrader cutover runbook (executed 2026-11-24 00:14 UTC, kept as the reinstall and rollback reference)
 
-Not done by the branch. Moves MD_CTRADER (`ct_depth` / `ct_spot`) from `dataplane-qdb-writer` to a second Rust
-instance, `dataplane-ct-writer` (same binary, `BN_STREAM=MD_CTRADER`, `WRITE_CTRADER=1`, durable `ct_writer`, no lag
-cap). Commands as root, after the branch is merged into `main`.
+Moved MD_CTRADER (`ct_depth` / `ct_spot`) from `dataplane-qdb-writer` to the second Rust instance,
+`dataplane-ct-writer` (same binary, `BN_STREAM=MD_CTRADER`, `WRITE_CTRADER=1`, durable `ct_writer`, no lag cap).
+Commands as root.
 
 **1. Build and install the binary.** The running `dataplane-bn-writer` keeps the old inode until it is restarted;
 the new binary writes byte-identical MD_BINANCE rows, so restarting it is optional (do it to run one version).
@@ -332,11 +337,14 @@ curl -sG localhost:9000/exec --data-urlencode "query=SELECT account, symbol_id, 
 curl -sG localhost:9000/exec --data-urlencode "query=SELECT target, count(), avg(latency_us) / 1000 FROM dp_visibility WHERE ts > dateadd('m', -10, now())"
 ```
 
-**5. Follow-ups once it looks right** (code changes, own branch): `dataplane/streams.py` stops provisioning
-`MD_CTRADER/qdb_writer` (until then `python -m dataplane provision` re-creates it with deliver all), then delete that
-durable as in step 6 of the Binance runbook (stream `MD_CTRADER`, durable `qdb_writer`); `p9.writer_of` must name
-`dataplane-ct-writer` for `ct_depth` / `ct_spot` (a P9 swap of a ct table must stop the Rust ct writer) and every
-writer for a dp_* swap; `webapp/status.py` should list the unit and the `MD_CTRADER/ct_writer` durable.
+**5. Open follow-ups** (code changes, not done; checked against the repo on 2026-11-24):
+- `dataplane/streams.py` still provisions `MD_CTRADER/qdb_writer`. The durable exists and nothing consumes it (2.95 M
+  pending on 2026-11-24). Remove it from `streams.py`, then delete the durable as in step 6 of the Binance runbook
+  (stream `MD_CTRADER`, durable `qdb_writer`).
+- `dataplane/p9.py` `writer_of` (lines 69-70) still maps `ct_depth` / `ct_spot` to `dataplane-qdb-writer`; a P9 swap of a
+  ct table must stop `dataplane-ct-writer`, and a dp_* swap must stop every writer.
+- `webapp/status.py` (`BUS_CONSUMERS`, `PLATFORM_UNITS`) lists `bn_writer` and `dataplane-bn-writer` but not `ct_writer`
+  or `dataplane-ct-writer`.
 
 ### Rollback (cTrader)
 

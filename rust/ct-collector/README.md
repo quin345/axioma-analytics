@@ -88,7 +88,7 @@ Python log messages word for word (`starting <instance> sink=bus token=<source>:
 
 | | Python | Rust | why |
 |---|---|---|---|
-| Event Hub (`SINK=eventhub`/`both`) | supported | exits 78 | not ported (bus only; Event Hub / Eventstream are being retired) |
+| Event Hub (`SINK=eventhub`/`both`) | supported | exits 78 | not ported (bus only; Event Hub / Eventstream are retired) |
 | Full outbox | drops the OLDEST buffered message | drops the NEWEST | bn-collector policy: queued messages are never touched; either way a counted `(run, pseq)` gap. At about 10 msgs/s with a 100 k buffer this needs a NATS outage of hours |
 | Hand-off queue overflow (20 000) | fatal with SINK=bus | no such queue | the Rust outbox is the only buffer |
 | Bus connections | two (one per publisher, names `src` and `src/spot`) | one, name `src` | one client carries both publishers |
@@ -128,22 +128,29 @@ Python log messages word for word (`starting <instance> sink=bus token=<source>:
 - `tests/e2e.rs` (the driver against an in-process fake server), `tests/exit.rs` (exit codes of the binary),
   `tests/token.rs` (TokenWatch, lock, read-only).
 
-## Deploy (not installed by this branch)
+## Deploy and production state
+
+In production for all six cTrader collector instances since 2026-11-24 00:15-00:17 UTC (EURUSD canary first):
+`icmarketssc-48449283-{XAUUSD,EURUSD}`, `icmarketssc-21643149-GBPUSD`, `acgmarkets-49208255-{NAS100,US500,USOIL}.pro`.
+Binary `/usr/local/bin/ct-collector`; one template drop-in `/etc/systemd/system/ctrader-collector@.service.d/rust.conf`
+(identical to `deploy/ctrader-collector-rust.conf`) applies to every instance, including ones added later from the admin
+page. Zero systemd restarts on 2026-11-24. **Unverified beyond about a day of uptime:** behaviour against the broker's live
+server over a long run (reconnect storms, token rejection and invalidation sequences, server-side heartbeats were
+exercised against a fake server only). Check with `journalctl -u 'ctrader-collector@*' --since -24h | grep -c FATAL` and
+`systemctl show -p NRestarts ctrader-collector@<instance>`.
+
+To rebuild and install a new binary:
 
 1. Build on the host: `cd /root/axioma-analytics/rust/ct-collector && cargo build --release --offline`.
 2. Install the binary atomically:
    `install -m 755 target/release/ct-collector /usr/local/bin/ct-collector.new && mv /usr/local/bin/ct-collector.new /usr/local/bin/ct-collector`
-3. Check that `/etc/ctrader-collector/<instance>.env` says `SINK=bus` (otherwise ct-collector exits 78 and
-   systemd does not restart it).
-4. Canary one instance (the least critical first, e.g. EURUSD) with the drop-in `deploy/ctrader-collector-rust.conf`:
-   `install -D -m 644 deploy/ctrader-collector-rust.conf /etc/systemd/system/ctrader-collector@icmarketssc-48449283-EURUSD.service.d/rust.conf && systemctl daemon-reload && systemctl restart ctrader-collector@icmarketssc-48449283-EURUSD`
-5. Check: `journalctl -u ctrader-collector@icmarketssc-48449283-EURUSD -n 30 -o cat` (`starting ... "impl": "rust"`,
-   `access token from account store ...`, `Subscribed to depth and spots`, after 60 s `bus stats` with
-   `depth_acked` and `spot_acked` rising and `depth_dropped` 0); `ct_depth` / `ct_spot` rows for the symbol
-   keep arriving; the qdb-writer logs no rejects.
-6. Then the other instances (per-instance drop-ins, or one `ctrader-collector@.service.d/rust.conf` for all,
-   including instances made later from the admin page).
+3. `/etc/ctrader-collector/<instance>.env` must say `SINK=bus` (otherwise ct-collector exits 78 and systemd does not restart it).
+4. Restart the least critical instance first (EURUSD): `systemctl restart ctrader-collector@icmarketssc-48449283-EURUSD`, then
+   `journalctl -u ctrader-collector@icmarketssc-48449283-EURUSD -n 30 -o cat` (`starting ... "impl": "rust"`,
+   `access token from account store ...`, `Subscribed to depth and spots`, after 60 s `bus stats` with `depth_acked` and
+   `spot_acked` rising and `depth_dropped` 0); `ct_depth` / `ct_spot` rows for the symbol keep arriving; the writer logs no rejects.
+5. Then the other instances.
 
-Rollback: remove the `rust.conf` drop-in, `systemctl daemon-reload`, `systemctl restart ctrader-collector@<instance>`:
-the unchanged Python unit runs again. A restart (either way) starts new run ids and new eventSeq bases, like
-any restart.
+Rollback to the Python collector: remove the `rust.conf` drop-in, `systemctl daemon-reload`, `systemctl restart
+ctrader-collector@<instance>`: the unchanged Python unit runs again. A restart (either way) starts new run ids and new
+eventSeq bases, like any restart.
