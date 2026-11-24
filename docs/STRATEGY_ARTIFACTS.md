@@ -1,18 +1,21 @@
 # Strategy artifacts
 
-Owner direction (2026-11-22): a strategy artifact is an output of the research pipeline, a monolith with its
-parameters baked in. The autotrade deployment stays as it is; an artifact can be deployed with its own parameters
-or with different ones; the bots running today stay as they are and stay deployable. The research outcome is shown
-in the catalog; deployment is the owner's decision.
+A strategy artifact is an output of the research pipeline, a monolith with its parameters baked in. The autotrade
+deployment (`ctrader_autotrade/`) runs an artifact with its own parameters or with different ones; the research outcome
+is shown in the catalog, and deployment is the owner's decision.
 
-Work is split in two phases:
+Two parts:
 
-- **Phase A (done, branch `feat/strategy-artifacts`)**: the bot runs the strategies the 1-minute strategy factory
-  produces, through optional `[strategy]` keys (the "bot keys" below). With none of them set, every instance
-  behaves exactly as before.
-- **Phase B (done, same branch)**: the artifact file `strategy.toml` emitted by `research/strategy_factory`, legacy
-  artifacts for the five bots that ran before it, parameter overrides on the admin deploy page. Phase B writes the bot
-  keys below. See "Research -> artifact -> deploy".
+- **Bot keys**: the bot runs the strategies the 1-minute strategy factory produces through optional `[strategy]` keys
+  (see "Bot keys" below). With none of them set, an instance is the pre-roles bot (z of `poc_reversion_<POC window>`,
+  hold one bar).
+- **Artifacts**: the file `strategy.toml` emitted by `research/strategy_factory`, five legacy artifacts for the
+  pre-roles bots, and parameter overrides on the admin deploy page. An artifact writes the bot keys below. See
+  "Research -> artifact -> deploy".
+
+Deployed today (README of `ctrader_autotrade/`, "Deployed instances"): `BTCUSDT-rev1-rng60` (`btcusd-bot`),
+`ETHUSDT-rev1-rng60` (`ethusd-bot`), `XAUUSDT-rng60-rev1` (`xauusd-bot`, `xauusd-bn-signal`) and
+`poc_reversion_1h-1m` (`eurusd-bot`, `gbpusd-bot`, `us500-bot`).
 
 ## Research -> artifact -> deploy
 
@@ -32,11 +35,15 @@ Work is split in two phases:
 3. **Deploy** (admin page `/admin/catalog`, then `/admin/deploy?strategy=<name>`): choose the instance name, execution
    account, symbols and a signal source per symbol; optionally change parameters. The deploy status
    (green `DEPLOYABLE`, "forward test / discretionary") is shown big; the research verdict and the bot gaps are shown
-   beside it in neutral colour, as on `/admin/research`, and never block anything. A legacy artifact reads a cTrader
-   signal: the form notes the collected data account (48449283; the demo execution account 48664595 is retired as a
-   stream) and offers "same as execution account" only when a tradable account has a collected stream. Preview shows the exact config and a table
+   beside it in neutral colour, as on `/admin/research`, and never block anything. The signal source of each traded
+   symbol is chosen on the form: a Binance symbol or a cTrader stream (broker, account, symbol id) that has rows in
+   QuestDB `ct_depth` from the last 24 hours and is not marked retired in `deploy/ctrader_streams.toml` or its local
+   overlay (`/etc/axioma/ctrader_streams.local.toml`); "same as execution account" is offered only when the execution
+   account has such a stream. The rendered `[data] source` follows from it: `questdb_binance` when every signal is a
+   Binance symbol, `questdb` when any is a cTrader stream (`deploy_catalog.data_source`). Preview shows the exact config and a table
    "parameter / artifact value / deployed value" (changed rows highlighted); confirm stages it and the root helper
-   installs it after `autotrade check`. Flow, CSRF, single-use preview token and the live-account refusal are as before.
+   installs it after `autotrade check`. The form uses a CSRF token and a single-use preview token, and refuses a live
+   execution account (the bot trades demo accounts only; `LIVE_TRADING_SUPPORTED = False` in `deploy_catalog.py`).
 
 ### Artifact format
 
@@ -85,7 +92,7 @@ discretionary). The factory maps the card to the bot keys as in "The catalog str
 below (`deploy.strategy_block`); a research artifact's `[strategy]`, `[risk]`, `[kill]` equal the test fixtures
 `ctrader_autotrade/tests/fixtures/strategy_*.toml` (test `test_research_artifacts_match_the_bot_config_fixtures`).
 
-Origin `legacy`: the five bots' templates converted with every value unchanged (provenance: the 5-minute hypothesis screen
+Origin `legacy`: the five pre-roles templates (5m, 15m, 30m, 1h and 1m) converted with every value unchanged (provenance: the 5-minute hypothesis screen
 `research/output/screen` for 5m, 15m, 30m, 1h; the 1-minute screen `docs/findings-1m-screen.md` for 1m; the bot design
 `ctrader_autotrade/DESIGN.md`). Rendering one with the same deploy choices as the 5-template renderer gives a
 byte-identical config (test `test_legacy_artifacts_render_byte_identical_to_the_template_renderer`, golden files from
@@ -269,8 +276,8 @@ and the real bot bars of the fixtures).
 
 ### The catalog strategies as bot configs
 
-`ctrader_autotrade/tests/fixtures/strategy_<name>.toml` (test fixtures, not deploy configs; all three cards are NOT
-DEPLOYABLE). Mapping from card.json `strategy`: roles.direction.name -> `direction`, roles.confirm.name ->
+`ctrader_autotrade/tests/fixtures/strategy_<name>.toml` (test fixtures, not deploy configs; the three cards are
+deployable like every artifact, with the research verdict "no edge after costs"). Mapping from card.json `strategy`: roles.direction.name -> `direction`, roles.confirm.name ->
 `confirm`, confirm_rule -> `confirm_mode`, journal (codes -> hypothesis names) -> `journal`, no size role ->
 `size = "off"`, hold_bars, zwindow (zmin_periods = zwindow // 4), entry_z, stop_k; vol_bars 12 / sigma_bar ->
 `stop_sigma = "parkinson"`; max_stop_bp 200 and fallback_stop_bp 60 are the bot's constants; rollover_same_side ->

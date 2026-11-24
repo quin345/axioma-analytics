@@ -5,6 +5,13 @@ price, with a point of control (POC) and a 70% value area, recomputed for each
 lookback window (1 h / 2 h / 3 h / 4 h). Every stop is written to a **local
 SQLite database** so the history is kept.
 
+The card, its record and the autotrade bot are three separate computations of the same kind of profile: the bot does
+not read `vap_run`. It builds its own VAP from its own 10 s buckets with the same vendored `analytics.volume_at_price`
+and the POC window of its timeframe (240 min at 5m, 15m, 30m and 1h; 60 min at 1m, `autotrade/timeframe.py`
+`vap_minutes`), see `ctrader_autotrade/DESIGN.md` section 4. The recorded windows here (60/120/180/240 min, `WINDOWS`
+in `webapp/build_vap.py` and `webapp/app.py`) match the `metrics_5m` / `metrics_15m` / `metrics_30m` / `metrics_1h`
+lookbacks of `docs/flat-export.md`; the 1-minute table `metrics_1m` has 15/30/60 min lookbacks instead.
+
 ## Where the data lives
 
 | Piece | Path | Notes |
@@ -12,7 +19,7 @@ SQLite database** so the history is kept.
 | Database | `webapp/data/axioma.db` (`DB_PATH`) | SQLite, WAL mode. Gitignored. |
 | Schema | `webapp/db.py` | `vap_run` (one row per stop) + `vap_level` (bins) |
 | Derivation | `webapp/analytics.py` | `volume_at_price`, `profiles_by_window` |
-| Kusto read | `webapp/queries.py` | `vap_ticks` (one scan, all windows) |
+| Raw read | `webapp/app.py` `_compute_vap`, `webapp/queries.py` `vap_ticks` | one scan for all windows. With `WEBAPP_RAW_SOURCE=platform` (production) the web app reads the same 10 s buckets from QuestDB `ct_depth` (up to 47 h) and Fabric `market.ct_depth` (older) through `depth_source` and never queries Kusto. `build_vap.py` still reads Kusto `agg_dom` (`kusto_client.KustoReader`), which receives no new rows (docs/SYSTEM_MAP.md), so it records stale data |
 | Job | `webapp/build_vap.py` | the cron/systemd entry point |
 | API | `webapp/app.py` | `GET /api/volume-at-price`, `…/windows`, `POST …/refresh` |
 
@@ -20,6 +27,14 @@ Grain is `(symbol_id, window_minutes, as_of)`, so a re-run inside one 5-minute
 slot **upserts** the same row instead of duplicating it.
 
 ## Cadence: every 5 minutes, on the grid
+
+**Status on this host.** No scheduler for `build_vap.py` is installed: there is no `/etc/cron.d/axioma-vap`, no
+`axioma-vap.timer` and no cron file for it in `deploy/`. The local record is not on a 5-minute grid:
+`vap_run` held 100 rows with the newest `as_of` 2026-11-24T14:15:00Z when this page was written (check with
+`sqlite3 -readonly webapp/data/axioma.db "select max(as_of), count(*) from vap_run"`). Rows come from the API
+refresh path (`refresh=1`, `POST /api/volume-at-price/refresh`); whether the web app refreshes on its own is
+unverified. The cron and systemd units below are the design for a scheduled recorder; the paths in them
+(`/home/azureuser/...`) are the old VM's, and on this host the repository is `/root/axioma-analytics`.
 
 The job runs **every 5 minutes**, on the mark - the same cadence
 the app uses for its cache (`CACHE_REFRESH_MINUTES`).
@@ -174,6 +189,11 @@ SQL_TABLE=vap_run
 
 Leave `SQL_SERVER` blank to turn the mirror off; the dashboard and the
 5-minute recorder do not depend on it.
+
+**Status on this host.** The mirror is not scheduled (no cron file in `deploy/` or `/etc/cron.d`), and the ODBC driver
+library `libodbc.so.2` is missing, so `export_vap_run.py` cannot connect (the backend test
+`test_sql_mirror_login_failure_names_the_grant` fails here for this reason). The other platform tables are in the
+Fabric SQL database `axioma-research` (`bars.metrics_<tf>`, see `docs/flat-export.md`).
 
 ### The identity has to be provisioned in the database
 
