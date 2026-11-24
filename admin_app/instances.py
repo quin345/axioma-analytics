@@ -22,7 +22,7 @@ HELPER_SRC = REPO / "ctrader_autotrade" / "ops" / "autotrade_ctl.py"
 HELPER = "/usr/local/sbin/autotrade-ctl"
 SUDO = "/usr/bin/sudo"
 HELPER_TIMEOUT_S = 60
-POST_ACTIONS = ("pause", "resume", "stop", "flatten", "delete")
+POST_ACTIONS = ("pause", "resume", "start", "stop", "flatten", "delete")
 STOP_OPTIONS = dict(leave="--leave-orders", cancel="--cancel-pending", close="--close-positions")
 STOP_LABELS = dict(leave="Leave orders and positions as they are (default)",
                    cancel="Cancel pending orders, keep positions open",
@@ -54,9 +54,10 @@ def _delete_block(inst, running: bool, j: dict) -> Optional[str]:
 
 
 def list_instances(ct_dir: Optional[Path] = None, unit_dir: Optional[Path] = None,
-                   run: Callable = subprocess.run) -> list:
+                   run: Callable = subprocess.run, brokers: Optional[dict] = None) -> list:
     m = ctl()
-    found = m.discover(Path(ct_dir) if ct_dir else m.CT_DIR, Path(unit_dir) if unit_dir else m.UNIT_DIR)
+    found = m.discover(Path(ct_dir) if ct_dir else m.CT_DIR, Path(unit_dir) if unit_dir else m.UNIT_DIR,
+                      brokers)
     rows = []
     for name in sorted(found):
         inst = found[name]
@@ -70,7 +71,7 @@ def list_instances(ct_dir: Optional[Path] = None, unit_dir: Optional[Path] = Non
             symbols=", ".join(inst.meta.get("symbols") or []), source=inst.meta.get("source"), host=host,
             live=("live" in host.lower()) or bool(j.get("is_live")),
             account_id=j.get("account_id") or inst.meta.get("account"),
-            unit=inst.unit or "not installed", active=st["ActiveState"], sub=st["SubState"],
+            unit=inst.unit or "not installed", has_unit=bool(inst.unit), active=st["ActiveState"], sub=st["SubState"],
             unit_file=st["UnitFileState"], running=running, paused=cf["paused"], killed=cf["killed"],
             journal_ok=bool(j.get("ok")), open_positions=j.get("open_positions"),
             pending_orders=j.get("pending_orders"), delete_block=_delete_block(inst, running, j)))

@@ -2,7 +2,7 @@
 """autotrade_ctl: the admin app's narrow root helper for the autotrade instances (run ONLY via sudo).
 
     autotrade_ctl <action> <instance-name> [--close-positions | --cancel-pending | --leave-orders]
-    action: pause | resume | stop | flatten | delete-check | delete | deploy
+    action: pause | resume | start | stop | flatten | delete-check | delete | deploy
 
 The instance name must equal the [instance] name of one ctrader_autotrade/config*.toml (exact match); the
 config path, state dir, log dir and unit are resolved from that match. No path is ever taken from the caller.
@@ -13,6 +13,9 @@ bot's own output (account, balance) is never relayed.
 Semantics (checked against autotrade/runner.py, control.py and __main__.py):
 
 - pause / resume: write / remove state/PAUSE (no new entries; open positions still exit on schedule).
+- start: systemctl start of a stopped unit. Already running: nothing done. Refused without an installed unit, while
+  another process holds the instance lock, and while state/KILL exists (a bot with KILL exits at once; the
+  operator removes KILL first, this helper never does). PAUSE is kept: a paused bot starts paused.
 - stop [--leave-orders]  (default): stop the unit; the bot sends nothing to the broker (STOP_MODE=leave).
   stop --cancel-pending: the bot cancels its own resting orders on the way down, positions stay (cancel).
   stop --close-positions: the bot cancels its resting orders and closes its positions (close = its flatten).
@@ -70,8 +73,9 @@ UNIT_DIR = Path("/etc/systemd/system")
 ARCHIVE_ROOT = Path("/root/axioma-archive")
 LOG_PATH = Path("/var/log/axioma/autotrade-ctl.log")
 SYSTEMCTL = "/usr/bin/systemctl"
+STREAMS_LOCAL = Path("/etc/axioma/ctrader_streams.local.toml")   # = ops/deploy_catalog.py STREAMS_LOCAL (overlay)
 
-ACTIONS = ("pause", "resume", "stop", "flatten", "delete-check", "delete", "deploy")
+ACTIONS = ("pause", "resume", "start", "stop", "flatten", "delete-check", "delete", "deploy")
 DEPLOY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")   # with DEPLOY_NAME_LEN: = ops/deploy_catalog.py DEPLOY_NAME_RE
 DEPLOY_NAME_LEN = (3, 16)                               # 16 = the bot's [instance] name limit
 # [strategy] keys a deploy may write: = ops/deploy_catalog.py SECTION_KEYS["strategy"] (the role keys of
@@ -178,14 +182,42 @@ def _flat(data: dict) -> dict:
     return out
 
 
-def _meta(data: dict, flat: dict) -> dict:
+def stream_brokers(ct_dir: Path, local: Path = None) -> dict:
+    """(account str, symbol_id int) -> broker label from the collected-stream table (deploy/ctrader_streams.toml,
+    then the host overlay, which replaces an entry of the same key). Read-only; unreadable = none."""
+    out: dict = dict()
+    for f in (Path(ct_dir).parent / "deploy" / "ctrader_streams.toml", STREAMS_LOCAL if local is None else local):
+        try:
+            data = tomllib.loads(Path(f).read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for e in data.get("stream") or ():
+            if isinstance(e, dict) and isinstance(e.get("broker"), str) and e["broker"] \
+                    and isinstance(e.get("symbol_id"), int):
+                out[(str(e.get("account", "")), e["symbol_id"])] = e["broker"]
+            elif isinstance(e, dict) and isinstance(e.get("symbol_id"), int):
+                out.pop((str(e.get("account", "")), e["symbol_id"]), None)
+    return out
+
+
+def _signal_label(sym: str, spec, brokers: dict) -> str:
+    """<broker/venue>-<traded symbol>; "?-<symbol> (account A id S)" when no stream row names the broker."""
+    spec = spec if isinstance(spec, dict) else dict()
+    if spec.get("venue") == "binance":
+        return f"binance-{spec.get('symbol', sym)}"
+    acct, sid = str(spec.get("account", "")), spec.get("symbol_id")
+    broker = brokers.get((acct, sid))
+    return f"{broker}-{sym}" if broker else f"?-{sym} (account {acct} id {sid})"
+
+
+def _meta(data: dict, flat: dict, brokers: dict = None) -> dict:
     inst, dat = data.get("instance") or dict(), data.get("data") or dict()
     source = dat.get("source", "kql")
     bn = dat.get("binance_symbols")
     if isinstance(bn, dict) and bn:
         source = f"{source} (" + ", ".join(f"{k}<-{v}" for k, v in sorted(bn.items())) + ")"
     elif isinstance(data.get("signal"), dict):
-        source = "signal: " + ", ".join(sorted(data["signal"]))
+        source = ", ".join(_signal_label(k, v, brokers or dict()) for k, v in sorted(data["signal"].items()))
     syms = flat.get("symbols")
     ex = data.get("execution") if isinstance(data.get("execution"), dict) else dict()
     acct = ex.get("account")
@@ -226,11 +258,13 @@ def unit_configs(unit_dir: Path, ct_dir: Path) -> dict:
     return out
 
 
-def discover(ct_dir: Path = CT_DIR, unit_dir: Path = UNIT_DIR) -> dict:
+def discover(ct_dir: Path = CT_DIR, unit_dir: Path = UNIT_DIR, brokers: dict = None) -> dict:
     """name -> Instance. A name defined by two configs is ambiguous and dropped (every action refuses it)."""
     found: dict = dict()
     dup: set = set()
     units = unit_configs(unit_dir, ct_dir)
+    if brokers is None:
+        brokers = stream_brokers(ct_dir)
     ct_dir = ct_dir.resolve()
     for cfg in sorted(ct_dir.glob("config*.toml")):
         if cfg.is_symlink() or not cfg.is_file():
@@ -248,7 +282,7 @@ def discover(ct_dir: Path = CT_DIR, unit_dir: Path = UNIT_DIR) -> dict:
         ld = (ld if ld.is_absolute() else ct_dir / ld).resolve()
         unit, upath = units.get(cfg.resolve(), (None, None))
         inst = Instance(name, cfg.resolve(), sd, ld, bool(flat.get("close_on_shutdown", True)), unit, upath,
-                        _meta(data, flat))
+                        _meta(data, flat, brokers))
         if name in found:
             dup.add(name)
         found[name] = inst
@@ -526,6 +560,27 @@ class Ctl:
         note = "; KILL is present, the bot stays stopped" if (sd / "KILL").exists() else ""
         return f"resumed: PAUSE removed{note}"
 
+    # -- start --
+    def start(self, inst: Instance, args) -> str:
+        if not inst.unit:
+            raise Refused(f"refused: {inst.name} has no installed unit")
+        st = self._status(inst)
+        if is_running(st):
+            return "already running; nothing done"
+        if lock_held(inst.state_dir):
+            raise Refused(f"refused: {inst.name} runs outside its unit (instance lock held); stop that process first")
+        if (inst.state_dir / "KILL").exists():
+            raise Refused(f"refused: {inst.name} has a KILL file; a bot with KILL exits at once. "
+                          f"Remove {inst.state_dir / 'KILL'} first, then start it")
+        try:
+            code = self._systemctl("start", inst.unit, timeout=START_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"failed: systemctl start {inst.unit} did not return within {START_TIMEOUT_S} s")
+        if code != 0:
+            raise Refused(f"failed: systemctl start {inst.unit} exited {code}")
+        paused = "; PAUSE is present, no new entries" if (inst.state_dir / "PAUSE").exists() else ""
+        return f"started {inst.unit}{paused}; {_counts_text(journal_counts(inst.state_dir))}"
+
     # -- stop --
     def _stop_with_mode(self, inst: Instance, st: dict, mode: str) -> str:
         """Stop a running unit so that its shutdown does exactly `mode` (leave | cancel | close); refuse when
@@ -793,7 +848,7 @@ class Ctl:
             if args.action == "deploy":
                 return 0, self.deploy(args.name)
             inst = resolve(args.name, self.ct_dir, self.unit_dir)
-            fn = dict(pause=self.pause, resume=self.resume, stop=self.stop, flatten=self.flatten)
+            fn = dict(pause=self.pause, resume=self.resume, start=self.start, stop=self.stop, flatten=self.flatten)
             fn["delete-check"], fn["delete"] = self.delete_check, self.delete
             return 0, fn[args.action](inst, args)
         except Refused as exc:

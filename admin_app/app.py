@@ -58,6 +58,10 @@ Pause: no new entries, open positions still exit on schedule.</p>
 <form method="post" action="/admin/instances/{{ i.name }}/flatten" style="display:inline"
  onsubmit="return confirm('Flatten {{ i.name }}: closes {{ i.open_positions if i.journal_ok else 'all' }} positions and cancels {{ i.pending_orders if i.journal_ok else 'all' }} pending orders{{ ' (the running bot is stopped and started again)' if i.running else '' }}.')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button>Flatten</button></form>
+{% if not i.running and i.has_unit %}
+<form method="post" action="/admin/instances/{{ i.name }}/start" style="display:inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button>Start</button></form>
+{% endif %}
 {% if i.running %}
 <form method="post" action="/admin/instances/{{ i.name }}/stop" style="display:inline-block;border:1px solid #ccc;padding:2px">
 <input type="hidden" name="csrf" value="{{ csrf }}">

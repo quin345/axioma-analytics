@@ -3,6 +3,12 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-24
+
+### Autotrade instances page: Start action and broker-symbol signal label
+- A stopped bot had no Start button (only the shell could restart it). New `autotrade-ctl start <name>` (helper) and a Start button on `/admin/instances` for every bot that is not running and has a unit. The helper does `systemctl start` only: it is a no-op when the unit already runs and refuses without a unit, when the instance lock is held outside the unit, and when `state/KILL` exists (a bot with KILL exits at once; the helper never removes KILL). PAUSE is kept (a paused bot starts paused). Needs a re-install of `/usr/local/sbin/autotrade-ctl` and a restart of `axioma-admin`.
+- The "Signal source" column of a `[signal]` bot now reads `<broker>-<symbol>` (e.g. `icmarketssc-BTCUSD`, `binance-BTCUSDT`) instead of `signal: BTCUSD`. The broker of a cTrader signal comes from the optional `broker` key of the collected-stream table (`deploy/ctrader_streams.toml` plus `/etc/axioma/ctrader_streams.local.toml`) by (account, symbol_id); with no row the label is `?-<symbol> (account <a> id <sid>)`. The four repo stream rows now carry `broker = "icmarketssc"`.
+
 ## 2026-11-23
 
 ### collector-ctl refused an empty streams overlay
