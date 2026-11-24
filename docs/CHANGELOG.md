@@ -3,6 +3,15 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-24
+
+### cTrader moved to the Rust writer and collector (deployed)
+- **Writer:** `dataplane-ct-writer` (Rust, `bn-qdb-writer` with `WRITE_CTRADER=1`, durable `MD_CTRADER/ct_writer`, deliver new, no lag cap) started 00:14:41 UTC and writes `ct_depth`/`ct_spot`. `/etc/dataplane/qdb-writer.env`: `WRITER_EXCLUDE_STREAMS=MD_BINANCE,MD_CTRADER` (old file kept as `.bak-ctcutover`), `dataplane-qdb-writer` restarted 00:14:58 and now consumes OPS only. Its `MD_CTRADER/qdb_writer` durable is idle, not deleted. `/usr/local/bin/bn-qdb-writer` replaced; the running Binance writer keeps its old binary until its next restart.
+- **Collector:** `/usr/local/bin/ct-collector` installed. Canary `ctrader-collector@icmarketssc-48449283-EURUSD` (own drop-in `rust.conf`) restarted 00:15:15 UTC; then the template drop-in `/etc/systemd/system/ctrader-collector@.service.d/rust.conf` and restarts of `icmarketssc-48449283-XAUUSD`, `icmarketssc-21643149-GBPUSD`, `acgmarkets-49208255-{NAS100,US500,USOIL}.pro` at 00:17 UTC. All six run `impl: rust`, depth/spot acked, `depth_dropped` 0, no rejects. Every instance had `SINK=bus`.
+- Interruption: each restarted collector lost its feed for about a minute, and each restart starts new run ids and eventSeq bases (as any restart does). The owner accepted data loss for minutes during the cutover.
+- Found while checking: no `ctrader-collector@icmarketssc-48449283-BTCUSD` unit exists on the host (the system map listed it as running); it was not restarted by this cutover. Status recorded in `docs/SYSTEM_MAP.md`.
+- Rollback (either side): exclude MD_CTRADER back on the Python writer and restart it, then `systemctl disable --now dataplane-ct-writer`; for collectors remove `rust.conf` (instance or template), daemon-reload, restart.
+
 ## 2026-11-23
 
 ### Rust cTrader writer and collector merged to `main` (not deployed)
