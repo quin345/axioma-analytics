@@ -7,6 +7,14 @@ calls the same `analytics.py` functions the `/api/*` routes use, on the same
 10-second buckets, so a stored value matches what that card would show over
 that slot.
 
+The same export runs at five resolutions: `metrics_1m`, `metrics_5m`, `metrics_15m`, `metrics_30m` and `metrics_1h`
+(`export_flat.TIMEFRAMES`; sections below), each also written to Fabric `bars.metrics_<tf>`. The autotrade bot does not
+read these tables. It builds its own bars from 10 s buckets with the same vendored functions, and its timeframes
+(`ctrader_autotrade/autotrade/timeframe.py`: `TF_1M`, `TF_5M`, `TF_15M`, `TF_30M`, `TF_1H`) mirror `TIMEFRAMES` (slot
+width and VAP lookbacks); `ctrader_autotrade/tests/test_timeframe.py` pins the equality, and the bot's feature tests
+compare its bars with `metrics_5m` / `metrics_1m` rows (parity by construction, `ctrader_autotrade/DESIGN.md` section 4).
+The seven deployed bots trade on 1-minute bars (`metrics_1m` shape: VAP lookback 60 min for the POC).
+
 ## Where it lives
 
 | Piece | Where |
@@ -14,7 +22,7 @@ that slot.
 | Table | `metrics_5m` in `webapp/data/axioma.db` (gitignored) |
 | Storage code | `webapp/db.py`: `ensure_metrics_table`, `save_metrics`, `metrics_summary` |
 | Job | `webapp/export_flat.py` |
-| Raw depth reads | QuestDB `ct_depth` since 2026-11-23 (`depth_source.QuestDepth`; `fabric` for backfills, `kusto` = the legacy `queries.*_range` path) |
+| Raw depth reads | QuestDB `ct_depth` (`depth_source.QuestDepth`; `fabric` for backfills, `kusto` = the legacy `queries.*_range` path, which reads a table that receives no new rows) |
 | Tests | `webapp/tests/test_backend.py` (`test_export_flat_*`) |
 
 The primary key is `(ctid_trader_account, symbol_id, slot_end)`, and writes are
@@ -125,9 +133,8 @@ The 5-minute export runs from cron on the server; the files are kept in the repo
 `deploy/axioma-flat.logrotate` (to `/etc/logrotate.d/axioma-flat`, mode 644).
 
 - 5m: `*/5 * * * *`, `export_flat.py --recent 3`
-- 1m: `* * * * *`, `export_flat.py --timeframe 1m --recent 5` (stopped on 2026-11-20 after the
-  1-minute screen, resumed the same day for the 1-minute forward-test bot; see
-  `docs/findings-1m-screen.md`)
+- 1m: `* * * * *`, `export_flat.py --timeframe 1m --recent 5` (the 1-minute screen, `docs/findings-1m-screen.md`, and
+  the 1-minute bots use these bar definitions)
 - 15m: `*/15 * * * *`, `export_flat.py --timeframe 15m --recent 3` (30m: `*/30`, 1h: `0 * * * *`, same flags)
 
 Each job runs as root only to read the root-only `.env`, then drops to the
@@ -135,7 +142,7 @@ Each job runs as root only to read the root-only `.env`, then drops to the
 files stay owned by the web service's user. `flock -n` skips a run while the
 previous one is still going, and `--recent` re-exports a few closed slots, so a
 missed or failed run is healed by the next one (idempotent upsert). Logs go to
-`/var/log/axioma/flat-5m.log` and `/var/log/axioma/flat-1m.log`.
+`/var/log/axioma/flat-{5m,1m,15m,30m,1h}.log`.
 
 After downtime longer than the `--recent` window, backfill by hand, e.g.
 
@@ -165,22 +172,24 @@ sqlite3 -readonly webapp/data/axioma.db \
 To hand someone a file, dump the table:
 `sqlite3 -header -csv -readonly webapp/data/axioma.db "SELECT * FROM metrics_5m" > metrics_5m.csv`.
 
-## Data-platform switches (P7d; production since 2026-11-23: `questdb` + Fabric sink)
+## Data-platform switches (P7d; production: `questdb` + Fabric sink)
 
-- `EXPORT_FLAT_SOURCE=kusto|questdb|fabric` (or `--source`): the raw depth source. `kusto` (default) reads `agg_dom`;
-  `questdb` reads `ct_depth` (live, the window including the 240 min VAP lookback must be within 47 h, else the
-  instrument errors and says to use `fabric`); `fabric` reads `market.ct_depth` (backfill). Same row shapes, same
-  analytics. `QUESTDB_URL` overrides `http://127.0.0.1:9000`.
+- `EXPORT_FLAT_SOURCE=kusto|questdb|fabric` (or `--source`): the raw depth source. `kusto` (the script's default) reads
+  `agg_dom`, which receives no new rows; `questdb` reads `ct_depth` (live, the window including the longest VAP lookback
+  must be within 47 h, else the instrument errors and says to use `fabric`); `fabric` reads `market.ct_depth`
+  (backfill). Same row shapes, same analytics. `QUESTDB_URL` overrides `http://127.0.0.1:9000`.
 - `EXPORT_FLAT_FABRIC=1` (or `--fabric`): after the SQLite write, upsert the same rows (same `computed_at`) into
   Fabric `bars.metrics_<tf>` (DELETE of the slot range then INSERT, per instrument, in one transaction). A Fabric
   failure is logged to stderr (`ERR fabric ...`) and the exit code is unaffected.
 - The webapp serves `/api/series` (and the analytics built on it) and `/api/tick-gaps` from QuestDB when
   `WEBAPP_RAW_SOURCE=questdb` and the window lies within 47 h; otherwise Kusto. `WEBAPP_RAW_SOURCE=platform`
-  (production since 2026-11-23) serves every cTrader read from QuestDB and Fabric and never queries Kusto.
-- Production cron (`deploy/axioma-flat.cron`): `EXPORT_FLAT_SOURCE=questdb`, `EXPORT_FLAT_FABRIC=1`. Since the
-  48664595 collectors stopped (2026-11-23) the exported instruments are the 48449283 streams (`48449283:41` XAUUSD,
-  `48449283:114` BTCUSD); earlier rows of 48664595 stay in the tables under their own key. A QuestDB-built slot was
-  checked against the Kusto-built SQLite rows on 2026-11-23: 12 x 5m and 20 x 1m slots of both 48664595 streams,
-  0 of 3 880 cells differ. Backfill of the 48449283 bars since its collectors started (2026-11-22 05:20), e.g. 5m:
+  (production) serves every cTrader read from QuestDB and Fabric and never queries Kusto.
+- Production cron (`deploy/axioma-flat.cron`, installed at `/etc/cron.d/axioma-flat`): `EXPORT_FLAT_SOURCE=questdb`,
+  `EXPORT_FLAT_FABRIC=1`. The exported instruments are every stream the collectors publish to the bus: the streams of
+  the running `ctrader-collector@*` units (at the time of writing 48449283 XAUUSD and EURUSD, 21643149 GBPUSD, and
+  49208255 NAS100.pro, US500.pro and USOIL.pro; list them with `systemctl list-units 'ctrader-collector@*'`), keyed
+  `(broker, account, symbol_id)` in `ct_depth`. Earlier rows of streams whose collector stopped (48664595; 48449283
+  BTCUSD) stay in the tables under their own key. The bots' `[signal]` entries name streams of this set by
+  (account, symbol id). A backfill older than 47 h uses the Fabric source, e.g. 5m:
   `cd webapp && EXPORT_FLAT_SOURCE=fabric ../venv/bin/python export_flat.py --account 48449283 --start 2026-11-22T05:00 --end <cutover>`
   (as `axioma`, like the cron line).
