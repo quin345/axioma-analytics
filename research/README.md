@@ -2,9 +2,28 @@
 
 Quant research over the local record store `webapp/data/axioma.db`, mainly the
 5-minute table `metrics_5m` and, for the hypothesis screen, the 1-minute table `metrics_1m`
-(see `docs/flat-export.md`). It is separate from the
-webapp: it never imports Flask or Kusto and opens the database **read-only**
-(`mode=ro`), so it cannot block the cron jobs that write to it.
+(see `docs/flat-export.md`), plus raw market data from QuestDB (the last 47 h) and Fabric SQL
+`axioma-research` (everything older). It is separate from the webapp: it never imports Flask and
+opens the database **read-only** (`mode=ro`), so it cannot block the cron jobs that write to it. The core
+`pipeline/` never touches Kusto; only the legacy CFD-quote reader `leadlag/kusto.py` and the studies that import
+it do (see "Data sources").
+
+## Data sources
+
+| Source | Used for | Code |
+| --- | --- | --- |
+| SQLite `webapp/data/axioma.db` (read-only) | bar tables `metrics_5m|1m|15m|30m|1h`, written by the `export_flat` cron (raw depth from QuestDB `ct_depth`, `EXPORT_FLAT_SOURCE=questdb` in `/etc/cron.d/axioma-flat`) | `pipeline/data.py`, `run_pipeline.py`, `run_screen.py`, `binance1m/` |
+| QuestDB (`127.0.0.1:9000`, SELECT only) | recent data: `bn_*` and `ct_depth` (about 47 h), `ct_tick` (history) | `leadlag/questdb.py`, `binance5m/bars.py`, `strategy_factory/sources.py`, `binance_wide/ctick.py`, `binance_wide/live.py` |
+| Fabric SQL `axioma-research` | history: `market.bn_*`, `market.ct_depth`, `market.ct_tick`, `archive.kusto_agg_dom_*` | `common/fabric.py` (chunked, parquet-cached in `output/fabric_cache`) |
+| Kusto `agg_dom` (**being retired**) | CFD quotes of acgmarkets/136 and icmarketssc/41 up to the 2026-11-23 cutover | `leadlag/kusto.py`, called by `binance1m/cfd.py`, `binance_wide/run.py`, `binance_wide/confirm.py`, `binance_wide/freeze_extract.py`, `leadlag/run.py` |
+| data.binance.vision archives | klines, index, premium, bookDepth, metrics, funding | `binance_wide/archive.py`, `binance1m/archive.py`, `leadlag/binance_archive.py` |
+
+Source switch for the loaders in `common/fabric.py`: `source = questdb | fabric | auto` (env `AXIOMA_RESEARCH_SOURCE`,
+CLI `--live-source`); `auto` sends a window that starts more than 44 h ago to Fabric and newer ones to QuestDB.
+The Kusto path is the last fallback of `leadlag.kusto.load_cfd_day`: local parquet cache, then Fabric
+`archive.kusto_agg_dom_*`, then live Kusto. Kusto `agg_dom` has had no new rows since the 2026-11-23 cutover, so a
+day after that date is never found there; the replacement is `market.ct_depth` / QuestDB `ct_depth` (as
+`strategy_factory/sources.py` already reads it). `binance1m/cfd.py:28` is still pinned to account 48664595.
 
 ## Layout
 
@@ -84,8 +103,9 @@ of time, then test the picks once on a later stretch that played no part in choo
 | `run_screen.py` | End-to-end run; writes `output/screen/` (5m) or `output/screen_1m/` (1m) |
 
 ```bash
-# 1. Pull the data from KQL into metrics_5m (webapp side; the research code never talks to Kusto)
-cd webapp && ../venv/bin/python export_flat.py --start 2026-11-05T08:00 --chunk-minutes 360 && cd ..
+# 1. Fill metrics_5m (webapp side; the cron keeps it current). A backfill older than 47 h reads Fabric:
+#    the code default of --source is kusto when EXPORT_FLAT_SOURCE is unset, so name the source
+cd webapp && ../venv/bin/python export_flat.py --source fabric --start 2026-11-05T08:00 --chunk-minutes 360 && cd ..
 # 2. Screen
 venv/bin/python research/run_screen.py            # 5-minute bars; --split 0.6 --top 3 --fdr 0.10 --block-hours 4
 venv/bin/python research/run_screen.py --timeframe 1m   # 1-minute bars from metrics_1m -> output/screen_1m
@@ -208,7 +228,7 @@ trade; Binance prices stand in for the CFD's, so indicative only).
 One run per symbol (XAUUSDT, ETHUSDT, BTCUSDT): 20 pre-registered hypotheses on 1-minute bars -> top 3 -> a strategy
 `SYMBOL-strat-name` with a backtest on Binance taker and cTrader CFD costs -> a card in `strategy_catalog/`.
 Pre-registration `strategy_factory/PREREGISTRATION.md` (locked), usage and layout `strategy_factory/README.md`,
-data limits `docs/STRATEGY_FACTORY_DATA.md`. CLI: `python -m research.strategy_factory run --symbol BTCUSDT [--dry-run]`.
+data limits `docs/STRATEGY_FACTORY_DATA.md`. It reads QuestDB for recent data and Fabric for history, not Kusto. CLI: `python -m research.strategy_factory run --symbol BTCUSDT [--dry-run]`.
 
 ## Publishing to the webapp (`/research/`)
 
@@ -247,3 +267,7 @@ loaders (`leadlag.questdb`, `leadlag.kusto`, `binance_wide.ctick`, `binance_wide
 `source="questdb"|"fabric"|"auto"` (env `AXIOMA_RESEARCH_SOURCE`, CLI `--live-source`); auto = Fabric for data older
 than 44 h. Equivalence gate: `nice -n 10 venv/bin/python research/common/equiv_check.py`. Sealed-confirmation
 deviation and the frozen extract: `binance_wide/DEVIATION_fabric.md`, `binance_wide/FROZEN_MANIFEST.json`.
+
+Other studies with their own README: `leadlag/README.md` (lead-lag between brokers and Binance), `binance1m/README.md`
+(1-minute bot hypotheses), `binance_wide/README.md` (Binance-wide hypotheses for the XAUUSD CFD),
+`strategy_factory/README.md`.

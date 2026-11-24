@@ -29,7 +29,7 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 | catalog.py | naming, card.json / card.md / strategy.toml, INDEX.md / index.json, regenerate() |
 | run.py, __main__.py | one run; CLI |
 | inventory.py | data coverage counts |
-| tests/ | 22 tests on synthetic data (no database, no network) |
+| tests/ | 26 tests on synthetic data (no database, no network) |
 
 ## Commands
 
@@ -42,7 +42,7 @@ nice -n 10 venv/bin/python -m research.strategy_factory run --symbol XAUUSDT    
 venv/bin/python -m unittest discover -s research/strategy_factory/tests -t .
 ```
 
-Real runs (next phase, one worker per symbol, sequentially or at most two at a time):
+Real runs (one worker per symbol, sequentially or at most two at a time; the three catalog strategies came from runs of 2026-11-22):
 
 ```bash
 nice -n 10 venv/bin/python -m research.strategy_factory run --symbol XAUUSDT --source auto
@@ -59,6 +59,12 @@ Expected cost per run (estimated from the dry runs; 2025-12-08 .. 2026-11-19 is 
 | ETHUSDT | klines / index / premium (about 33 files each, about 70 MB) + bookDepth + metrics (about 210 MB) + BTCUSDT klines (cached) | same | same |
 
 Single-threaded Python, one Fabric connection, QuestDB only for the last 44 h of late tiers. Run under nice -n 10.
+Data sources: Fabric `market.ct_tick` / `market.ct_depth` / `market.bn_*` for history, QuestDB for recent data (through
+`common/fabric.py`, `--source auto|questdb|fabric`), the Binance archives for the long tiers. No Kusto reader is used
+by this package (`grep -in kusto research/strategy_factory/*.py` finds none).
+One stale default: `sources.cfd_depth_frame` (`sources.py:283`) defaults to account 48664595, which has had no new rows
+since 2026-11-23 (the collected account is 48449283); the BTCUSD/ETHUSD CFD depth tier is therefore limited to that
+history. Unverified: whether that tier is meant to be re-pointed; owner decision.
 
 ## Protocol in brief
 
