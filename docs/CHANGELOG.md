@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-24
 
+### MD_BINANCE shipping to Fabric restored (live 2026-11-24 01:11 UTC)
+- Owner decision (reversing the 2026-11-23 14:13 stop): all QuestDB market data goes to Fabric. Merged `feat/ship-binance-fabric` (commit `b6fe0ab`) into `main`; `SHIP_STREAMS` now `MD_BINANCE,OPS,MD_CTRADER` (`/etc/dataplane/fabric-shipper.env`, old file `.bak-binance`).
+- Durable `MD_BINANCE/fabric_shipper` created with `dataplane.tools.ship_durable --start-seq 227657337 --apply` after re-reading `meta.ship_offset` (last Fabric seq 227657336, 14:04:07 UTC). Shipper restarted 01:11; first minute: 300 000 messages in three batches, no errors; backlog 110 M messages.
+- Expect about 15 h of catch-up at 5 k/s against 2.9 k/s live. Memory: the shipper uses about 0.6 GB more while behind (bench). This does not reduce QuestDB's memory, which is the largest user.
+- Rollback: restore the old env (`SHIP_STREAMS=OPS,MD_CTRADER`) and restart. The durable is kept; it only accrues pending. Nothing is deleted; replays are idempotent through the Fabric primary key.
+
 ### MD_BINANCE stream cap raised to 200 GiB (NATS file store 240 GB)
 - The `MD_BINANCE` stream had reached its 150 GiB cap (161.1 GB) and was discarding the oldest messages (about 56 h retained, not the 72 h in the docs). Raised `max_bytes` to 200 GiB via a JetStream update (messages and consumers kept; `bn_writer` 0 pending). That needed `max_file_store` 200 GB → 240 GB (reservation 213 GiB) in `deploy/nats/nats-server.conf` (also `/etc/nats/`), so the NATS container was restarted once (collectors and writers reconnected; `write_errors` 0).
 
