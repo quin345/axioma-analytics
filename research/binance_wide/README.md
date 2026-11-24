@@ -19,12 +19,17 @@ with an untouched, sealed confirmation tier (`PREREGISTRATION.md`), results in `
 | `minute.py` | Binance 1-minute bucket grid: klines per symbol, XAUUSDT aggTrades micro-aggregates |
 | `features.py` | feature builders per family (F1-F9) and calendar masks; the no-look-ahead rule lives here |
 | `own.py` | the target price: proxy index (`ProxyIndex`) or CFD quotes (`CfdQuotes`); targets, controls, closures |
-| `ctick.py` | QuestDB `ct_tick` loader (bid/ask as-of merge) for the historical cTrader quotes |
+| `ctick.py` | `ct_tick` loader (bid/ask as-of merge) for the historical cTrader quotes: Fabric `market.ct_tick` for old days, QuestDB for recent ones (`source=auto`) |
+| `live.py` | live-only F3 features (H18, H19) from the QuestDB / Fabric `bn_*` collector tables |
 | `panel.py` | panel / closure (F7) / funding-settlement (H24) tables for a tier |
 | `stats.py` | partial block IC with day clusters, HAC, walk-forward by month, event tests, Simes/BH, Li-Ji |
 | `screen.py` | cells, hierarchy, frozen best cells, validation, selection |
 | `overlay.py` | F10: filters on the 1m and 5m bots with their execution simulator (binance1m/econ.py) |
 | `run.py` | CLI `--tier {explore,proxy,cfd}`; `confirm.py` for Tier B |
+| `seal.py` | writes the next sealed confirmation list from a Tier A run (rule in `PREREGISTRATION.md` section 5) |
+| `freeze_extract.py`, `FROZEN_MANIFEST.json` | D10: parquet extract of the confirmation window's live inputs (QuestDB would drop them after 48 h) with sha256 checksums; the extract itself lives in the main checkout, only the manifest is committed |
+| `f7split.py` | F7 closure robustness split (descriptive) |
+| `DEVIATION_fabric.md`, `equivalence_2026-11-21.json` | note and evidence for reading Fabric instead of QuestDB / Kusto in the sealed tests |
 | `report.py` | markdown report |
 
 ## Run
@@ -33,7 +38,7 @@ with an untouched, sealed confirmation tier (`PREREGISTRATION.md`), results in `
 cd research
 export DB_PATH=/root/axioma-analytics/webapp/data/axioma.db            # SQLite bars, opened read-only
 export LEADLAG_CACHE=/root/axioma-analytics/research/leadlag/cache     # shared aggTrades/Kusto cache (read)
-export LEADLAG_ENV_FILE=/root/axioma-analytics/.env                    # Kusto credentials
+export LEADLAG_ENV_FILE=/root/axioma-analytics/.env                    # Fabric (and legacy Kusto) credentials
 nice -n 10 ../venv/bin/python binance_wide/fetch.py --start 2025-12-01 --end 2026-11-19   # ~2.6 GB cache
 nice -n 10 ../venv/bin/python binance_wide/run.py --tier proxy --stale1                   # ~6 min, < 4 GB
 nice -n 10 ../venv/bin/python binance_wide/run.py --tier cfd --broker icmarketssc         # needs ct_tick
@@ -47,6 +52,22 @@ Every process caps its own address space (`--max-mem-gb`, default 8): this host 
 writable copy when the shared cache must stay untouched (this study used
 `binance_wide/cache/leadlag_copy`, a copy of the shared kusto/ and binance/ folders).
 The archive cache lives in `binance_wide/cache/` (gitignored; `BW_CACHE` overrides).
+
+## Data sources
+
+- Recent data (last 47 h): QuestDB `bn_*`, `ct_depth`. History: Fabric SQL `axioma-research` (`market.bn_*`,
+  `market.ct_tick`), through `research/common/fabric.py` with the `source = questdb | fabric | auto` switch (env
+  `AXIOMA_RESEARCH_SOURCE`; `auto` sends windows starting more than 44 h ago to Fabric). Fabric chunks older than
+  48 h are cached as parquet under `research/output/fabric_cache`.
+- Binance history: the data.binance.vision archives (`archive.py`), cached in `binance_wide/cache/`.
+- CFD quotes of the sealed confirmation and the Tier A-cfd / explore runs come through `leadlag.kusto.load_cfd`
+  (`run.py:66`, `confirm.py:55`, `freeze_extract.py`): local parquet cache, then Fabric
+  `archive.kusto_agg_dom_*`, then live Kusto `agg_dom`. **This Kusto reader is being retired**: `agg_dom` has had no
+  new rows since the 2026-11-23 cutover, so every window the studies use (up to 2026-11-20 for the CFD) is served by
+  the cache or Fabric archive and the live Kusto call is only a fallback. `freeze_extract.py` still pulls Kusto
+  quotes (`freeze_extract.py:132`).
+- The sealed confirmation (`confirm.py`, seals `confirm_v1.json` and `confirm_v2.json`) is not runnable before
+  2027-01-08 (guard in `tiers.py`). Nothing in `binance_wide/` has been re-pointed to `market.ct_depth` yet.
 
 ## Timing rules (no look-ahead)
 

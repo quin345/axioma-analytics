@@ -1,8 +1,13 @@
-# Admin app install (run as root; none of this has been run)
+# Admin app install (run as root)
+
+State on this host (checked read-only 2026-11-24): everything below is installed. `axioma-admin.service` matches
+`deploy/admin-app/axioma-admin.service`, the three root helpers in `/usr/local/sbin/` are byte-identical to their repo
+files, the three sudoers files are in `/etc/sudoers.d/`, and `token-refresh-accounts.timer` is enabled. The sections
+are the steps for a fresh host or for re-installing after a change.
 
 Prerequisite: DNS A record admin.axiomanalytics.info points at this server; the cTrader app's
 redirect URIs include https://admin.axiomanalytics.info/data-collector/callback and
-https://admin.axiomanalytics.info/auto-trade/callback. The code must be merged to main first.
+https://admin.axiomanalytics.info/auto-trade/callback. The code must be merged to `main` first (the units run from `/root/axioma-analytics`).
 
 ```bash
 # 1. user, group, directories
@@ -30,7 +35,8 @@ cd /root/axioma-analytics && venv/bin/python -m admin_app.setpass --user NAME
 chgrp axioma /etc/axioma/admin_users.json && chmod 0640 /etc/axioma/admin_users.json
 
 # 5. units (the axioma user must be able to read the repo and venv)
-cp deploy/admin-app/axioma-admin.service deploy/token-refresh-*.service deploy/token-refresh-*.timer /etc/systemd/system/
+cp deploy/admin-app/axioma-admin.service /etc/systemd/system/
+# (the token refresh timer is installed in the section "Per-account token files" below)
 systemctl daemon-reload
 systemctl enable --now axioma-admin.service
 
@@ -41,37 +47,36 @@ nginx -t && systemctl reload nginx
 certbot --nginx -d admin.axiomanalytics.info
 ```
 
-Then log in at https://admin.axiomanalytics.info/admin/ (system status: /admin/status) and press "Connect collector" / "Connect autotrade".
+Then log in at https://admin.axiomanalytics.info/admin/ (system status: /admin/status; collectors: /admin/collectors; autotrade
+instances: /admin/instances; strategy catalog: /admin/catalog; deploy: /admin/deploy; research cards: /admin/research) and
+connect a cTrader ID from the dashboard (the OAuth callbacks are `/data-collector/callback` and `/auto-trade/callback`).
 Note: setpass runs as root, so the users file is owned by root; step 4 sets the group.
 The /root/axioma-analytics tree must be traversable by user axioma (or deploy a copy), otherwise the units fail.
 
-## Phase 1: per-account token files (after feat/account-tokens is merged; none of this has been run)
+## Per-account token files
 
 Layout: /etc/axioma/tokens/accounts/<ctidTraderAccountId>.json (0600 axioma), plus <id>.json.prev,
-<id>.json.lock and <id>.status.json (no secrets). The callback now writes these files only.
+<id>.json.lock and <id>.status.json (no secrets). The OAuth callback writes these files only; the legacy
+`collector.json` / `autotrade.json` stores, their refresh units and the one-shot `--migrate` step were removed on
+2026-11-23 (`python -m token_refresh --migrate` still exists in code but there is nothing left to migrate).
+Collectors and bots read their own account's file; the refresher touches only pairs with less than 72 h left.
 
 ```bash
 cd /root/axioma-analytics
-# 1. the running admin app must load the new code (it writes account files from now on)
-systemctl restart axioma-admin.service
-# 2. one-shot migration of collector.json / autotrade.json (lists the accounts with each stored
-#    access token; never deletes or edits the old files; writes <consumer>.migrated.json markers)
-sudo -u axioma venv/bin/python -m token_refresh --migrate --host demo
-ls -l /etc/axioma/tokens/accounts/        # one <id>.json per account; do not cat the files
-# 3. new refresh timer; the legacy timers then only log outcome=migrated for migrated stores
 cp deploy/token-refresh-accounts.service deploy/token-refresh-accounts.timer /etc/systemd/system/
 systemctl daemon-reload
-sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped (it refreshes only pairs with less than 72 h left)
+sudo -u axioma venv/bin/python -m token_refresh --accounts      # first run by hand: expect outcome=skipped
 systemctl enable --now token-refresh-accounts.timer
-# 4. the legacy per-consumer timers and stores were removed on 2026-11-23; nothing to do
+ls -l /etc/axioma/tokens/accounts/        # one <id>.json per account; do not cat the files
 ```
 
-If step 2 reports outcome=list_failed for a store, nothing was written for it and its legacy refresh
-continues unchanged; reconnect that login from the dashboard instead.
+`deploy/` still holds `token-refresh-collector.*` and `token-refresh-autotrade.*` (legacy, not installed; do not
+install them).
 
-## Autotrade instance controls (after feat/instance-controls is merged; none of this has been run)
+## Autotrade instance controls
 
-/admin/instances lists the ctrader-autotrade instances and offers Pause/Resume, Stop, Flatten and Delete.
+/admin/instances lists the ctrader-autotrade instances and offers Pause/Resume, Start (a stopped unit), Stop, Flatten and
+Delete.
 Every action runs ONE root helper, /usr/local/sbin/autotrade-ctl (a copy of
 ctrader_autotrade/ops/autotrade_ctl.py), via sudo with a fixed argv. Until steps 2-5 are done the page
 lists the instances and every action answers "helper failed".
@@ -122,10 +127,10 @@ Notes:
   as "not installed".
 - Daily reports under ctrader_autotrade/reports/<name>/ and the journald log stay where they are.
 
-## Strategy catalog and deploy (after feat/catalog-deploy is merged; none of this has been run)
+## Strategy catalog and deploy
 
-/admin/catalog lists the strategy artifacts (research/strategy_catalog/<name>/strategy.toml: the five legacy bots and the
-research strategies, with research grade and bot gaps as information only); /admin/deploy?strategy=<name> builds an instance
+/admin/catalog lists the strategy artifacts (research/strategy_catalog/<name>/strategy.toml: the `poc_reversion_*` bot
+artifacts and the strategy_factory strategies, with research grade and bot gaps as information only); /admin/deploy?strategy=<name> builds an instance
 (and may override any [strategy] / [risk] / [kill] parameter, validated with the bot's loader)
 (name, execution account, symbols, a signal source per symbol), POST /admin/deploy/preview shows the exact TOML and a
 parameter table (artifact value / deployed value),
@@ -164,7 +169,8 @@ Notes:
   connection and writes the new pair back to its own account file under <id>.json.lock (keeping .prev, mode
   0600, owner axioma). A pair shared by several account files is never refreshed by a bot (SAFE instead).
 - Signal sources offered are only those with data in the last 24 h (QuestDB bn_book_ticker / ct_depth); stream
-  names come from deploy/ctrader_streams.toml (add a line when a new collector starts). On weekends XAUUSD has
+  names come from deploy/ctrader_streams.toml plus the host overlay /etc/axioma/ctrader_streams.local.toml, keyed by
+  (broker, account, symbol_id) (collector-ctl adds the overlay entry itself). On weekends XAUUSD has
   no rows, so XAUUSD streams are not offered then.
 - Instance names: 3-16 characters of a-z 0-9 - (16 = the bot's order-label limit), unique against every
   config's instance name and legacy labels and every ctrader-autotrade-*.service.
@@ -172,7 +178,7 @@ Notes:
 - After a deploy the main checkout has an untracked ctrader_autotrade/config.<name>.toml: commit it (git add) so
   the instance's config is versioned like the others.
 
-### After feat/strategy-artifacts is merged (artifact catalog, parameter overrides)
+### Artifact catalog and parameter overrides (re-install steps after a change)
 
 ```bash
 cd /root/axioma-analytics
@@ -181,7 +187,7 @@ install -o root -g root -m 0755 ctrader_autotrade/ops/autotrade_ctl.py /usr/loca
 /usr/local/sbin/autotrade-ctl deploy nothing-here; echo "exit $?"    # expect one "refused: ..." line, exit 1
 # 2. the admin app loads the new catalog, pages and the bot's config module (stdlib only)
 systemctl restart axioma-admin.service
-# 3. check: /admin/catalog lists 5 legacy + 3 research artifacts; /admin/deploy?strategy=poc_reversion_4h-5m shows the
+# 3. check: /admin/catalog lists the artifacts in research/strategy_catalog/; /admin/deploy?strategy=poc_reversion_4h-5m shows the
 #    parameter table; preview a deploy without changing anything: "0 changed from the artifact"
 ```
 
@@ -190,14 +196,24 @@ artifact renders the same config as before). Nothing else on this machine change
 sudoers or nginx change. The bot code of phase A (the role keys) takes effect for an instance only when it sets one of
 them and is restarted.
 
-## Collector control (after feat/collector-ctl is merged; none of this has been run)
+## cTrader collector control
 
-The admin app creates, stops, starts and removes cTrader collectors through a second root helper,
-`ctrader_collector/ops/collector_ctl.py`, installed as `/usr/local/sbin/collector-ctl` (fixed argv, one outcome
-line, log `/var/log/axioma/collector-ctl.log`). It writes `/etc/ctrader-collector/<instance>.env` (root 0600,
-`SINK=bus`), adds the stream to the overlay `/etc/axioma/ctrader_streams.local.toml` (outside git; the deploy
-page reads it on top of `deploy/ctrader_streams.toml`) and enables `ctrader-collector@<instance>`. Only the
-helper (root, via sudo) touches these files.
+The collectors page (`/admin/collectors`, data from `GET /admin/api/collectors`) lists every collector with its
+state and offers, per cTrader collector, Stop (confirm), Start and Remove (type the name), and per connected
+account an "Add cTrader collector" link (`/admin/collectors/new?account=<id>`, `POST /admin/collectors/new`, up to 4
+symbols per submit). Stopped collectors that still have an env file stay listed. Stop and Remove are refused while a
+running autotrade bot takes its signal from that collector (`admin_app/collector_guard.py`).
+
+All of it runs through a root helper, `ctrader_collector/ops/collector_ctl.py`, installed as
+`/usr/local/sbin/collector-ctl` (fixed argv `list | create | stop | start | remove`, one outcome line, log
+`/var/log/axioma/collector-ctl.log`, lock `/run/collector-ctl.lock`). An instance is
+`<broker>-<ctidTraderAccountId>-<SYMBOL>`; the helper writes `/etc/ctrader-collector/<instance>.env` (root 0600,
+`SINK=bus`), adds or retires the stream (keyed by broker, account, symbol id) in the overlay
+`/etc/axioma/ctrader_streams.local.toml` (outside git; the deploy page reads it on top of
+`deploy/ctrader_streams.toml`) and enables or disables `ctrader-collector@<instance>`. Any account that has a token
+file under /etc/axioma/tokens/accounts/ can be collected. Only the helper (root, via sudo) touches these files.
+Which binary runs the unit (Rust `ct-collector` via the `rust.conf` drop-in, or the Python collector) is a unit
+drop-in matter, not the helper's: see `ctrader_collector/README.md`.
 
 ```bash
 cd /root/axioma-analytics
@@ -214,13 +230,16 @@ sudo -u axioma sudo -n /usr/local/sbin/collector-ctl list
 Notes:
 - Re-install the root-owned helper after every change to the repo file.
 - `create` refuses without a token file for the account, when the host does not match the account's demo/live
-  flag, or when the instance env exists. A new unit that fails or restarts within 15 s is rolled back (disabled,
-  env and streams entry removed). `remove` is refused while the unit is active or the tick backfill reads the env.
+  flag, when the instance env exists, or above 16 env files. A new unit that fails or restarts within 15 s is
+  rolled back (disabled, env and streams entry removed).
+- `stop` = disable --now and mark the stream retired in the overlay; `start` unmarks, enables and polls 15 s.
+  `remove` is refused unless the unit is inactive or failed, or while the tick backfill reads the env; it moves
+  the env into `/root/axioma-archive/collector-<instance>-<UTC>/` and marks the stream retired.
 - The helper writes the app client id/secret into the new env files and never prints or logs them.
 
-## Binance collector control (after feat/collector-controls is merged; none of this has been run)
+## Binance collector control
 
-The collectors page (`/admin/collectors`) stops, starts, removes and adds Binance collectors through a third root
+The same collectors page stops, starts, removes and adds Binance collectors (routes `/admin/binance-collectors/new` and `/admin/binance-collectors/<SYMBOL>/<action>`) through a third root
 helper, `binance_collector/ops/binance_collector_ctl.py`, installed as `/usr/local/sbin/binance-collector-ctl`
 (fixed argv `list | create|stop|start|remove <SYMBOL>`, one outcome line, log
 `/var/log/axioma/binance-collector-ctl.log`, lock `/run/binance-collector-ctl.lock`). It writes
@@ -237,7 +256,7 @@ install -o root -g root -m 0440 deploy/admin-app/sudoers.d/axioma-binance-collec
 visudo -c
 install -d -o root -g root -m 0775 /var/log/axioma        # exists already (collector-ctl); no-op then
 systemctl restart axioma-admin.service
-sudo -u axioma sudo -n /usr/local/sbin/binance-collector-ctl list                 # one JSON line, 6 rows today
+sudo -u axioma sudo -n /usr/local/sbin/binance-collector-ctl list                 # one JSON line, one row per env file
 /usr/local/sbin/binance-collector-ctl create solusdt; echo "exit $?"             # expect usage error, exit 2
 sudo -u axioma /usr/local/sbin/binance-collector-ctl list; echo "exit $?"        # expect refused (not root), exit 1
 ```
@@ -255,7 +274,7 @@ Notes:
 - No CPU drop-in is written: a symbol as busy as BTCUSDT/ETHUSDT still needs the `CPUQuota=150%` drop-in by hand
   (docs/OPERATIONS.md section 1, step 3).
 
-## Helper audit log rotation (installed 2026-11-23)
+## Helper audit log rotation
 
 The helpers (`collector-ctl`, `binance-collector-ctl`, `autotrade-ctl`) append to `/var/log/axioma/<helper>.log`, opening the file per write, so a plain rename rotation is safe:
 
