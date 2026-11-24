@@ -100,7 +100,9 @@ async def ensure_consumer(js, stream, cfg):
     except NotFoundError:
         await js.add_consumer(stream, cfg)
         return "created", {}
-    d = diff(cfg, info.config, _CONSUMER_FIELDS)
+    # deliver_policy is fixed when a durable is created and the server refuses to change it: a durable made at a
+    # chosen start point (tools/ship_durable.py, the shipper after a pause) is not drift, and updating it would fail
+    d = diff(cfg, info.config, tuple(f for f in _CONSUMER_FIELDS if f != "deliver_policy"))
     if not d:
         return "unchanged", {}
     await js.add_consumer(stream, cfg)     # same durable name: server updates it in place
