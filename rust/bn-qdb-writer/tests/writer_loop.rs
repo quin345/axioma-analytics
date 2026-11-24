@@ -285,3 +285,79 @@ async fn producer_gaps_are_tracked() {
     assert!(metrics.contains("\"gaps\":1") && metrics.contains("\"gap_msgs\":3") && metrics.contains("\"late\":1"), "{}", metrics);
     assert!(metrics.contains("\"open_gaps\":2"), "{}", metrics);
 }
+
+// -- cTrader (WRITE_CTRADER=1, MD_CTRADER) ------------------------------------------------------------
+
+fn ct_depth_env(seq: u64, ts_exch: i64) -> String {
+    format!(
+        r#"{{"v":1,"type":"ctrader.depth","sv":1,"key":"49208255-136-{seq}","src":"ctrader-collector@acgmarkets-136","run":"r1","pseq":{seq},"ts_exch":{ts_exch},"ts_exch_src":"last_spot","ts_event":null,"ts_recv":{ts_exch},"ts_pub":{ts_exch},"payload":{{"eventId":"49208255-136-{seq}","eventSeq":{seq},"total_bid":12.0,"total_ask":9.0,"best_bid":263015000.0,"best_ask":263045000.0,"imbalance":3.0,"imbalance_ratio":0.14285714285714285,"vwap_bid":2630.0625,"vwap_ask":2630.5333333333333,"vwap_spread":0.470833333333303,"rel_spread":0.00011405543093933282,"rel_vwap_spread":0.00017900366244660417,"broker":"acgmarkets","ctidTraderAccountId":"49208255","symbolId":"136","valid":true,"bids":[[263015000,500]],"asks":[[263045000,400]]}}}}"#
+    )
+}
+
+fn ct_spot_env(seq: u64, ts_exch: i64) -> String {
+    format!(
+        r#"{{"v":1,"type":"ctrader.spot","sv":1,"key":"49208255-136-{seq}","src":"ctrader-collector@acgmarkets-136","run":"r2","pseq":{seq},"ts_exch":{ts_exch},"ts_event":null,"ts_recv":{ts_exch},"ts_pub":{ts_exch},"payload":{{"broker":"acgmarkets","account":"49208255","symbol_id":"136","seq":{seq},"bid":2630.15,"ask":null}}}}"#
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ctrader_instance_writes_ct_rows_and_acks_after_the_write() {
+    use bn_qdb_writer::service::{ProbeReq, ProbeRes, PROBE_BN, PROBE_CT};
+    let w: W = Arc::new(Mutex::new(World::default()));
+    let ts = now_us();
+    let mut msgs: Vec<BusMsg> = Vec::new();
+    for s in 1..=30u64 {
+        msgs.push(msg(2 * s - 1, ct_depth_env(s, ts + s as i64), 0.0));
+        msgs.push(msg(2 * s, ct_spot_env(s, ts + s as i64), 0.0));
+    }
+    msgs.push(msg(61, env(61, ts), 0.0)); // a Binance message on the same instance: written as well
+    let c = cfg(&[("BN_STREAM", "MD_CTRADER"), ("WRITE_CTRADER", "1"), ("PROBE_INTERVAL_S", "0.001")]);
+    assert_eq!(c.durable, "ct_writer");
+    // a prober that records the requests (no answers: the probes stay running, one per group)
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<ProbeReq>();
+    let (_res_tx, res_rx) = tokio::sync::mpsc::unbounded_channel::<ProbeRes>();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mut bus = FakeBus { w: w.clone(), q: msgs.into(), stop: stop_tx, ack_all: true, delivered: vec![], skip_range: None };
+    let abort = Arc::new(AtomicBool::new(false));
+    let writer = spawn_writer(FakeSink(w.clone()), c.chunk_rows, abort.clone());
+    let mut l = Loop::new(&c, &mut bus, writer, abort, stop_rx, Some((req_tx, res_rx)));
+    let code = l.run().await;
+    let metrics = l.metrics_json();
+    drop(l);
+    assert_eq!(code, 0);
+    let w = w.lock().unwrap();
+    let all = w.bodies.join("");
+    assert_eq!(all.lines().filter(|l| l.starts_with("ct_depth,account=49208255,symbol_id=136,broker=acgmarkets ")).count(), 30);
+    assert_eq!(all.lines().filter(|l| l.starts_with("ct_spot,account=49208255,symbol_id=136,broker=acgmarkets ")).count(), 30);
+    assert!(all.contains(r#",valid=t,bids="[[263015000,500]]",asks="[[263045000,400]]" "#), "{}", all);
+    assert!(!all.contains(",ask=")); // the null side of ct_spot is left out
+    assert!(w.violations.is_empty(), "{:?}", w.violations);
+    assert!(w.events.iter().any(|e| e == "ack 61"), "{:?}", w.events);
+    assert!(metrics.contains(r#""rows.ct_depth":30"#) && metrics.contains(r#""rows.ct_spot":30"#), "{}", metrics);
+    assert!(metrics.contains(r#""MD_CTRADER":{"#) && !metrics.contains("skipped_msgs"), "{}", metrics);
+    // one probe per group in flight: ct_depth (account, symbol_id, event_seq) and bn_book_ticker
+    let reqs: Vec<ProbeReq> = req_rx.try_iter().collect();
+    assert_eq!(reqs.len(), 2, "{:?}", reqs.iter().map(|r| r.sql.clone()).collect::<Vec<_>>());
+    let ct = reqs.iter().find(|r| r.group == PROBE_CT).unwrap();
+    assert_eq!(ct.table, "ct_depth");
+    assert!(ct.sql.starts_with("SELECT 1 FROM ct_depth WHERE ts = cast("), "{}", ct.sql);
+    // the newest ct_depth row of the first batch written (which one depends on the batching)
+    let tail = ct.sql.split(" as timestamp) AND account = '49208255' AND symbol_id = '136' AND event_seq = ").nth(1).unwrap();
+    let seq: u64 = tail.strip_suffix(" LIMIT 1").unwrap().parse().unwrap();
+    assert!((1..=30).contains(&seq), "{}", ct.sql);
+    let bn = reqs.iter().find(|r| r.group == PROBE_BN).unwrap();
+    assert!(bn.sql.ends_with("AND symbol = 'BTCUSDT' AND update_id = 61 LIMIT 1"), "{}", bn.sql);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ctrader_messages_stay_skipped_with_the_switch_off() {
+    let w: W = Arc::new(Mutex::new(World::default()));
+    let ts = now_us();
+    let msgs = vec![msg(1, ct_depth_env(1, ts), 0.0), msg(2, ct_spot_env(2, ts), 0.0), msg(3, env(3, ts), 0.0)];
+    let (code, metrics) = run(&cfg(&[]), msgs, w.clone(), true, None).await;
+    let w = w.lock().unwrap();
+    assert_eq!(code, 0);
+    assert!(!w.bodies.join("").contains("ct_"));
+    assert!(metrics.contains(r#""skipped_msgs":2"#), "{}", metrics);
+    assert!(w.events.iter().any(|e| e == "ack 3"));
+}

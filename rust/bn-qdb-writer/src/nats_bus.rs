@@ -24,7 +24,7 @@ fn consumer_config(cfg: &Config, deliver: DeliverPolicy) -> pull::Config {
     pull::Config {
         durable_name: Some(cfg.durable.clone()),
         name: Some(cfg.durable.clone()),
-        description: Some("bn-qdb-writer: MD_BINANCE -> QuestDB (rust/bn-qdb-writer)".into()),
+        description: Some(format!("bn-qdb-writer: {} -> QuestDB (rust/bn-qdb-writer)", cfg.stream)),
         deliver_policy: deliver,
         ack_policy: if cfg.ack_all { AckPolicy::All } else { AckPolicy::Explicit },
         ack_wait: Duration::from_secs_f64(cfg.ack_wait_s),
@@ -38,7 +38,7 @@ impl NatsBus {
     /// Connect, find the stream and get or create the durable. Err = fatal (exit 2).
     pub async fn connect(cfg: &Config) -> Result<NatsBus, String> {
         let client = async_nats::ConnectOptions::new()
-            .name("dataplane-bn-writer")
+            .name(cfg.client_name())
             .connection_timeout(Duration::from_secs(3))
             .max_reconnects(None)
             .retry_on_initial_connect()

@@ -1,12 +1,13 @@
 //! Envelope -> QuestDB ILP lines, byte-identical to `dataplane/rows/questdb.py` +
-//! `dataplane/rows/ilp.py` (`qdb_rows` then `format_row`) for the Binance types.
+//! `dataplane/rows/ilp.py` (`qdb_rows` then `format_row`) for the Binance types and, with
+//! `WRITE_CTRADER=1`, the cTrader types (ct_depth / ct_spot).
 //!
 //! Lines go straight into one byte buffer per physical table (no intermediate Row objects);
 //! `Line` remembers the designated timestamp and the byte range so the batch can be sorted by
 //! ts and bisected on a 4xx exactly like `QdbSink.write_rows` / `_write_chunk`.
 
 use crate::envelope::{Env, MsgType, Payload};
-use crate::json::{py_float_repr, py_str, F, J};
+use crate::json::{py_float_repr, py_json_dumps, py_str, F, J};
 use std::collections::HashSet;
 
 /// Logical tables (index = slot in `Names` and `Batch`).
@@ -19,7 +20,9 @@ pub const BN_COLLECTOR_EVENT: usize = 5;
 pub const DP_GAP: usize = 6;
 pub const DP_VISIBILITY: usize = 7;
 pub const DP_WRITER_EVENT: usize = 8;
-pub const N_LOGICAL: usize = 9;
+pub const CT_DEPTH: usize = 9;
+pub const CT_SPOT: usize = 10;
+pub const N_LOGICAL: usize = 11;
 pub const LOGICAL: [&str; N_LOGICAL] = [
     "bn_book_ticker",
     "bn_agg_trade",
@@ -30,13 +33,16 @@ pub const LOGICAL: [&str; N_LOGICAL] = [
     "dp_gap",
     "dp_visibility",
     "dp_writer_event",
+    "ct_depth",
+    "ct_spot",
 ];
 
 pub fn logical_index(name: &str) -> Option<usize> {
     LOGICAL.iter().position(|n| *n == name)
 }
 
-/// Physical table names: bn_* get prefix + suffix, dp_* the prefix only (qdb_writer.Config).
+/// Physical table names: bn_* get prefix + suffix, dp_* and ct_* the prefix only (qdb_writer.Config:
+/// the cTrader tables never get the shadow suffix).
 #[derive(Clone, Debug)]
 pub struct Names {
     pub phys: Vec<String>,
@@ -46,7 +52,13 @@ impl Names {
     pub fn new(prefix: &str, suffix: &str) -> Names {
         let phys = LOGICAL
             .iter()
-            .map(|l| if l.starts_with("dp_") { format!("{}{}", prefix, l) } else { format!("{}{}{}", prefix, l, suffix) })
+            .map(|l| {
+                if l.starts_with("dp_") || l.starts_with("ct_") {
+                    format!("{}{}", prefix, l)
+                } else {
+                    format!("{}{}{}", prefix, l, suffix)
+                }
+            })
             .collect();
         Names { phys }
     }
@@ -283,6 +295,14 @@ impl<'t> LineW<'t> {
         self.sep(key);
         esc_str(&mut self.t.data, s.as_bytes());
     }
+    /// A column holding `json.dumps(v, separators=(",", ":"))` (rows/questdb.py `_json`).
+    fn json(&mut self, key: &[u8], v: &J, scratch: &mut Vec<u8>) -> Result<(), String> {
+        scratch.clear();
+        py_json_dumps(scratch, v).map_err(|_| format!("{}: an object inside the levels", String::from_utf8_lossy(key)))?;
+        self.sep(key);
+        esc_str(&mut self.t.data, scratch);
+        Ok(())
+    }
     fn finish(self, at: i128) {
         let d = &mut self.t.data;
         if self.first {
@@ -303,7 +323,8 @@ impl<'t> LineW<'t> {
 pub enum Built {
     /// rows written to the batch, rows dropped by QDB_SKIP
     Rows(usize, usize),
-    /// no QuestDB layout (`supported(type)` is False): legacy depth_update / book_l2, cTrader
+    /// no QuestDB layout (`supported(type)` is False): legacy depth_update / book_l2; cTrader
+    /// unless `WRITE_CTRADER=1`
     Unsupported,
 }
 
@@ -311,6 +332,8 @@ pub struct Builder {
     pub names: Names,
     /// QDB_SKIP: (SYMBOL upper-cased, logical table index)
     pub skip: HashSet<(String, usize)>,
+    /// WRITE_CTRADER: build ct_depth / ct_spot rows (else the cTrader types are Unsupported)
+    pub ctrader: bool,
 }
 
 fn levels<'x>(f: &'x F, name: &str) -> Result<&'x [J<'x>], String> {
@@ -352,7 +375,12 @@ fn sym<'x>(p: &'x Payload<'x>) -> Result<&'x J<'x>, String> {
 
 impl Builder {
     pub fn new(names: Names, skip: HashSet<(String, usize)>) -> Builder {
-        Builder { names, skip }
+        Builder { names, skip, ctrader: false }
+    }
+
+    pub fn with_ctrader(mut self, on: bool) -> Builder {
+        self.ctrader = on;
+        self
     }
 
     pub fn logical_of(ty: MsgType) -> Option<usize> {
@@ -363,6 +391,8 @@ impl Builder {
             MsgType::DepthSnapshot => BN_DEPTH_SNAPSHOT,
             MsgType::BookL5 => BN_BOOK_L5,
             MsgType::CollectorEvent => BN_COLLECTOR_EVENT,
+            MsgType::CtDepth => CT_DEPTH,
+            MsgType::CtSpot => CT_SPOT,
             _ => return None,
         })
     }
@@ -372,8 +402,8 @@ impl Builder {
     /// nothing of this envelope stays in the batch then.
     pub fn add(&self, b: &mut Batch, env: &Env) -> Result<Built, String> {
         let logical = match Self::logical_of(env.ty) {
-            Some(l) => l,
-            None => return Ok(Built::Unsupported),
+            Some(l) if l < CT_DEPTH || self.ctrader => l,
+            _ => return Ok(Built::Unsupported),
         };
         let t = b.table(logical, &self.names);
         let (d0, l0) = (t.data.len(), t.lines.len());
@@ -386,7 +416,9 @@ impl Builder {
             }
         }
         let n = t.lines.len() - l0;
-        if !self.skip.is_empty() {
+        // QDB_SKIP never matches a ct_* row: Python keys the filter on the row's "symbol" symbol,
+        // which ct rows do not have (and parse_skip keeps no ct entries)
+        if !self.skip.is_empty() && logical < CT_DEPTH {
             let s = match env.payload.symbol.get() {
                 Some(v) => py_str(v).ok().flatten().map(|c| c.into_owned()).unwrap_or_else(|| "None".into()),
                 None => String::new(),
@@ -504,9 +536,71 @@ fn build(t: &mut TableBuf, env: &Env) -> Result<(), String> {
             w.fieldf(b"detail", &p.detail, false)?;
             w.finish(env.ts_recv);
         }
+        MsgType::CtDepth => {
+            // rows/questdb.py _ct_depth: the columns are evaluated before the symbols (KeyError order)
+            let at = at_exch()?;
+            let seq = req(&p.eventSeq, "eventSeq")?;
+            let aggs: [(&[u8], &J); 11] = [
+                (b"total_bid", req(&p.total_bid, "total_bid")?),
+                (b"total_ask", req(&p.total_ask, "total_ask")?),
+                (b"best_bid", req(&p.best_bid, "best_bid")?),
+                (b"best_ask", req(&p.best_ask, "best_ask")?),
+                (b"imbalance", req(&p.imbalance, "imbalance")?),
+                (b"imbalance_ratio", req(&p.imbalance_ratio, "imbalance_ratio")?),
+                (b"vwap_bid", req(&p.vwap_bid, "vwap_bid")?),
+                (b"vwap_ask", req(&p.vwap_ask, "vwap_ask")?),
+                (b"vwap_spread", req(&p.vwap_spread, "vwap_spread")?),
+                (b"rel_spread", req(&p.rel_spread, "rel_spread")?),
+                (b"rel_vwap_spread", req(&p.rel_vwap_spread, "rel_vwap_spread")?),
+            ];
+            let valid = req(&p.valid, "valid")?;
+            let bids = req(&p.bids, "bids")?;
+            let asks = req(&p.asks, "asks")?;
+            let account = req(&p.ctidTraderAccountId, "ctidTraderAccountId")?;
+            let symbol_id = req(&p.symbolId, "symbolId")?;
+            let broker = req(&p.broker, "broker")?;
+            let mut scratch = Vec::with_capacity(256);
+            let mut w = LineW::new(t);
+            w.sym(b"account", account)?;
+            w.sym(b"symbol_id", symbol_id)?;
+            w.sym(b"broker", broker)?;
+            w.int(b"ts_recv", env.ts_recv, true);
+            w.field(b"event_seq", seq, false)?;
+            for (k, v) in aggs {
+                w.field(k, v, false)?;
+            }
+            w.field(b"valid", valid, false)?;
+            w.json(b"bids", bids, &mut scratch)?;
+            w.json(b"asks", asks, &mut scratch)?;
+            w.finish(at);
+        }
+        MsgType::CtSpot => {
+            // rows/questdb.py _ct_spot: the symbols are evaluated before the columns
+            let at = at_exch()?;
+            let account = req(&p.account, "account")?;
+            let symbol_id = req(&p.symbol_id, "symbol_id")?;
+            let broker = req(&p.broker, "broker")?;
+            let seq = req(&p.seq, "seq")?;
+            let bid = req(&p.bid, "bid")?;
+            let ask = req(&p.ask, "ask")?;
+            let mut w = LineW::new(t);
+            w.sym(b"account", account)?;
+            w.sym(b"symbol_id", symbol_id)?;
+            w.sym(b"broker", broker)?;
+            w.int(b"ts_recv", env.ts_recv, true);
+            w.field(b"seq", seq, false)?;
+            w.field(b"bid", bid, false)?;
+            w.field(b"ask", ask, false)?;
+            w.finish(at);
+        }
         _ => unreachable!(),
     }
     Ok(())
+}
+
+/// `p[name]`: KeyError when the key is missing.
+fn req<'x>(f: &'x F<'x>, name: &str) -> Result<&'x J<'x>, String> {
+    f.get().ok_or_else(|| format!("KeyError('{}')", name))
 }
 
 // -- bookkeeping rows (qdb_writer.py dp_*) ----------------------------------------------------------

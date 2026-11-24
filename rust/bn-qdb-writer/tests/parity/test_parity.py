@@ -29,7 +29,8 @@ def cases_text(raws):
 
 
 def rust(args, stdin, env=None):
-    e = {k: v for k, v in os.environ.items() if k not in ("TABLE_PREFIX", "TABLE_SUFFIX", "QDB_SKIP")}
+    e = {k: v for k, v in os.environ.items() if k not in ("TABLE_PREFIX", "TABLE_SUFFIX", "QDB_SKIP", "WRITE_CTRADER",
+                                                          "BN_STREAM", "BN_DURABLE")}
     e.update(env or {})
     return subprocess.run([BIN] + args, input=stdin.encode(), capture_output=True, env=e, check=True).stdout.decode()
 
@@ -110,3 +111,61 @@ def test_float_repr_matches_python_repr():
         want.append(repr(f))
     got = rust(["float-repr"], "\n".join(bits) + "\n").splitlines()
     assert got == want
+
+
+# -- cTrader (WRITE_CTRADER=1: ct_depth / ct_spot) ----------------------------------------------------------
+CT_ENVS = [{"WRITE_CTRADER": "1"}, {"WRITE_CTRADER": "1", "TABLE_PREFIX": "zz_", "TABLE_SUFFIX": "_v2"},
+           {"WRITE_CTRADER": "1", "BN_STREAM": "MD_CTRADER"}]
+
+
+def blocks(text):
+    """--- table n blocks of a batch dump, in request order."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("--- "):
+            out.append([line, ""])
+        else:
+            out[-1][1] += line
+    return [tuple(b) for b in out]
+
+
+@pytest.mark.parametrize("env", CT_ENVS, ids=["plain", "prefix-suffix", "md-ctrader"])
+def test_ct_rows_and_request_bodies_match_python(env):
+    raws = pyref.ct_cases()
+    text = cases_text(raws)
+    now = ["--now-us", str(pyref.NOW_US)]
+    want, got = norm(python_dump(raws, env)), norm(rust(["dump"] + now, text, env))
+    assert len(got) == len(want)
+    diffs = [(i, a, b) for i, (a, b) in enumerate(zip(got, want)) if a != b]
+    assert not diffs, diffs[:3]
+    assert sum(1 for l in want if l.split(",")[0].endswith(("ct_depth", "ct_spot"))) > 2500
+    # per table byte-identical; the order of the tables inside one batch may differ (README, known differences)
+    gb, wb = blocks(rust(["batch-dump"] + now, text, env)), blocks(python_batch(raws, env))
+    assert sorted(gb) == sorted(wb) and gb[:2] == wb[:2]
+
+
+def test_ct_switch_off_is_the_old_behaviour():
+    raws = pyref.ct_cases()
+    got = rust(["dump", "--now-us", str(pyref.NOW_US)], cases_text(raws)).splitlines()
+    want = python_dump(raws, {}).splitlines()
+    assert not any(l.startswith("ct_") for l in got)
+    assert sum(1 for l in got if l == "UNSUPPORTED") > 2500
+    assert len(want) > len(got)
+
+
+def test_ct_committed_fixtures_are_current():
+    with open(os.path.join(FIX, "ct_parity_cases.jsonl")) as f:
+        raws = pyref.read_cases(f)
+    assert raws == pyref.ct_cases()
+    with open(os.path.join(FIX, "ct_parity_expected.txt")) as f:
+        assert f.read() == python_dump(raws, {})
+    with open(os.path.join(FIX, "ct_parity_batch_expected.txt")) as f:
+        assert f.read() == python_batch(raws, {})
+
+
+def test_ct_ddl_matches_python():
+    """WRITE_CTRADER=1: the eleven statements of qdb_writer.ddl_statements, in its order."""
+    for env in CT_ENVS[:2]:
+        got = [tuple(x) for x in json.loads(rust(["ddl"], "", env))]
+        want = pyref.load_config.__globals__["ddl_statements"](pyref.load_config(env))
+        assert got == [tuple(x) for x in want] and len(got) == 11

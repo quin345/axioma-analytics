@@ -310,6 +310,83 @@ pub fn py_str<'b>(v: &'b J) -> Result<Option<Cow<'b, str>>, ()> {
     }))
 }
 
+/// `json.dumps(v, separators=(",", ":"))` of the value `orjson.loads` produced (rows/questdb.py
+/// `_json`, the ct_depth bids / asks columns): ensure_ascii escapes, floats as `repr(float)`.
+/// Err for an object (its content is not kept by the parser; never sent by the collector).
+#[allow(clippy::result_unit_err)]
+pub fn py_json_dumps(out: &mut Vec<u8>, v: &J) -> Result<(), ()> {
+    match v {
+        J::Null => out.extend_from_slice(b"null"),
+        J::Bool(true) => out.extend_from_slice(b"true"),
+        J::Bool(false) => out.extend_from_slice(b"false"),
+        J::Int(i) => {
+            use std::io::Write;
+            write!(out, "{}", i).unwrap();
+        }
+        J::Float(f) => {
+            if f.is_finite() {
+                py_float_repr(out, *f);
+            } else if f.is_nan() {
+                out.extend_from_slice(b"NaN");
+            } else if *f > 0.0 {
+                out.extend_from_slice(b"Infinity");
+            } else {
+                out.extend_from_slice(b"-Infinity");
+            }
+        }
+        J::Str(s) => py_json_str(out, s),
+        J::Arr(items) => {
+            out.push(b'[');
+            for (i, x) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                py_json_dumps(out, x)?;
+            }
+            out.push(b']');
+        }
+        J::Obj => return Err(()),
+    }
+    Ok(())
+}
+
+/// A JSON string as `json.dumps` (ensure_ascii=True) writes it: quote, backslash, \n \r \t \b \f by
+/// name, every other character outside ' '..'~' as \uXXXX (lower-case hex, UTF-16 surrogate pairs).
+fn py_json_str(out: &mut Vec<u8>, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const BS: u8 = 0x5c;
+    const QT: u8 = 0x22;
+    out.push(QT);
+    for c in s.chars() {
+        let named = match c {
+            '\x22' => Some(QT),
+            '\x5c' => Some(BS),
+            '\n' => Some(b'n'),
+            '\r' => Some(b'r'),
+            '\t' => Some(b't'),
+            '\x08' => Some(b'b'),
+            '\x0c' => Some(b'f'),
+            _ => None,
+        };
+        if let Some(e) = named {
+            out.push(BS);
+            out.push(e);
+        } else if (' '..='~').contains(&c) {
+            out.push(c as u8);
+        } else {
+            let mut units = [0u16; 2];
+            for u in c.encode_utf16(&mut units) {
+                out.push(BS);
+                out.push(b'u');
+                for shift in [12, 8, 4, 0] {
+                    out.push(HEX[((*u >> shift) & 0xf) as usize]);
+                }
+            }
+        }
+    }
+    out.push(QT);
+}
+
 /// Python `repr(v)` for error messages (strings always in single quotes here).
 pub fn py_repr(v: &J) -> String {
     match v {
@@ -377,6 +454,29 @@ mod tests {
         assert_eq!(v[7], J::Int(18446744073709551615));
         assert_eq!(v[8], J::Arr(vec![J::Int(1)]));
         assert_eq!(v[9], J::Obj);
+    }
+
+    fn dumps(text: &str) -> String {
+        let v: J = serde_json::from_str(text).unwrap();
+        let mut out = Vec::new();
+        py_json_dumps(&mut out, &v).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn json_dumps_matches_python() {
+        // expected: json.dumps(orjson.loads(text), separators=(",", ":")) of Python
+        assert_eq!(dumps("[[263015000, 500], [263000000, 700]]"), "[[263015000,500],[263000000,700]]");
+        assert_eq!(dumps("[[2630.15, 5.0], [2630.0, 7]]"), "[[2630.15,5.0],[2630.0,7]]");
+        assert_eq!(dumps("[]"), "[]");
+        assert_eq!(dumps("null"), "null");
+        assert_eq!(dumps("[true, false, null, 1e-05, 1e16, -0.0, 5e-324]"), "[true,false,null,1e-05,1e+16,-0.0,5e-324]");
+        assert_eq!(
+            dumps(r#"["a\u0022b\u005cc\n\r\t\b\f\u0001\u007f~ ", "\u00e9\u20ac\ud83d\ude00"]"#),
+            r#"["a\"b\\c\n\r\t\b\f\u0001\u007f~ ","\u00e9\u20ac\ud83d\ude00"]"#
+        );
+        let v: J = serde_json::from_str(r#"[[1, {"a": 1}]]"#).unwrap();
+        assert!(py_json_dumps(&mut Vec::new(), &v).is_err());
     }
 
     #[test]

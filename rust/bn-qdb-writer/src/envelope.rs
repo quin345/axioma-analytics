@@ -61,8 +61,9 @@ impl MsgType {
     }
 }
 
-/// Every payload field any Binance row builder reads (plus the cTrader instrument fields that
-/// `validate` needs for the subject). Unknown keys are ignored, as in Python.
+/// Every payload field any row builder reads: the Binance ones, the cTrader instrument fields that
+/// `validate` needs for the subject, and the ct_depth / ct_spot columns. Unknown keys are ignored,
+/// as in Python.
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 #[allow(non_snake_case)]
@@ -131,6 +132,39 @@ pub struct Payload<'a> {
     pub account: F<'a>,
     #[serde(borrow)]
     pub symbol_id: F<'a>,
+    // ct_depth (rows/questdb.py _ct_depth) and ct_spot (_ct_spot) columns
+    #[serde(borrow)]
+    pub eventSeq: F<'a>,
+    #[serde(borrow)]
+    pub total_bid: F<'a>,
+    #[serde(borrow)]
+    pub total_ask: F<'a>,
+    #[serde(borrow)]
+    pub best_bid: F<'a>,
+    #[serde(borrow)]
+    pub best_ask: F<'a>,
+    #[serde(borrow)]
+    pub imbalance: F<'a>,
+    #[serde(borrow)]
+    pub imbalance_ratio: F<'a>,
+    #[serde(borrow)]
+    pub vwap_bid: F<'a>,
+    #[serde(borrow)]
+    pub vwap_ask: F<'a>,
+    #[serde(borrow)]
+    pub vwap_spread: F<'a>,
+    #[serde(borrow)]
+    pub rel_spread: F<'a>,
+    #[serde(borrow)]
+    pub rel_vwap_spread: F<'a>,
+    #[serde(borrow)]
+    pub valid: F<'a>,
+    #[serde(borrow)]
+    pub seq: F<'a>,
+    #[serde(borrow)]
+    pub bid: F<'a>,
+    #[serde(borrow)]
+    pub ask: F<'a>,
 }
 
 #[derive(Deserialize, Default)]

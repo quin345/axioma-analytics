@@ -1,6 +1,6 @@
 //! Configuration from the environment, in the style of `qdb_writer.load_config`.
 
-use crate::rows::{logical_index, Names};
+use crate::rows::{logical_index, Builder, Names};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +38,18 @@ pub struct Config {
     pub stop_timeout_s: f64,
     pub ensure_tables: bool,
     pub skip: HashSet<(String, usize)>,
+    /// WRITE_CTRADER: also write ctrader.depth / ctrader.spot to ct_depth / ct_spot (and create
+    /// those tables); off = they are counted as skipped_msgs, as before
+    pub write_ctrader: bool,
 }
 
-/// Tables QDB_SKIP may name that this writer never writes (retired bn_* tables, the cTrader tables).
+/// Tables QDB_SKIP may name that never match a row: the retired bn_* tables (no rows of theirs are
+/// built) and the cTrader tables (Python accepts them, but its filter keys on the row's "symbol"
+/// symbol, which ct_depth / ct_spot rows do not have, so it never drops one).
 const IGNORED: [&str; 4] = ["bn_depth_update", "bn_book_l2", "ct_depth", "ct_spot"];
 
-/// QDB_SKIP "BTCUSDT:bn_agg_trade, ..." (qdb_writer.parse_skip); retired tables are accepted
-/// and ignored (no rows of theirs are built here), as are the cTrader tables.
+/// QDB_SKIP "BTCUSDT:bn_agg_trade, ..." (qdb_writer.parse_skip); retired tables and the cTrader
+/// tables are accepted and ignored.
 pub fn parse_skip(text: &str) -> Result<HashSet<(String, usize)>, String> {
     let mut out = HashSet::new();
     for item in text.split(',') {
@@ -118,6 +123,13 @@ pub fn load(e: &BTreeMap<String, String>) -> Result<Config, String> {
         "explicit" => false,
         other => return Err(format!("BN_ACK_POLICY must be all or explicit, got '{}'", other)),
     };
+    let stream = get("BN_STREAM", "MD_BINANCE");
+    let write_ctrader = flag(e, "WRITE_CTRADER", false);
+    if stream == "MD_CTRADER" && !write_ctrader {
+        return Err("BN_STREAM=MD_CTRADER needs WRITE_CTRADER=1: without it every message would be acked unwritten".into());
+    }
+    // the durable this writer owns on the stream: bn_writer (MD_BINANCE), ct_writer (MD_CTRADER)
+    let durable_default = if stream == "MD_CTRADER" { "ct_writer" } else { "bn_writer" };
     let max_batch_msgs = pos_int(e, "BN_MAX_BATCH_MSGS", 50_000)? as usize;
     let max_ack_pending = pos_int(e, "BN_MAX_ACK_PENDING", 200_000)? as i64;
     if (max_batch_msgs as i64) * 2 > max_ack_pending {
@@ -131,8 +143,8 @@ pub fn load(e: &BTreeMap<String, String>) -> Result<Config, String> {
         questdb_http: get("QUESTDB_HTTP", "http://127.0.0.1:9000").trim_end_matches('/').to_string(),
         prefix: get("TABLE_PREFIX", ""),
         suffix: get("TABLE_SUFFIX", ""),
-        stream: get("BN_STREAM", "MD_BINANCE"),
-        durable: get("BN_DURABLE", "bn_writer"),
+        stream,
+        durable: get("BN_DURABLE", durable_default),
         deliver,
         ack_all,
         fetch_batch: pos_int(e, "BN_FETCH_BATCH", 2_000)? as usize,
@@ -151,6 +163,7 @@ pub fn load(e: &BTreeMap<String, String>) -> Result<Config, String> {
         stop_timeout_s: num(e, "STOP_TIMEOUT_S", 20.0)?,
         ensure_tables: flag(e, "ENSURE_TABLES", true),
         skip: parse_skip(&get("QDB_SKIP", ""))?,
+        write_ctrader,
     };
     Ok(cfg)
 }
@@ -159,8 +172,20 @@ impl Config {
     pub fn names(&self) -> Names {
         Names::new(&self.prefix, &self.suffix)
     }
+    /// The row builder for this configuration (QDB_SKIP, WRITE_CTRADER).
+    pub fn builder(&self) -> Builder {
+        Builder::new(self.names(), self.skip.clone()).with_ctrader(self.write_ctrader)
+    }
     pub fn reject_subject(&self) -> String {
         format!("ops.reject.{}", self.stream.to_lowercase())
+    }
+    /// NATS connection name (shows in the server's connz)
+    pub fn client_name(&self) -> &'static str {
+        if self.stream == "MD_CTRADER" {
+            "dataplane-ct-writer"
+        } else {
+            "dataplane-bn-writer"
+        }
     }
 }
 
@@ -182,6 +207,30 @@ mod tests {
         assert_eq!(c.lag_cap_s, 120.0);
         assert_eq!(c.names().phys[0], "bn_book_ticker");
         assert_eq!(c.reject_subject(), "ops.reject.md_binance");
+        assert!(!c.write_ctrader);
+        assert_eq!(c.client_name(), "dataplane-bn-writer");
+    }
+
+    #[test]
+    fn ctrader_instance() {
+        // MD_CTRADER without the switch would ack everything unwritten: refused
+        assert!(load(&env(&[("BN_STREAM", "MD_CTRADER")])).is_err());
+        let c = load(&env(&[("BN_STREAM", "MD_CTRADER"), ("WRITE_CTRADER", "1")])).unwrap();
+        assert!(c.write_ctrader);
+        assert_eq!(c.durable, "ct_writer");
+        assert_eq!(c.reject_subject(), "ops.reject.md_ctrader");
+        assert_eq!(c.client_name(), "dataplane-ct-writer");
+        let c = load(&env(&[("BN_STREAM", "MD_CTRADER"), ("WRITE_CTRADER", "1"), ("BN_DURABLE", "x"),
+                            ("TABLE_PREFIX", "zz_"), ("TABLE_SUFFIX", "_v2")])).unwrap();
+        assert_eq!(c.durable, "x");
+        // ct_* get the prefix only, like dp_*
+        assert_eq!(c.names().phys[crate::rows::CT_DEPTH], "zz_ct_depth");
+        assert_eq!(c.names().phys[crate::rows::CT_SPOT], "zz_ct_spot");
+        assert_eq!(c.names().phys[0], "zz_bn_book_ticker_v2");
+        // the switch alone keeps MD_BINANCE / bn_writer
+        let c = load(&env(&[("WRITE_CTRADER", "yes")])).unwrap();
+        assert!(c.write_ctrader && c.stream == "MD_BINANCE" && c.durable == "bn_writer");
+        assert!(!load(&env(&[("WRITE_CTRADER", "0")])).unwrap().write_ctrader);
     }
 
     #[test]
@@ -211,5 +260,7 @@ mod tests {
         assert!(s.contains(&("BTCUSDT".to_string(), 1)));
         assert!(parse_skip(":bn_agg_trade").is_err());
         assert!(parse_skip("X:dp_gap").is_err());
+        // Python accepts the cTrader tables; they never match a row, so nothing is kept
+        assert!(parse_skip("X:ct_depth, Y:ct_spot").unwrap().is_empty());
     }
 }

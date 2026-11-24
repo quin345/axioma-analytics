@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-23
 
+### Rust writer can write the cTrader tables (`feat/rust-ct-writer`, not deployed)
+- `rust/bn-qdb-writer` gains `WRITE_CTRADER=1`: `ctrader.depth` / `ctrader.spot` become `ct_depth` / `ct_spot` rows identical to `dataplane/rows/questdb.py` (symbols account, symbol_id, broker; `ts_recv` timestamp; levels as `json.dumps` text; nulls dropped; prefix only, never the shadow suffix), the ct DDL (HOUR, TTL 47 h, DEDUP keys) is created at start, and the ct_depth visibility probe has its own slot as in `PROBE_GROUP`. A second instance with `BN_STREAM=MD_CTRADER` (durable `ct_writer`; unit template `deploy/dataplane-ct-writer.service`, no lag cap) can take MD_CTRADER over from `dataplane-qdb-writer`; `BN_STREAM=MD_CTRADER` without the switch is refused.
+- Default off: the deployed MD_BINANCE writer is unchanged (dump, batch bodies and DDL byte-identical to the deployed binary on 54 043 Binance messages in three configurations; hot path about 5-10 % slower from the larger payload struct).
+- Tests: Rust/Python parity on 3 020 ct cases from the goldens, `golden_cases` and synthetic edge values (`tests/fixtures/ct_parity_*`, `tests/ct_parity.rs`, live `tests/parity/test_parity.py`); loop tests for a ct instance; end to end on a throwaway QuestDB 10.1.0 + NATS (`tests/parity/e2e_ct.py`): same columns, DEDUP keys and rows as the Python writer.
+- Known differences: an object inside the levels is a bad message (never sent by the collector); the order of the per-table requests inside one batch can differ from Python when the first message of a table is bad or QDB_SKIP-dropped (pre-existing, also on MD_BINANCE; rows and bodies unchanged).
+
 ### Binance cutover step 5: old MD_BINANCE durables deleted
 - 16:43, after 30 min clean: bn_writer 0 pending, lag ≈ 8 ms, 0 write errors, no lag skips, all 4 collectors Rust with 0 dropped, load ≈ 10): deleted the abandoned durables MD_BINANCE/qdb_writer (10.0 M behind) and MD_BINANCE/fabric_shipper (46.5 M behind); only `bn_writer` remains on MD_BINANCE; MD_CTRADER/OPS consumers untouched. Status page: bus ok except the MD_BINANCE stream size (92 % of 150 GB, discard-old, warns above 80 %); visibility back to ok (p99 210 ms); "gaps" stays down until the backlog-period gaps leave its 24 h window.
 
