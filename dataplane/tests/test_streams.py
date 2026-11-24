@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from nats.js.api import DiscardPolicy, StorageType, StoreCompression
 from nats.js.errors import NotFoundError
 
-from ..streams import (DUP_WINDOW_S, GB, STREAMS, consumer_config, diff, ensure_consumer,
+from ..streams import (DUP_WINDOW_S, GB, GiB, STREAMS, consumer_config, diff, ensure_consumer,
                        ensure_stream, provision, stream_config, _STREAM_FIELDS)
 from ..types import TYPES
 
@@ -13,14 +13,14 @@ def test_stream_definitions_follow_the_design():
     c = {n: stream_config(s) for n, s in STREAMS.items()}
     assert set(c) == {"MD_CTRADER", "MD_BINANCE", "OPS", "TR"}
     assert c["MD_CTRADER"].subjects == ["md.ctrader.>"] and c["MD_CTRADER"].max_bytes == 10 * GB
-    assert c["MD_BINANCE"].subjects == ["md.binance.>"] and c["MD_BINANCE"].max_bytes == 150 * GB
+    assert c["MD_BINANCE"].subjects == ["md.binance.>"] and c["MD_BINANCE"].max_bytes == 200 * GiB
     assert c["OPS"].max_bytes == 1 * GB and c["TR"].max_bytes == 2 * GB
     assert c["MD_CTRADER"].max_age == c["MD_BINANCE"].max_age == 72 * 3600
     assert c["OPS"].max_age == c["TR"].max_age == 7 * 86400
     for cfg in c.values():
         assert cfg.storage == StorageType.FILE and cfg.compression == StoreCompression.S2
         assert cfg.discard == DiscardPolicy.OLD and cfg.duplicate_window == DUP_WINDOW_S == 120
-    assert sum(s.max_bytes for s in STREAMS.values()) == 163 * GB
+    assert sum(s.max_bytes for s in STREAMS.values()) == 213 * GiB
 
 
 def test_consumers_per_stream():

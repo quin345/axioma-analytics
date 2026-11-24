@@ -11,6 +11,7 @@ from nats.js.api import (AckPolicy, ConsumerConfig, DeliverPolicy, DiscardPolicy
 from nats.js.errors import NotFoundError
 
 GB = 1024 ** 3
+GiB = 1024 ** 3
 HOUR = 3600.0
 DAY = 24 * HOUR
 DUP_WINDOW_S = 120.0
@@ -33,8 +34,8 @@ _ES = ConsumerSpec("es_forwarder", 60.0, 5_000, "md.ctrader.depth.>")
 
 STREAMS = {
     "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC]),
-    "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 150 * GB, []),   # since 2026-11-23 no provisioned consumer: the Rust bn-qdb-writer creates its own durable (bn_writer, deliver new); Binance is not shipped to Fabric
-      # 150 GB logical (~20 GB on disk, s2): BTCUSDT alone ~38 GB/day logical, keep the full 72 h
+    "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 200 * GiB, []),   # since 2026-11-23 no provisioned consumer: the Rust bn-qdb-writer creates its own durable (bn_writer, deliver new); the fabric_shipper durable is created outside this spec
+      # live max_bytes raised to 200 GiB on 2026-11-24 (BTCUSDT alone ~38 GB/day logical, keep the full 72 h)
     "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB_OPS, _FABRIC]),
     "TR": StreamSpec("TR", ["tr.>"], 7 * DAY, 2 * GB, [_QDB, _FABRIC]),
 }
