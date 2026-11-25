@@ -13,6 +13,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-11-24
 
+### qdb-check reads the signal account (branch `fix/qdbcheck-signal-account`)
+- `autotrade qdb-check` (and its `--verify` / `--against-kql` paths) now keys QuestDB and KQL by the `[signal]` venue = "ctrader" account instead of the execution (.env) account; with no cTrader `[signal]` it falls back to the execution account. The header names the account, where it came from and the symbol ids. Several distinct signal accounts: the check refuses (one account per run). Binance signal venues are not covered by qdb-check (`data-check` does those).
+- Not changed: without `--symbol-ids` the CLI takes ids from the journal `bars` (execution symbol ids), which differ from the signal symbol ids when the signal account is not the execution account.
+
 ### Docs brought to the current state (branch `chore/docs-system-map`, not merged)
 - Rewritten to the state of 2026-11-24: `docs/SYSTEM_MAP.md` (services, seven running autotrade units, data stores, Kusto readers, open decisions), `README.md`, `docs/OPERATIONS.md`, `docs/EXECUTION_PLAYBOOK.md`, `docs/DATA_PLATFORM.md`, `dataplane/README.md`, the Rust READMEs (`rust/bn-collector`, `rust/bn-qdb-writer`, `rust/ct-collector`), `ctrader_autotrade/README.md`, `ctrader_autotrade/DESIGN.md`, `ctrader_collector/README.md`, `deploy/admin-app/INSTALL.md`, `research/README.md`, `research/strategy_factory/README.md`, `research/binance_wide/README.md`, `docs/MIGRATION_PLAN.md`, `docs/STRATEGY_ARTIFACTS.md`, `docs/volume-at-price.md`, `docs/flat-export.md`.
 - Corrections found while checking against the code and the live host (read-only): the MD_BINANCE stream limit is 200 GiB live but 150 GB in `dataplane/streams.py`; QuestDB retention is 47 h TTL, not 23 h; the Binance collector runs at the 200 GiB cap; the Rust collectors and writers are in production; the Kusto path has no new rows.
