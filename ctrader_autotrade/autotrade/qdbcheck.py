@@ -36,11 +36,22 @@ def kusto_duplicates(kreader, table: str, account: str, sid: int, from_ms: int, 
     return dict((int(r["ms"]), (int(r["raw"]), int(r["uniq"]))) for r in kreader.run(q))
 
 
+def signal_account(st) -> tuple:
+    """(account, source) the bot's market data is keyed by in ct_depth: the [signal] venue = "ctrader" account, else
+    the execution (.env) account. Raises ValueError for [signal] entries on several accounts (one check per account)."""
+    accts = sorted(set(str(e["account"]) for e in st.signal_ctrader().values()))
+    if len(accts) > 1:
+        raise ValueError(f"[signal] uses several cTrader accounts {accts}: qdb-check reads one account per run")
+    if accts:
+        return accts[0], "[signal] account"
+    return str(st.secrets.account_id), "execution account (no cTrader [signal])"
+
+
 def run(settings, symbol_ids, hours: float = 1.0, verify: bool = False, against_kql: bool = False,
         out: Callable = print, qreader=None, kreader=None, kql_table: Optional[str] = None,
         now_ms: Optional[int] = None) -> int:
     st = settings
-    acct = str(st.secrets.account_id)
+    acct, acct_src = signal_account(st)      # market data only; orders/positions would use the execution account
     ids = tuple(sorted(int(s) for s in symbol_ids))
     qreader = qreader or qs.QuestDBReader(st.data_qdb_url, max(10.0, st.data_timeout_s))
     now = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -54,7 +65,7 @@ def run(settings, symbol_ids, hours: float = 1.0, verify: bool = False, against_
     except Exception as exc:
         out(f"QuestDB fetch failed: {type(exc).__name__}: {str(exc)[:300]}")
         return 1
-    out(f"instance {st.instance_name}: account {acct}, symbolIds {list(ids)}, window {_hm(start)} .. {_hm(end)} "
+    out(f"instance {st.instance_name}: account {acct} ({acct_src}), symbolIds {list(ids)}, window {_hm(start)} .. {_hm(end)} "
         f"({hours:g} h; QuestDB fetch {time.time() - t0:.2f}s)")
     out(f"QuestDB {qs.TABLE}: oldest row of the account {_hm(q.horizon_ms)}"
         + (f" (window compared from {_hm(q.data_start_ms)})" if q.data_start_ms else ""))

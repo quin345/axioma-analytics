@@ -45,9 +45,10 @@ class FakeCtQdb:
     given) and only at/after horizon_ms (bus start / TTL). hole: (from, to) not written; fail: every query
     raises."""
 
-    def __init__(self, events, clock=None):
+    def __init__(self, events, clock=None, account=ACCT):
         self.events = events
         self.clock = clock
+        self.account = account
         self.latency_ms = 300
         self.horizon_ms = None
         self.hole = ()
@@ -71,7 +72,7 @@ class FakeCtQdb:
         self.queries.append(sql)
         if self.fail:
             raise qs.QdbError("QuestDB URLError: connection refused")
-        assert "FROM ct_depth" in sql and f"account = '{ACCT}'" in sql, sql
+        assert "FROM ct_depth" in sql and f"account = '{self.account}'" in sql, sql
         ids = set(int(x) for x in re.findall(r"'(\d+)'", sql.split("symbol_id IN (")[1].split(")")[0])) \
             if "symbol_id IN (" in sql else None
         ts = [ms_of(x) for x in _TS.findall(sql)]
@@ -600,7 +601,7 @@ def test_qdb_check_reports_parity(make_env):
     s = config.load(make_env(), SHIPPED_DIR / "config.1m.toml")
     now = B0 + 3 * 3600_000 + 45_000
     ev = make_events(B0, now, ids=(10026,))
-    q = FakeCtQdb(ev)
+    q = FakeCtQdb(ev, account=qdbcheck.signal_account(s)[0])    # the shipped config's [signal] account
     q.horizon_ms = B0 + 5400_000 + 1_000
     lines = []
     code = qdbcheck.run(s, [10026], hours=2, verify=True, against_kql=True, out=lines.append, qreader=q,
@@ -617,6 +618,30 @@ def test_qdb_check_reports_parity(make_env):
     text = "\n".join(lines)
     assert code == 1 and "events only 1" in text
     assert "explained by Kusto duplicate rows: 1 of 1" in text
+
+
+def test_qdb_check_reads_the_signal_account_not_the_execution_account(make_env):
+    s = config.load(make_env(), SHIPPED_DIR / "config.1m.toml")
+    assert str(s.secrets.account_id) == ACCT
+    s.signal = {"XAUUSD": dict(venue="ctrader", account="48664595", symbol_id=10026)}
+    now = B0 + 3 * 3600_000 + 45_000
+    q = FakeCtQdb(make_events(B0, now, ids=(10026,)), account="48664595")   # asserts account = '48664595'
+    lines = []
+    code = qdbcheck.run(s, [10026], hours=2, verify=True, out=lines.append, qreader=q, now_ms=now)
+    text = "\n".join(lines)
+    assert code == 0, text
+    assert q.queries and all("account = '48664595'" in x and f"'{ACCT}'" not in x for x in q.queries)
+    assert "account 48664595 ([signal] account), symbolIds [10026]" in text
+    # no cTrader [signal]: the execution account
+    s.signal = None
+    q = FakeCtQdb(make_events(B0, now, ids=(10026,)))
+    lines = []
+    assert qdbcheck.run(s, [10026], hours=2, out=lines.append, qreader=q, now_ms=now) == 0
+    assert f"account {ACCT} (execution account" in lines[0]
+    # several signal accounts: refuse rather than mix streams
+    s.signal = {"A": dict(venue="ctrader", account="1", symbol_id=1), "B": dict(venue="ctrader", account="2", symbol_id=2)}
+    with pytest.raises(ValueError, match="several cTrader accounts"):
+        qdbcheck.run(s, [1], out=lines.append, qreader=q, now_ms=now)
 
 
 def test_qdb_check_cli_is_registered():
