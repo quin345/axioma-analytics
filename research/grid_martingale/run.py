@@ -94,6 +94,17 @@ def metrics(R: G.Result, minute: np.ndarray, p0: float) -> dict:
         realised_usd=R.realised, costs_usd=R.costs, funding_usd=R.funding,
         longest_underwater_days=u["longest_days"], underwater_at_end_days=u["open_days"],
         recovered_at_end=u["recovered"] and not R.ruined)
+    if R.params.kill_loss_usd is not None:          # kill switch (addendum A); absent from the gm-v1 outputs
+        k = R.killed
+        out.update(
+            kill_loss_usd=R.params.kill_loss_usd, kill_mode=R.params.kill_mode, killed=k,
+            kill_at=ts(t[R.kill_bar]) if k else None,
+            days_to_kill=float((t[R.kill_bar] - t[0]) / 1440) if k else None,
+            kill_price=R.kill_price, kill_move_from_start_pct=(100 * (R.kill_price / p0 - 1) if k else None),
+            kill_cause=R.kill_cause, kill_loss_at_fire_usd=R.kill_loss_at_fire,
+            kill_gap_overshoot_usd=(R.kill_loss_at_fire - R.params.kill_loss_usd) if k else None,
+            kill_close_cost_usd=R.kill_close_cost, kill_loss_realised_usd=R.kill_loss_realised,
+            kill_overshoot_usd=R.kill_overshoot, kill_gross_closed_usd=R.kill_gross_at_fire)
     return out
 
 
@@ -110,6 +121,7 @@ def daily_equity(R: G.Result, minute: np.ndarray) -> pd.DataFrame:
 def rolling(W: Window, p) -> dict:
     """A fresh account every day at 00:00 UTC, run up to 90 days (inside the window)."""
     first = np.flatnonzero(np.r_[True, np.diff(W.days) > 0])
+    ks = p.kill_loss_usd is not None
     rows = []
     for i0 in first:
         d0 = W.days[i0]
@@ -126,6 +138,11 @@ def rolling(W: Window, p) -> dict:
             row[f"ruin_{H}"] = bool(ruined)
             row[f"ret_{H}"] = -100.0 if ruined else 100 * (R.eq_close[k] / EQUITY0 - 1)
             row[f"dd_{H}"] = 100 * G.max_drawdown(R.eq_min[:k + 1], R.eq_max[:k + 1])[0]
+            if ks:
+                fired = bool(R.killed and R.kill_bar <= j)
+                row[f"kill_{H}"] = fired
+                row[f"kill_loss_{H}"] = R.kill_loss_realised if fired else np.nan
+                row[f"kill_gap_{H}"] = (R.kill_loss_at_fire - R.params.kill_loss_usd) if fired else np.nan
         rows.append(row)
     df = pd.DataFrame(rows)
     out = dict(starts=len(df))
@@ -139,6 +156,14 @@ def rolling(W: Window, p) -> dict:
                             dd_median_pct=float(sub[f"dd_{H}"].median()) if len(sub) else None,
                             dd_worst_pct=float(sub[f"dd_{H}"].max()) if len(sub) else None,
                             losing_share=float((sub[f"ret_{H}"] < 0).mean()) if len(sub) else None)
+        if ks:
+            kc = f"kill_{H}"
+            fired = sub[sub[kc].astype(bool)] if len(sub) else sub
+            out[f"h{H}"].update(
+                killed=int(len(fired)), kill_share=float(len(fired) / len(sub)) if len(sub) else None,
+                ret_mean_pct=float(sub[f"ret_{H}"].mean()) if len(sub) else None,
+                kill_loss_worst_usd=float(fired[f"kill_loss_{H}"].max()) if len(fired) else None,
+                kill_gap_overshoot_worst_usd=float(fired[f"kill_gap_{H}"].max()) if len(fired) else None)
     return out, df
 
 
@@ -156,6 +181,9 @@ def bootstrap(W: Window, p) -> dict:
     starts = np.arange(0, nd - BOOT_BLOCK + 1)
     ruin30 = ruin90 = 0
     rets, dds = [], []
+    ks = p.kill_loss_usd is not None
+    kill30 = kill90 = 0
+    kloss, kgap, kcause = [], [], {}
     for _ in range(BOOT_PATHS):
         parts, dparts, got = [], [], 0
         while got < BOOT_DAYS:
@@ -176,13 +204,26 @@ def bootstrap(W: Window, p) -> dict:
             ruin90 += 1
             if dayno[R.ruin_bar] < 30:
                 ruin30 += 1
+        if ks and R.killed:
+            kill90 += 1
+            kill30 += int(dayno[R.kill_bar] < 30)
+            kloss.append(R.kill_loss_realised)
+            kgap.append(R.kill_loss_at_fire - p.kill_loss_usd)
+            kcause[R.kill_cause] = kcause.get(R.kill_cause, 0) + 1
         rets.append(100 * R.ret)
         dds.append(100 * G.max_drawdown(R.eq_min, R.eq_max)[0])
     rets, dds = np.array(rets), np.array(dds)
-    return dict(paths=BOOT_PATHS, days=BOOT_DAYS, block_days=BOOT_BLOCK, seed=SEED,
-                ruin_share_30=ruin30 / BOOT_PATHS, ruin_share_90=ruin90 / BOOT_PATHS,
-                ret_median_pct=float(np.median(rets)), ret_p05_pct=float(np.percentile(rets, 5)),
-                dd_median_pct=float(np.median(dds)), dd_p95_pct=float(np.percentile(dds, 95)))
+    out = dict(paths=BOOT_PATHS, days=BOOT_DAYS, block_days=BOOT_BLOCK, seed=SEED,
+               ruin_share_30=ruin30 / BOOT_PATHS, ruin_share_90=ruin90 / BOOT_PATHS,
+               ret_median_pct=float(np.median(rets)), ret_p05_pct=float(np.percentile(rets, 5)),
+               dd_median_pct=float(np.median(dds)), dd_p95_pct=float(np.percentile(dds, 95)))
+    if ks:
+        out.update(kill_share_30=kill30 / BOOT_PATHS, kill_share_90=kill90 / BOOT_PATHS,
+                   ret_mean_pct=float(rets.mean()),
+                   kill_loss_median_usd=float(np.median(kloss)) if kloss else None,
+                   kill_loss_worst_usd=float(max(kloss)) if kloss else None,
+                   kill_gap_overshoot_worst_usd=float(max(kgap)) if kgap else None, kill_causes=kcause)
+    return out
 
 
 # --- choice on in-sample ------------------------------------------------------------------------------------

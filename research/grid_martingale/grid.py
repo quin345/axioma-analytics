@@ -1,5 +1,9 @@
 """Grid + martingale engine, no stop loss (PREREGISTRATION.md sections 3-5). Pure arithmetic, no I/O.
 
+Optional account kill switch (PREREGISTRATION.md addendum A, off by default): when equity <= equity0 - kill_loss_usd
+every position is closed at the market price, every grid order is cancelled and the account stops for the rest of
+the run. With kill_loss_usd = None the engine is exactly the gm-v1 engine.
+
 Two baskets, always on: long (adds every s below the last fill) and short (adds every s above). Level k has
 q0 m^k units; a basket closes whole at avg (1 + tp) (long) / avg (1 - tp) (short) and restarts at once at that
 price. Nothing closes a basket except its take-profit or account ruin (equity <= mmr x gross notional).
@@ -26,6 +30,9 @@ class Params:
     side_cost_bp: float = 0.0         # cost per fill, bp of the fill notional (fee + half spread + half delay)
     long: bool = True
     short: bool = True
+    kill_loss_usd: float | None = None  # kill switch: flatten, cancel, stop at equity <= equity0 - this; None = off
+    kill_mode: str = "tick"             # "tick": every path point and fill, exact crossing inside a bar, the open
+                                        # after a gap; "bar_close": checked and filled at each bar's close only
 
     @property
     def s(self) -> float:
@@ -159,6 +166,10 @@ class Book:
         self.mark = 0.0                 # price where the current linear piece of equity starts
         self.ruin_px = None             # set when equity reaches the maintenance margin
         self.max_gross = self.max_lev = self.max_bk = 0.0
+        self.kill_eq = None if p.kill_loss_usd is None else p.equity0 - p.kill_loss_usd
+        self.watch = False              # kill switch watched inside legs (tick mode, continuous legs only)
+        self.kill_px = None             # set when the kill switch fires: the price it closes at
+        self.kill_cause = None
 
     def margin_gap(self, x):
         """Equity minus maintenance margin at price x with the current positions (linear in x)."""
@@ -174,6 +185,39 @@ class Book:
         lo, hi = (a, b) if a <= b else (b, a)
         return min(max(x, lo), hi)
 
+    def kill_due(self, x):
+        """Kill switch armed and equity at price x at or below the threshold?"""
+        return self.kill_eq is not None and self.equity(x) <= self.kill_eq
+
+    def kill_crossing(self, a, b):
+        """Price in [a, b] (either order) where equity first reaches the kill threshold moving from a to b; positions
+        fixed, so equity is linear in the price."""
+        A = self.cash - self.Lcb + self.Scb - self.kill_eq
+        Bc = self.Lq - self.Sq
+        if Bc == 0 or A + Bc * a <= 0:
+            return a
+        x = -A / Bc
+        lo, hi = (a, b) if a <= b else (b, a)
+        return min(max(x, lo), hi)
+
+    def flatten(self, x):
+        """Kill switch: close both baskets at x (each close pays the side cost) and cancel every pending order.
+        Returns the cost of the closing fills."""
+        c0 = self.costs
+        if self.Lq:
+            pnl = self.Lq * x - self.Lcb
+            self.cash += pnl
+            self.realised += pnl
+            self._fee(self.Lq, x)
+        if self.Sq:
+            pnl = self.Scb - self.Sq * x
+            self.cash += pnl
+            self.realised += pnl
+            self._fee(self.Sq, x)
+        self.Lq = self.Lcb = self.Sq = self.Scb = 0.0
+        self.Ladd, self.Ltp, self.Sadd, self.Stp = -INF, INF, INF, -INF
+        return self.costs - c0
+
     def observe(self, x):
         """Exposure maxima at price x."""
         g = (self.Lq + self.Sq) * x
@@ -187,7 +231,12 @@ class Book:
             self.max_bk = bk
 
     def _event_ok(self, z):
-        """Before a fill at z: ruined on the way from mark to z? Then stop at the crossing price."""
+        """Before a fill at z: kill switch (continuous legs) or ruin on the way from mark to z? Then stop at the
+        crossing price."""
+        if self.watch and self.kill_due(z):
+            self.kill_px = self.kill_crossing(self.mark, z)
+            self.kill_cause = "continuous"
+            return False
         if self.margin_gap(z) <= 0:
             self.ruin_px = self.crossing(self.mark, z)
             return False
@@ -199,6 +248,9 @@ class Book:
         self.observe(z)
         if self.margin_gap(z) <= 0:
             self.ruin_px = z            # the fill itself pushes the account under maintenance
+        elif self.watch and self.kill_due(z):
+            self.kill_px = z            # the fill's cost takes equity to the threshold
+            self.kill_cause = "fill_cost"
 
     def _fee(self, q, x):
         f = self.cs * q * x
@@ -262,7 +314,7 @@ class Book:
         """Move the price from y to x and fill every trigger in between, in price order."""
         lo, sh = self.p.long, self.p.short
         if x < y:
-            while self.ruin_px is None:
+            while self.ruin_px is None and self.kill_px is None:
                 a = self.Ladd if (lo and self.Ladd >= x) else -INF
                 b = self.Stp if (sh and self.Stp >= x) else -INF
                 if a == -INF and b == -INF:
@@ -276,7 +328,7 @@ class Book:
                     self.close_short()
                 self._after_fill(z)
         elif x > y:
-            while self.ruin_px is None:
+            while self.ruin_px is None and self.kill_px is None:
                 a = self.Ltp if (lo and self.Ltp <= x) else INF
                 b = self.Sadd if (sh and self.Sadd <= x) else INF
                 if a == INF and b == INF:
@@ -319,10 +371,23 @@ class Result:
     eq_min: np.ndarray = field(default_factory=lambda: np.zeros(0))
     eq_max: np.ndarray = field(default_factory=lambda: np.zeros(0))
     eq_close: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    killed: bool = False               # kill switch fired (the account then holds cash only)
+    kill_bar: int | None = None
+    kill_price: float | None = None    # the price everything was closed at
+    kill_cause: str | None = None      # continuous | gap | funding | fill_cost | bar_close
+    kill_loss_at_fire: float | None = None    # equity0 - equity at kill_price (mark to market, before closing)
+    kill_close_cost: float | None = None      # cost of the closing fills
+    kill_loss_realised: float | None = None   # equity0 - equity after closing (costs and overshoot included)
+    kill_gross_at_fire: float | None = None   # gross notional closed
 
     @property
     def ret(self) -> float:
         return self.final_equity / self.params.equity0 - 1.0
+
+    @property
+    def kill_overshoot(self) -> float | None:
+        """Realised loss beyond the kill threshold (gap, funding, closing costs)."""
+        return None if not self.killed else self.kill_loss_realised - self.params.kill_loss_usd
 
 
 def bar_path(o, h, l, c):
@@ -335,7 +400,17 @@ def simulate(o, h, l, c, p: Params, funding=None, record: bool = True) -> Result
 
     Path per bar: previous close -> open -> low/high -> high/low -> close (bar_path). Ruin (equity <= maintenance
     margin) is checked before and after every fill and at every path point; between those points the margin gap is
-    linear in the price, so the ruin price is solved exactly (Book.crossing) and no fill happens after it."""
+    linear in the price, so the ruin price is solved exactly (Book.crossing) and no fill happens after it.
+
+    Kill switch (p.kill_loss_usd set): in "tick" mode equity is checked at the same points; inside a bar (continuous
+    legs) it fires at the exact price where equity reaches the threshold; on the gap leg (previous close -> open,
+    where no trade is observed) grid fills are booked as usual and it fires at the open. It closes everything at
+    that price, cancels all orders and the account holds cash for the rest of the run. "bar_close" mode checks and
+    fills at each bar's close only."""
+    if p.kill_mode not in ("tick", "bar_close"):
+        raise ValueError("kill_mode must be tick or bar_close")
+    tick = p.kill_loss_usd is not None and p.kill_mode == "tick"
+    at_close = p.kill_loss_usd is not None and p.kill_mode == "bar_close"
     o, h, l, c = (np.asarray(x, float).tolist() for x in (o, h, l, c))
     n = len(o)
     funding = funding or {}
@@ -352,7 +427,7 @@ def simulate(o, h, l, c, p: Params, funding=None, record: bool = True) -> Result
     B.observe(o[0])
     mxL = mxS = 0
     prev = o[0]
-    ruined = False
+    ruined = killed = False
     for i in range(n):
         pts = bar_path(o[i], h[i], l[i], c[i])
         lo_e, hi_e = INF, -INF
@@ -360,25 +435,46 @@ def simulate(o, h, l, c, p: Params, funding=None, record: bool = True) -> Result
         for j in range(4):
             x = pts[j]
             B.mark = y
+            B.watch = tick and j > 0
             if x < y:
                 if B.Ladd >= x or B.Stp >= x:
                     B.leg(y, x)
             elif x > y:
                 if B.Ltp <= x or B.Sadd <= x:
                     B.leg(y, x)
-            if B.ruin_px is None and B.margin_gap(x) <= 0:
-                B.ruin_px = B.crossing(B.mark, x)
-            if B.ruin_px is None and j == 0 and i in funding:
+            if B.ruin_px is None and B.kill_px is None:
+                if B.watch and B.kill_due(x):       # inside a bar: the threshold is crossed before ruin
+                    B.kill_px, B.kill_cause = B.kill_crossing(B.mark, x), "continuous"
+                elif B.margin_gap(x) <= 0:
+                    B.ruin_px = B.crossing(B.mark, x)
+                elif tick and j == 0 and B.kill_due(x):
+                    B.kill_px, B.kill_cause = x, ("gap" if x != y else "continuous")
+            if B.ruin_px is None and B.kill_px is None and j == 0 and i in funding:
                 fr = funding[i] * (B.Lq - B.Sq) * x
                 B.cash -= fr
                 B.funding -= fr
                 if B.margin_gap(x) <= 0:
                     B.ruin_px = x
+                elif tick and B.kill_due(x):
+                    B.kill_px, B.kill_cause = x, "funding"
+            if at_close and j == 3 and B.ruin_px is None and B.kill_px is None and B.kill_due(x):
+                B.kill_px, B.kill_cause = x, "bar_close"
             if B.ruin_px is not None:
                 ruined = True
                 R.ruin_bar, R.ruin_price = i, B.ruin_px
                 B.observe(B.ruin_px)
                 hi_e = max(hi_e, B.equity(B.ruin_px))
+                break
+            if B.kill_px is not None:
+                kx = B.kill_px
+                B.observe(kx)
+                e_fire = B.equity(kx)
+                R.killed, R.kill_bar, R.kill_price, R.kill_cause = True, i, kx, B.kill_cause
+                R.kill_loss_at_fire, R.kill_gross_at_fire = p.equity0 - e_fire, B.gross(kx)
+                R.kill_close_cost = B.flatten(kx)
+                R.kill_loss_realised = p.equity0 - B.cash
+                lo_e, hi_e = min(lo_e, e_fire, B.cash), max(hi_e, e_fire)
+                killed = True
                 break
             B.observe(x)
             e = B.equity(x)
@@ -396,6 +492,14 @@ def simulate(o, h, l, c, p: Params, funding=None, record: bool = True) -> Result
                 lo_arr.append(0.0)
                 hi_arr.append(hi_e if hi_e > -INF else 0.0)
                 cl_arr.append(0.0)
+            break
+        if killed:                      # flat from here on: cash only, no orders, no funding
+            if record:
+                rest = n - i - 1
+                lo_arr += [lo_e] + [B.cash] * rest
+                hi_arr += [hi_e] + [B.cash] * rest
+                cl_arr += [B.cash] * (rest + 1)
+            prev = c[i]
             break
         if record:
             lo_arr.append(lo_e)

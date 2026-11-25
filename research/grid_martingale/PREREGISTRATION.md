@@ -97,3 +97,91 @@ drawdown; ties: lower m, then larger s. If no cell is eligible, the cell that su
 * **Claim rule.** A profitable edge is claimed only if the held-out return is > 0 with no ruin on the held-out path,
   no ruined held-out rolling start and a held-out bootstrap 90-day ruin share of 0. Otherwise the card says "no
   claimable edge". Every return is printed next to its max drawdown.
+
+---
+
+## Addendum A: $500 kill switch (ks500), dated 2026-11-25 02:28 UTC
+
+Written before any backtest with the kill switch was run (in-sample or held-out). Sections 1-7 above are unchanged
+and remain the pre-registration of the gm-v1 cards (`*-grid-martingale`), which recorded the SHA-256 of this file
+as it was before this addendum (`b7545a13024b...`). The ks500 cards (`*-grid-killswitch500`) record the SHA-256 of
+the file with this addendum. **RESEARCH ONLY - NOT deployed, not in the deploy catalog** (card.md and results.json
+only; no strategy.toml, no card.json).
+
+### A.1 What changes: one rule
+
+Each symbol's account starts at 10,000 USD. **When the account's loss from its starting equity reaches 500 USD
+(equity <= 9,500 USD, equity = cash + mark-to-market of both baskets), every open position is closed at the market
+price, every pending grid order (adds and take-profits) is cancelled, and the account stops trading for the rest
+of the run.** The threshold is fixed at starting equity - 500 USD; it does not trail profits (an account that has
+grown to 12,000 USD fires only at 9,500 USD).
+
+Everything else is as in sections 1-5: same data, same costs, same 10,000 USD start, same 100 USD first order,
+same grid, martingale and take-profit mechanics, no level limit, same fill and bar-path conventions, same ruin rule
+(it can still apply, e.g. to a gap through both thresholds), same split. No data after 2026-11-19 is read.
+
+### A.2 Where the switch fills (the overshoot)
+
+* Equity is checked at every path point (open, low/high, high/low, close), before and after every grid fill, and
+  after each funding print.
+* **Continuous legs** (inside a bar: open -> first extreme -> second extreme -> close): equity is linear in price
+  between fills, so the switch fires at the exact price where equity reaches 9,500 USD, and closes there.
+* **Gap legs** (previous bar's close -> this bar's open; no trade is observed in between): the switch can act only
+  at the open. Grid fills inside the gap are booked as in section 4 (at their level prices, as before), then, if
+  equity at the open is <= 9,500 USD, everything is closed at the open price. The loss beyond 500 USD at that
+  moment is the **gap overshoot**.
+* A funding print that takes equity to <= 9,500 USD fires the switch at that bar's open price.
+* The closing fills pay the same per-side cost as every other fill (section 4).
+* Reported per run: the stop time and price, whether it fired on a gap, the loss at the moment it fires (mark to
+  market; 500 USD unless a gap or funding overshoots), and the **realised loss** (starting equity - final equity,
+  i.e. including the closing costs and any overshoot). Overshoot = realised loss - 500 USD. The worst realised loss
+  and worst overshoot over every simulated account (single paths, rolling starts, bootstrap paths) are reported.
+
+### A.3 Re-picking spacing and factor (in-sample only)
+
+Because the switch changes which settings survive, spacing and factor are re-picked **on the in-sample window
+only**, with the same grid: s in {25, 50, 100, 200, 400} bp x m in {1.3, 1.6, 2.0}, take-profit = s, no level
+limit. Each cell runs once over the whole in-sample window from 10,000 USD with the switch on.
+
+* Eligible = not ruined and the switch did not fire on the in-sample path (a cell that fired has lost about
+  500 USD and stopped; its return is about -5 % whatever happened before).
+* Chosen = the eligible cell with the highest return / max drawdown; ties: lower m, then larger s.
+* If no cell is eligible: the cell whose switch fired latest (then lower m, larger s) is carried forward and flagged.
+
+The chosen cell per symbol is appended below as A.6, with its time, after the in-sample run and before the
+held-out run. The held-out run refuses to start unless that entry exists.
+
+### A.4 Evaluation (unchanged windows, one held-out run)
+
+* Held-out: the chosen cell runs once over 2026-08-02 .. 2026-11-19 from 10,000 USD.
+* Rolling starts (30 / 90-day horizons) and the block bootstrap (300 paths x 90 days, 7-day blocks, seed
+  20261125) exactly as in section 7, each window on its own data, now also reporting the share of accounts whose
+  switch fired within 30 / 90 days, their realised loss and the overshoot.
+* Sensitivities, reported only (not used for the choice or the claim): fee 5.0 bp per side; cTrader CFD costs
+  (section 4); and the switch checked only at each 1-minute bar's close and filled at that close (a bot polling
+  once a minute), which shows the overshoot from coarse monitoring.
+* The gm-v1 results (no stop, and ceiling) are shown next to the ks500 results for comparison, copied from the
+  gm-v1 cards; they are not re-chosen.
+
+### A.5 Claim rule (ks500)
+
+A profitable edge is claimed only if all hold: held-out return > 0 **and the switch did not fire on the held-out
+path**; no ruin anywhere; the **mean** return of the held-out rolling 90-day starts > 0; and the **mean** return of
+the held-out bootstrap 90-day paths > 0 (means, not medians: a martingale's median hides its stopped tail).
+Otherwise the card says "no claimable edge". Every return is printed next to its max drawdown.
+
+### A.6 Chosen cells (recorded 2026-11-25 03:01 UTC, after the in-sample runs, before any held-out run)
+
+In-sample only, rule A.3, switch on (in-sample checkpoints `research/output/grid_martingale/<SYMBOL>/ks500_in_sample.json`,
+pre-registration SHA-256 at the in-sample run `56af5aab17c3...`):
+
+* XAUUSD: spacing 400 bp, factor 1.3 (the only one of 15 cells whose switch did not fire in-sample; the other 14
+  fired between 2025-12-11 and 2026-01-28)
+* BTCUSD: spacing 50 bp, factor 1.6 (all 15 cells fired in-sample; this one fired latest, 2026-02-06 01:47 UTC;
+  flagged)
+* ETHUSD: spacing 400 bp, factor 1.3 (all 15 cells fired in-sample; this one fired latest, 2026-02-05 06:47 UTC;
+  flagged)
+
+Changes from gm-v1: XAUUSD 100 bp / 1.6 -> 400 bp / 1.3; BTCUSD 100 bp / 2.0 -> 50 bp / 1.6; ETHUSD 100 bp / 1.6
+-> 400 bp / 1.3. With the switch off, the 32 gm-v1 in-sample runs per symbol reproduce the gm-v1 cards exactly
+(maximum absolute difference 0.0).
