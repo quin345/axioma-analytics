@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-24 23:03 UTC
+Last updated: 2026-11-25 02:21 UTC (§6, §7, §9: grid + martingale research, branch `research/grid-martingale`; the rest as of 2026-11-24 23:03 UTC)
 
 Basis: `main` at `8c43ed9`; live checks (systemctl, docker, `/etc/cron.d`, NATS monitor, QuestDB `SELECT`) at 2026-11-24 23:00 UTC. Items that could not be checked from this host are listed under "Unverified" at the end of §9.
 
@@ -148,6 +148,7 @@ All rows below are merged into `main` unless stated. "Deployed" means the code r
 | Wide Binance hypotheses | 59 pre-registered hypotheses (`research/binance_wide/`) | done: Binance predicts next-minute CFD activity and volatility, not direction | sealed confirmation `confirm.py --seal confirm_v1.json` / `confirm_v2.json` on or after **2027-01-08** |
 | 1m strategy factory | Per symbol (XAUUSDT, BTCUSDT, ETHUSDT): 20 pre-registered hypotheses → top 3 → strategy artifacts (`research/strategy_factory/`) | one real run per symbol, all with research verdict NOT DEPLOYABLE (net after costs XAUUSDT-rng60-rev1 -1.16 bp CFD, BTCUSDT-rev1-rng60 -0.33 bp CFD, ETHUSDT-rev1-rng60 -8.11 bp Binance) | collector-L2 and BTCUSD-CFD hypotheses refused until 70 valid days (about 2027-01-30); forward window (2026-11-20 on) sealed |
 | 2R take-profit study | Does a take-profit at 2 x the stop help the bot templates? (`research/strategy_factory`, `research/output/tp2r_backtest.md`) | done, merged (`1430876`): lowers net per trade on BTCUSD / XAUUSD / ETHUSD templates | — |
+| Grid + martingale, no stop (research only) | Aggressive two-sided grid with martingale sizing and no stop loss on XAUUSD, BTCUSD, ETHUSD (`research/grid_martingale/`, pre-registration gm-v1; cards `research/strategy_catalog/{XAUUSD,BTCUSD,ETHUSD}-grid-martingale/`, card.md + results.json only, no strategy.toml, so not in the deploy catalog) | done on branch `research/grid-martingale` (not merged): no claimable edge on any symbol; headline held-out BTCUSD and ETHUSD accounts ruined, XAUUSD +6.4 % (max DD 3.8 %) with 20 % bootstrap 90-day ruin | RESEARCH ONLY, demo-only at most, never live; merge is the owner's call |
 | Autotrade optional take-profit | `[strategy] take_profit_k` (absent/0 = off; 0.5..10 when set): entry orders also carry `relativeTakeProfit = max(round(k x relativeStopLoss), broker tpDistance)`; while set a broker-side close is journalled `broker_close` | **merged into `main` (`d0d6c4f`)**; branch `feat/autotrade-take-profit` is contained in `main`. Off by default, no running config sets it, not on the deploy form. Untested against the broker (live `tpDistance` values, acceptance of every computed value) | first use on one demo bot by hand-editing its config, then check the first `broker_close` rows |
 | cTrader stream identity (broker, account, symbol_id) | A collected stream is the triple everywhere; any account with a token file can be collected | **merged into `main` (`0d00cd3`, with `e29f60f` and `f37845e`)** and deployed: host overlay migrated (all 8 entries carry `broker`), `collector-ctl` installed and identical to the repo, `axioma` restarted 05:09 and `axioma-admin` 05:59 UTC on 2026-11-24 | — |
 | Admin autotrade Start action | Start for stopped bots; broker-symbol signal label on the deploy page | merged as `68b19b3` (via `fix/rebase-autotrade-start`); deployed (`autotrade-ctl` identical to repo, `axioma-admin` restarted after it). `feat/autotrade-start` (`500805a`) is the pre-rebase copy of the same change, not an ancestor of `main` | delete the branch |
@@ -182,6 +183,7 @@ Branches not merged into `main` (`git log main..<branch>`):
 |---|---|---|
 | `chore/docs-system-map` | one commit (`d995724`): changelog entry on the gate review after 48 h open market (not passed) and owner decisions; no `SYSTEM_MAP.md` change | merge or rebase onto `main` (changelog only) |
 | `feat/autotrade-start` | `500805a`, the pre-rebase copy of `68b19b3` which is already in `main` | delete |
+| `research/grid-martingale` | grid + martingale research package, tests, three research-only catalog cards, docs | review; merge only if the owner wants the cards in the catalog (nothing deploys from it) |
 
 Merged and no longer needed (still exist as branches or worktrees, listed by `git branch` / `git worktree list`): `feat/autotrade-take-profit`, `fix/ctrader-stream-names`, `feat/ctrader-broker-account-keys`, `fix/rebase-autotrade-start`, and the `worktree-agent-*` branches that point into `main`. Two `worktree-bridge-cse_*` worktrees (`91079eb`) predate this work. Next merge order: none pending besides the two rows above.
 
@@ -215,6 +217,7 @@ Merged and no longer needed (still exist as branches or worktrees, listed by `gi
 - The collected feed is account 48449283 (live host) since 2026-11-23; the bots trade DEMO 48664595. Both carry the same quotes: 10 s bucket mids differ by mean +0.002 bp (XAUUSD) / +0.006 bp (BTCUSD), sd 0.28 / 0.57 bp; the demo feed is a throttled copy with about half the depth events.
 - The bot's Binance 1m bars (10 s mids) reproduce the factory's archive-kline reversal_1m almost exactly (z corr ≥ 0.9998) but not range_reversal_60m (z corr 0.84 XAUUSDT, 0.98–0.99 BTC/ETH); see `docs/STRATEGY_ARTIFACTS.md`.
 - A take-profit at 2 x the stop distance lowers net per trade on the BTCUSD / XAUUSD / ETHUSD bot templates (-0.18 to -0.36 bp/trade; ETHUSD not significant); US500 untested. `research/output/tp2r_backtest.md`.
+- A two-sided grid with martingale sizing and no stop loss (1 % base, 10,000 USD account, Binance perp costs and funding) is ruined by one-way moves of roughly 10-15 % without a retracement: on the held-out window 2026-08-02 .. 11-19 the in-sample-chosen BTCUSD (100 bp, x2) and ETHUSD (100 bp, x1.6) accounts were liquidated (2026-08-21, 2026-11-08), 60 % / 15 % of daily BTCUSD / ETHUSD starts were ruined within 30 days; XAUUSD survived (+6.4 %, max DD 3.8 %) but 20 % of its bootstrap 90-day paths were ruined. Most in-sample cells were ruined too (9-10 of 15). `research/strategy_catalog/*-grid-martingale/card.md`.
 - `MD_BINANCE` is at its byte cap and the limit discards the oldest messages (§2, §8).
 
 **Unverified (not checkable from this host or not re-checked in this pass; the command that would verify each):**

@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-25
+
+### Grid + martingale, no stop loss: research-only backtest and cards (branch `research/grid-martingale`, not merged)
+- New `research/grid_martingale/` (engine `grid.py`, loaders `data.py`, `run.py`, `card.py`, 21 tests) and three cards `research/strategy_catalog/{XAUUSD,BTCUSD,ETHUSD}-grid-martingale/` holding card.md + results.json only. No strategy.toml and no card.json, so the admin deploy loader and the factory's regenerate / index skip them (checked: `deploy_catalog.list_templates()` still lists the 8 existing artifacts; `catalog.regenerate` on a copy writes nothing into the grid folders). Every card is headed "RESEARCH ONLY - demo-only at most - NOT deployable to live". No bot, config, unit, cron job or service touched.
+- Pre-registration gm-v1 (`research/grid_martingale/PREREGISTRATION.md`, sha256 `b7545a13024b`), fixed before the run: in-sample 2025-12-11 .. 2026-07-31, embargo 08-01, held-out 08-02 .. 11-19, forward sealed; spacing {25..400 bp} x factor {1.3, 1.6, 2.0} chosen on in-sample by return / max drawdown among non-ruined cells; ruin = equity <= 0.5 % of gross notional; Binance taker costs (4.5 bp/side + half spread + delay) and funding prints; CFD costs and a 5 bp fee as sensitivities.
+- Data choice: all three on Binance perp 1m klines. ETHUSD has no cTrader price series (Fabric `market.ct_tick` is XAUUSD only; no ETHUSD stream in `market.ct_depth` or QuestDB `ct_depth`); BTCUSD cTrader depth covers only 2026-11-07 .. 11-23.
+- Result: no claimable edge on any symbol. Headline (no stop, no cap), held-out: BTCUSD (100 bp, x2) ruined 2026-08-21 after 19 days, ETHUSD (100 bp, x1.6) ruined 2026-11-08 after 99 days, XAUUSD (100 bp, x1.6) +6.4 % with max DD 3.8 % but 20 % of bootstrap 90-day paths ruined. In-sample, 9 / 9 / 10 of 15 cells (XAU / BTC / ETH) were ruined on the single path. Ceiling variant (<= 5x equity per basket, still no stop): XAUUSD -0.6 %, BTCUSD +0.5 %, ETHUSD ruined 2026-08-21.
+
 ## 2026-11-24
 
 ### Docs brought to the current state (branch `chore/docs-system-map`, not merged)
