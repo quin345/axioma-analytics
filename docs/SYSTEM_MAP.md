@@ -3,7 +3,7 @@
 **What runs, where it lives, what depends on what — current state only.** History is in
 [CHANGELOG.md](CHANGELOG.md). This file is rewritten (not appended) whenever something changes.
 
-Last updated: 2026-11-25 03:35 UTC (§6, §7, §9: grid + martingale research, gm-v1 merged as `3c8961e`, $500 kill switch variant on branch `research/grid-killswitch`; the rest as of 2026-11-24 23:03 UTC)
+Last updated: 2026-11-26 20:50 UTC (gate follow-up: P4 catch-up PASS; qdb-check reads the signal account 48449283; XAUUSD feed silent since 19:30 UTC, collector restarted; the rest as of 2026-11-25 03:35 UTC) (§6, §7, §9: grid + martingale research, gm-v1 merged as `3c8961e`, $500 kill switch variant on branch `research/grid-killswitch`; the rest as of 2026-11-24 23:03 UTC)
 
 Basis: `main` at `8c43ed9`; live checks (systemctl, docker, `/etc/cron.d`, NATS monitor, QuestDB `SELECT`) at 2026-11-24 23:00 UTC. Items that could not be checked from this host are listed under "Unverified" at the end of §9.
 
@@ -170,7 +170,7 @@ All rows below are merged into `main` unless stated. "Deployed" means the code r
 | Platform P8 status | data-platform sections in `webapp/status.py` | done | `webapp/status.py` still has to list `dataplane-ct-writer` and the `ct_writer` durable (unverified: `grep -n ct_writer webapp/status.py`) |
 | Platform P9 QuestDB hot store | 47 h HOUR TTL, `dataplane-qdb-retention.timer`; `ct_tick`/`ct_backfill_log` Fabric only | done; `_old` rollback copies dropped 2026-11-22 | bots fine for a week (to 2026-11-28) |
 | Platform P10 Eventhouse | owner decision 2026-11-23: retire | decided; items still present; readers in §4 | final OK to delete (§8) |
-| Rust data path | `bn-collector`, `ct-collector`, `bn-qdb-writer` (Binance + cTrader modes) | all deployed (Binance 2026-11-23, cTrader 2026-11-24 00:14–00:17 UTC); runbook `rust/bn-qdb-writer/README.md`; Rust ct-collector not yet verified against the live broker over a long run (TLS handshake, heartbeats, token rejection checked only with a fake server) | watch `bus stats`, `ct_depth` rows; follow-ups before removing the Python path: `dataplane/streams.py` still provisions `MD_CTRADER/qdb_writer`, `p9.writer_of` must name `dataplane-ct-writer` for ct_* swaps |
+| Rust data path | `bn-collector`, `ct-collector`, `bn-qdb-writer` (Binance + cTrader modes) | all deployed (Binance 2026-11-23, cTrader 2026-11-24 00:14–00:17 UTC); runbook `rust/bn-qdb-writer/README.md`; Rust ct-collector not yet verified against the live broker over a long run (TLS handshake, heartbeats, token rejection checked only with a fake server) | watch `bus stats`, `ct_depth` rows; done 2026-11-25: `p9.writer_of` names `dataplane-ct-writer` for ct_* swaps (9da0f66). Still open before removing the Python path: `dataplane/streams.py` still provisions `MD_CTRADER/qdb_writer` (kept on purpose: rollback path) |
 | Data platform redesign | QuestDB hot, Fabric permanent, streams written once, fanned out | designed in `docs/DATA_PLATFORM.md`; D1–D10 approved 2026-11-21 | — |
 | Docs | This map + changelog | keep current | — |
 
@@ -230,7 +230,7 @@ Merged and no longer needed (still exist as branches or worktrees, listed by `gi
 - `nginx` is running: `systemctl is-active nginx`.
 - The 7 bots run code older than `d0d6c4f` (take-profit): compare each unit's start time (§5) with `git log -1 --format=%cd main -- ctrader_autotrade/autotrade`.
 - Which bot archives exist in `/root/axioma-archive`: `ls /root/axioma-archive` (only 21 entries were looked at, shown partially).
-- `webapp/status.py` knows `dataplane-ct-writer` / `ct_writer`: `grep -n ct_writer webapp/status.py`.
+- `webapp/status.py` knows `dataplane-ct-writer` / `ct_writer` (merged 9fd0326, 2026-11-25).
 - Rust `ct-collector` behaviour against the live broker over days: watch `bus stats` and `ct_depth` row rates.
 - Owner decisions dated before this pass (P10 retire, 47 h retention, strategy factory forward window): taken from `docs/CHANGELOG.md`, not re-verified.
 

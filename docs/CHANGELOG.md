@@ -19,6 +19,15 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Data choice: all three on Binance perp 1m klines. ETHUSD has no cTrader price series (Fabric `market.ct_tick` is XAUUSD only; no ETHUSD stream in `market.ct_depth` or QuestDB `ct_depth`); BTCUSD cTrader depth covers only 2026-11-07 .. 11-23.
 - Result: no claimable edge on any symbol. Headline (no stop, no cap), held-out: BTCUSD (100 bp, x2) ruined 2026-08-21 after 19 days, ETHUSD (100 bp, x1.6) ruined 2026-11-08 after 99 days, XAUUSD (100 bp, x1.6) +6.4 % with max DD 3.8 % but 20 % of bootstrap 90-day paths ruined. In-sample, 9 / 9 / 10 of 15 cells (XAU / BTC / ETH) were ruined on the single path. Ceiling variant (<= 5x equity per basket, still no stop): XAUUSD -0.6 %, BTCUSD +0.5 %, ETHUSD ruined 2026-08-21.
 
+## 2026-11-26
+
+### Gate follow-up: P4 catch-up passes, qdb-check on the signal account, XAUUSD feed silent (status only)
+- **P4 forced-stop catch-up** (`check_p4 --since 2026-11-25T12:00Z`): PASS. Every minute of the bn_* tables matches between QuestDB and Fabric for 2026-11-25 12:00 UTC to 2026-11-26 20:39 UTC (the window starts after the accepted 2026-11-23 15:00-16:00 mismatch). MD_BINANCE shipping is within 300 s of the window end.
+- **qdb-check** (`--hours 40 --symbol-ids 41` on `config.xauusd-bot.toml`): now reads the signal account. Header: `account 48449283 ([signal] account)`. Fix merged 2026-11-25 (`64f16de`); verified on the live config.
+- **P5**: still vacuous for account 48449283 (no agg_dom rows), as recorded on 2026-11-24.
+- **XAUUSD feed silent**: the depth and spot streams for 48449283/41 stopped at 2026-11-26 19:29:58 UTC. The collector process stayed connected and subscribed, while the other streams on the same account kept flowing. Restarted `ctrader-collector@icmarketssc-48449283-XAUUSD` at 20:43 UTC; after the restart it logged `XAUUSD: no spot timestamp yet, skipping depth event`, so the broker is not sending gold prices. The acgmarkets streams (49208255) have also had no rows since 17:59:59 UTC. Cause not established (broker halt or schedule not verifiable from the repo). The bot's `qdb_stale` gate is the protection while the feed is silent; recheck the feed later and confirm against the broker's XAUUSD trading hours.
+- Owner decisions in force, unchanged: no bot source switch, no es-forwarder retirement, no Eventhouse change without owner approval.
+
 ## 2026-11-24
 
 ### qdb-check reads the signal account (branch `fix/qdbcheck-signal-account`)
