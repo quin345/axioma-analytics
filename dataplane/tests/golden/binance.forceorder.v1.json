@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "type": "binance.forceorder",
+  "sv": 1,
+  "key": "XAUUSDT:1795184745682:1795184745690",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184745682000,
+  "ts_event": 1795184745690000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "side": "SELL",
+    "order_type": "LIMIT",
+    "tif": "IOC",
+    "qty": 0.05,
+    "price": 3571.2,
+    "avg_price": 3575.84,
+    "status": "FILLED",
+    "last_filled_qty": 0.05,
+    "filled_qty": 0.05
+  }
+}

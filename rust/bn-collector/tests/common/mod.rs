@@ -19,6 +19,10 @@ pub const WS_DEPTH: &str = r#"{"stream": "xauusdt@depth@100ms", "data": {"e": "d
 pub const SNAPSHOT: &str = r#"{"lastUpdateId": 7, "T": 1795184745000, "bids": [["3581.9", "2"], ["3581.95", "4"]], "asks": [["3582.1", "1"], ["3582.0", "1.5"]]}"#;
 pub const BOOK_SNAPSHOT: &str = r#"{"lastUpdateId": 12, "bids": [["3564.50", "1"], ["3564.40", "3"], ["3564.54", "5"]], "asks": [["3570.00", "2"], ["3571.00", "4"]]}"#;
 
+// dataplane/tests/golden_cases.py WS_EXTRA (bn-collector only types)
+pub const WS_FORCE_ORDER: &str = r#"{"stream": "xauusdt@forceOrder", "data": {"e": "forceOrder", "E": 1795184745690, "o": {"s": "XAUUSDT", "S": "SELL", "o": "LIMIT", "f": "IOC", "q": "0.050", "p": "3571.20", "ap": "3575.84", "X": "FILLED", "l": "0.050", "z": "0.050", "T": 1795184745682, "ps": "XAUUSDT", "st": 1}}}"#;
+pub const WS_TRADING_SESSION: &str = r#"{"stream": "tradingSession", "data": {"e": "CommodityUpdate", "E": 1795184745650, "t": 1795132800000, "T": 1795219200000, "S": "REGULAR"}}"#;
+
 pub fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dataplane/tests/golden")
 }
@@ -55,6 +59,13 @@ pub fn core_with(levels: usize, md_max: usize, wall_us: i64) -> Arc<Core> {
     let md = Arc::new(Outbox::new(SRC, RUN, md_max, 1 << 30, ts_pub.clone()));
     let ops = Arc::new(Outbox::new(SRC, RUN, 1000, 1 << 30, ts_pub));
     Arc::new(Core::new(&["XAUUSDT".to_string()], levels, md, ops, Arc::new(move || wall_us), Arc::new(|| 1000.0), false))
+}
+
+/// core_with plus BOOK_LEVELS_STORED.
+pub fn core_stored(levels: usize, stored: usize, md_max: usize, wall_us: i64) -> Arc<Core> {
+    let c = core_with(levels, md_max, wall_us);
+    c.set_levels_stored(stored);
+    c
 }
 
 pub fn drain(ob: &Outbox) -> Vec<(String, String, String, u64)> {

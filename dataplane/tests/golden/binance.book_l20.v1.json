@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "type": "binance.book_l20",
+  "sv": 1,
+  "key": "XAUUSDT:15",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184765097000,
+  "ts_event": 1795184765099000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "symbol": "XAUUSDT",
+    "final_update_id": 15,
+    "bids": [
+      [
+        3564.5,
+        2.0
+      ],
+      [
+        3564.4,
+        3.0
+      ]
+    ],
+    "asks": [
+      [
+        3570.0,
+        1.5
+      ],
+      [
+        3571.0,
+        4.0
+      ]
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.forceorder v1",
+  "description": "USD-M <symbol>@forceOrder liquidation snapshot (Binance pushes at most one per symbol per 1000 ms; only available live). bn-collector only. ts_exch = o.T (trade time), ts_event = E, ts_recv = receipt. key <SYMBOL>:<T>:<E>. Subject md.binance.forceorder.<SYMBOL>. Fields: side = o.S, order_type = o.o, tif = o.f, qty = o.q, price = o.p, avg_price = o.ap, status = o.X, last_filled_qty = o.l, filled_qty = o.z.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "side": {
+      "type": "string"
+    },
+    "order_type": {
+      "type": "string"
+    },
+    "tif": {
+      "type": "string"
+    },
+    "qty": {
+      "type": "number"
+    },
+    "price": {
+      "type": "number"
+    },
+    "avg_price": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string"
+    },
+    "last_filled_qty": {
+      "type": "number"
+    },
+    "filled_qty": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "symbol",
+    "side",
+    "order_type",
+    "tif",
+    "qty",
+    "price",
+    "avg_price",
+    "status",
+    "last_filled_qty",
+    "filled_qty"
+  ],
+  "additionalProperties": true
+}

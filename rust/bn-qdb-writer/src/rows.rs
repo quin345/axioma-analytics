@@ -22,7 +22,11 @@ pub const DP_VISIBILITY: usize = 7;
 pub const DP_WRITER_EVENT: usize = 8;
 pub const CT_DEPTH: usize = 9;
 pub const CT_SPOT: usize = 10;
-pub const N_LOGICAL: usize = 11;
+// bn-collector only types (2026-11-28); appended so the existing indices keep their meaning
+pub const BN_FORCE_ORDER: usize = 11;
+pub const BN_TRADING_SESSION: usize = 12;
+pub const BN_BOOK_L20: usize = 13;
+pub const N_LOGICAL: usize = 14;
 pub const LOGICAL: [&str; N_LOGICAL] = [
     "bn_book_ticker",
     "bn_agg_trade",
@@ -35,7 +39,23 @@ pub const LOGICAL: [&str; N_LOGICAL] = [
     "dp_writer_event",
     "ct_depth",
     "ct_spot",
+    "bn_force_order",
+    "bn_trading_session",
+    "bn_book_l20",
 ];
+
+/// The cTrader tables (written only with WRITE_CTRADER=1).
+pub fn is_ct(logical: usize) -> bool {
+    logical == CT_DEPTH || logical == CT_SPOT
+}
+
+/// The bn_* data tables (QDB_SKIP may name them).
+pub fn is_bn_data(logical: usize) -> bool {
+    logical < 6 || (BN_FORCE_ORDER..=BN_BOOK_L20).contains(&logical)
+}
+
+/// Most levels a binance.book_l20 row may carry per side (bn_book_l20 has 20 fixed level columns).
+pub const L20_MAX_LEVELS: usize = 20;
 
 pub fn logical_index(name: &str) -> Option<usize> {
     LOGICAL.iter().position(|n| *n == name)
@@ -393,6 +413,9 @@ impl Builder {
             MsgType::CollectorEvent => BN_COLLECTOR_EVENT,
             MsgType::CtDepth => CT_DEPTH,
             MsgType::CtSpot => CT_SPOT,
+            MsgType::ForceOrder => BN_FORCE_ORDER,
+            MsgType::TradingSession => BN_TRADING_SESSION,
+            MsgType::BookL20 => BN_BOOK_L20,
             _ => return None,
         })
     }
@@ -402,7 +425,7 @@ impl Builder {
     /// nothing of this envelope stays in the batch then.
     pub fn add(&self, b: &mut Batch, env: &Env) -> Result<Built, String> {
         let logical = match Self::logical_of(env.ty) {
-            Some(l) if l < CT_DEPTH || self.ctrader => l,
+            Some(l) if !is_ct(l) || self.ctrader => l,
             _ => return Ok(Built::Unsupported),
         };
         let t = b.table(logical, &self.names);
@@ -418,7 +441,7 @@ impl Builder {
         let n = t.lines.len() - l0;
         // QDB_SKIP never matches a ct_* row: Python keys the filter on the row's "symbol" symbol,
         // which ct rows do not have (and parse_skip keeps no ct entries)
-        if !self.skip.is_empty() && logical < CT_DEPTH {
+        if !self.skip.is_empty() && !is_ct(logical) {
             let s = match env.payload.symbol.get() {
                 Some(v) => py_str(v).ok().flatten().map(|c| c.into_owned()).unwrap_or_else(|| "None".into()),
                 None => String::new(),
@@ -524,6 +547,68 @@ fn build(t: &mut TableBuf, env: &Env) -> Result<(), String> {
             }
             if let Some(v) = p.microprice.get() {
                 w.field(b"microprice", v, false)?;
+            }
+            w.finish(at);
+        }
+        MsgType::ForceOrder => {
+            // rows/questdb.py _force_order: the symbols, then the columns (KeyError order)
+            let s = sym(p)?;
+            let side = req(&p.side, "side")?;
+            let order_type = req(&p.order_type, "order_type")?;
+            let tif = req(&p.tif, "tif")?;
+            let status = req(&p.status, "status")?;
+            let at = at_exch()?;
+            let mut w = LineW::new(t);
+            w.sym(b"symbol", s)?;
+            w.sym(b"side", side)?;
+            w.sym(b"order_type", order_type)?;
+            w.sym(b"tif", tif)?;
+            w.sym(b"status", status)?;
+            w.opt_int(b"event_ts", env.ts_event, true);
+            w.int(b"recv_ts", env.ts_recv, true);
+            w.fieldf(b"qty", &p.qty, false)?;
+            w.fieldf(b"price", &p.price, false)?;
+            w.fieldf(b"avg_price", &p.avg_price, false)?;
+            w.fieldf(b"last_filled_qty", &p.last_filled_qty, false)?;
+            w.fieldf(b"filled_qty", &p.filled_qty, false)?;
+            w.finish(at);
+        }
+        MsgType::TradingSession => {
+            // rows/questdb.py _trading_session; start_ts / end_ts are TS_COLUMNS
+            let market = req(&p.market, "market")?;
+            let st = req(&p.session_type, "session_type")?;
+            let at = at_exch()?;
+            let mut w = LineW::new(t);
+            w.sym(b"market", market)?;
+            w.sym(b"session_type", st)?;
+            w.fieldf(b"start_ts", &p.start_ts, true)?;
+            w.fieldf(b"end_ts", &p.end_ts, true)?;
+            w.opt_int(b"event_ts", env.ts_event, true);
+            w.int(b"recv_ts", env.ts_recv, true);
+            w.finish(at);
+        }
+        MsgType::BookL20 => {
+            let s = sym(p)?;
+            let bids = levels(&p.bids, "bids")?;
+            let asks = levels(&p.asks, "asks")?;
+            if bids.len() > L20_MAX_LEVELS || asks.len() > L20_MAX_LEVELS {
+                return Err(format!("ValueError(more than {} levels)", L20_MAX_LEVELS));
+            }
+            let at = at_exch()?;
+            let mut key = Vec::with_capacity(16);
+            let mut w = LineW::new(t);
+            w.sym(b"symbol", s)?;
+            w.opt_int(b"event_ts", env.ts_event, true);
+            w.int(b"recv_ts", env.ts_recv, true);
+            w.fieldf(b"final_update_id", &p.final_update_id, false)?;
+            for (side, lv) in [("bid", bids), ("ask", asks)] {
+                for (i, l) in lv.iter().enumerate() {
+                    let (px, qty) = pair(l);
+                    level_key(&mut key, side, "px", i + 1);
+                    w.field(&key, px, false)?;
+                    level_key(&mut key, side, "qty", i + 1);
+                    w.field(&key, qty, false)?;
+                }
             }
             w.finish(at);
         }

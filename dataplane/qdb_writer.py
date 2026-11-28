@@ -49,7 +49,7 @@ from .gaps import GapTracker
 from .metrics import Metrics
 from .p9 import TTL_H
 from .rows import KEYS, Row, format_rows, qdb_rows, supported
-from .rows.questdb import CT_TABLES, ct_ddl
+from .rows.questdb import BN_EXTRA_TABLES, CT_TABLES, bn_extra_ddl, ct_ddl
 
 log = logging.getLogger("dataplane.qdb_writer")
 
@@ -188,6 +188,7 @@ def ddl_statements(cfg):
     the cTrader tables ct_depth / ct_spot (rows.questdb.DDL: HOUR partitions, TTL p9.TTL_H HOURS, DEDUP),
     plus the dp_* bookkeeping tables."""
     out = [(cfg.table(t), ddl_for(t, cfg.table(t), dedup_events=cfg.event_dedup)) for t in TABLES]
+    out += [(cfg.table(t), bn_extra_ddl(t, cfg.table(t))) for t in BN_EXTRA_TABLES]
     out += [(cfg.table(t), ct_ddl(t, cfg.table(t))) for t in CT_TABLES]
     out += [(cfg.dp_table(n), d.format(t=cfg.dp_table(n))) for n, d in DP_DDL.items()]
     return out

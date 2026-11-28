@@ -81,6 +81,22 @@ def test_every_bn_type_lands_in_its_table_in_the_dump_layout():
     assert w.count("bn_depth_snapshot") == 4            # 2 levels x 2 sides in the golden sample
 
 
+def test_bn_collector_only_types_are_skipped_until_their_fabric_tables_exist():
+    from dataplane.metrics import Metrics
+    new = sorted(fs.NOT_SHIPPED_YET)
+    assert new == ["binance.book_l20", "binance.forceorder", "binance.trading_session"]
+    m = Metrics()
+    tables = fs.build_tables([env(n, i + 1) for i, n in enumerate(list(BN_TYPES) + new)], m)
+    assert sorted(tables) == sorted(["bn_book_ticker", "bn_agg_trade", "bn_mark_price", "bn_depth_snapshot",
+                                     "bn_book_l5", "bn_collector_event"])
+    assert m.get("skipped_msgs") == 3
+    planned = set(fs.NOT_SHIPPED_YET.values())
+    assert not planned & set(fs.TARGETS) and not planned & {t for ts in fs.STREAM_TABLES.values() for t in ts}
+    w, sink = make()
+    asyncio.run(sink.write([env(n, i + 1) for i, n in enumerate(new)]))
+    assert w.tables == {} or not w.tables
+
+
 def test_arrow_columns_use_the_dump_names_for_bn_tables():
     tables = fs.build_tables([env(n, i + 1) for i, n in enumerate(BN_TYPES)])
     cols = {t: tb.column_names for t, tb in tables.items()}

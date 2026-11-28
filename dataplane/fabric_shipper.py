@@ -68,6 +68,14 @@ STREAM_TABLES = {
     "OPS": ("bn_collector_event",),
     "MD_CTRADER": ("ct_depth", "ct_spot"),
 }
+# bn-collector-only types (2026-11-28) with a QuestDB layout but NO Fabric table yet. Documentation of the planned
+# shipping (Fabric market.bn_force_order / market.bn_trading_session / market.bn_book_l20 are created in a later step,
+# not by this code): until then the shipper acks and skips these messages (counted in skipped_msgs) instead of failing
+# the batch on a table it has no Arrow layout for. To ship them: add rows.arrow.SPECS and TARGETS entries, add the
+# tables to STREAM_TABLES["MD_BINANCE"] (ensure_schema creates them), then delete their entry here. Liquidations are
+# only available live: what is skipped before then exists only in QuestDB (47 h TTL) and the MD_BINANCE stream.
+NOT_SHIPPED_YET = {"binance.forceorder": "bn_force_order", "binance.trading_session": "bn_trading_session",
+                   "binance.book_l20": "bn_book_l20"}
 # Tables of the retired types (binance.depth_update, binance.book_l2): they exist in Fabric from the P1 dump, the
 # shipper only appends to them (not in STREAM_TABLES: no ensure_schema, not compared with QuestDB by check_p4)
 LEGACY_TABLES = ("bn_depth_update", "bn_book_l2")
@@ -175,7 +183,7 @@ def build_tables(envs, metrics=None, now_us=None):
     rows, n_skip = [], 0
     for env in envs:
         legacy = legacy_supported(env.type)
-        if not legacy and not supported(env.type):
+        if env.type in NOT_SHIPPED_YET or (not legacy and not supported(env.type)):
             n_skip += 1
             continue
         try:

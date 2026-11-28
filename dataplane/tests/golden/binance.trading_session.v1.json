@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "binance.trading_session",
+  "sv": 1,
+  "key": "CommodityUpdate:1795184745650",
+  "src": "binance-collector@XAUUSDT",
+  "run": "0123456789abcdef0123456789abcdef",
+  "pseq": 1,
+  "ts_exch": 1795184745650000,
+  "ts_event": 1795184745650000,
+  "ts_recv": 1795184745700123,
+  "ts_pub": 1795184745700273,
+  "payload": {
+    "market": "CommodityUpdate",
+    "session_type": "REGULAR",
+    "start_ts": 1795132800000000,
+    "end_ts": 1795219200000000
+  }
+}

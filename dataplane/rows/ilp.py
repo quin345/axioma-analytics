@@ -7,7 +7,7 @@ from collections import namedtuple
 Row = namedtuple("Row", "table symbols columns at_us")
 
 # Integer columns written as ILP timestamps ("<micros>t") rather than longs.
-TS_COLUMNS = frozenset({"event_ts", "recv_ts", "next_funding_ts", "ts_recv"})
+TS_COLUMNS = frozenset({"event_ts", "recv_ts", "next_funding_ts", "ts_recv", "start_ts", "end_ts"})
 
 _KEY_ESC = str.maketrans({" ": "\\ ", ",": "\\,", "=": "\\=", "\n": "\\n", "\r": "\\r", "\\": "\\\\"})
 _STR_ESC = str.maketrans({'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r"})

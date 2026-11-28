@@ -21,6 +21,11 @@ def _sym(p):
     return [token(p["symbol"])]
 
 
+def _market(p):
+    # binance.trading_session: one message per underlying market, not per symbol
+    return [token(p["market"])]
+
+
 def _ct(p):
     # depth keeps today's agg_dom field names; spot uses snake_case
     if "ctidTraderAccountId" in p:
@@ -44,6 +49,12 @@ TYPES = {t.name: t for t in (
     _spec("binance.depth_snapshot", "MD_BINANCE", "md", _sym),
     _spec("binance.book_l2", "MD_BINANCE", "md", _sym),     # legacy, see above
     _spec("binance.collector_event", "OPS", "ops", _sym, ts_exch_required=False),
+    # bn-collector only (2026-11-28; the Python rollback collector does not produce them):
+    # liquidations (md.binance.forceorder.<SYMBOL>), the per-host trading session
+    # (md.binance.trading_session.<MARKET>) and the optional top-20 book (BOOK_LEVELS_STORED > 5)
+    _spec("binance.forceorder", "MD_BINANCE", "md", _sym),
+    _spec("binance.trading_session", "MD_BINANCE", "md", _market),
+    _spec("binance.book_l20", "MD_BINANCE", "md", _sym),
     _spec("ctrader.depth", "MD_CTRADER", "md", _ct),
     _spec("ctrader.spot", "MD_CTRADER", "md", _ct),
 )}

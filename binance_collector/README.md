@@ -5,6 +5,11 @@ a top-5 order book (`bn_book_l5`, from a locally maintained full book: Binance's
 chain procedure, fed by the depth diffs, which are not stored), bookTicker, aggTrade and markPrice.
 The same shape applies to every symbol (XAUUSDT, XAGUSDT, PAXGUSDT, XAUTUSDT, BTCUSDT). Tables and columns: [SCHEMA.md](SCHEMA.md).
 
+**Rollback collector only.** Production runs the Rust `rust/bn-collector`. The streams added there on 2026-11-28
+(liquidations `<symbol>@forceOrder` -> `bn_force_order`, the per-host `tradingSession` -> `bn_trading_session`, the
+optional top-20 book `BOOK_LEVELS_STORED` -> `bn_book_l20`) are deliberately **not** ported here: a rollback to this
+collector stops those three tables (and ignores `BN_TRADING_SESSION` / `BOOK_LEVELS_STORED`); everything else is unchanged.
+
 Two websocket connections (Binance split them): `/public` (depth@100ms, bookTicker) and `/market`
 (aggTrade, markPrice@1s). Each reconnects with exponential backoff + jitter, proactively every 23 h,
 and on a 60 s stall (no message, or no depth). A `pu` gap logs a `resync` event and re-snapshots; a

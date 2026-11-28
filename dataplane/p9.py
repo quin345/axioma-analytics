@@ -42,7 +42,11 @@ TW_LOCK = "/run/lock/axioma-trade-warehouse.lock"     # the trade-warehouse cron
 AT_TABLES = ("at_run", "at_signal", "at_order", "at_fill", "at_trade", "at_risk_event", "at_transition",
              "at_bar", "at_schema_version")
 BN_TABLES = ("bn_book_ticker", "bn_agg_trade", "bn_depth_snapshot", "bn_book_l5", "bn_mark_price",
-             "bn_collector_event")
+             "bn_collector_event",
+             # bn-collector only (2026-11-28; created HOUR TTL 47 by the bn-qdb-writer, rows.questdb.BN_EXTRA_DDL).
+             # Their Fabric tables are planned, not created yet: until they exist the backstop refuses (exit 1) any
+             # partition of these that the TTL has not already evicted, it never drops them uncovered.
+             "bn_force_order", "bn_trading_session", "bn_book_l20")
 CT_TABLES = ("ct_depth", "ct_spot")              # P5 (created HOUR TTL 47 by the writer, rows.questdb.DDL)
 DP_TABLES = ("dp_gap", "dp_visibility", "dp_writer_event")
 

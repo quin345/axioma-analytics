@@ -11,5 +11,6 @@ pub mod metrics;
 pub mod nats_bus;
 pub mod rows;
 pub mod service;
+pub mod session;
 pub mod sink;
 pub mod tools;

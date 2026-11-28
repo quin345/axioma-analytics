@@ -3,6 +3,15 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-11-28
+
+### Binance liquidations, trading session and optional 20-level book (branch `feat/bn-extra-streams`, not deployed)
+- bn-collector: subscribes `<sym>@forceOrder` on `/market` for every instance -> `binance.forceorder` on `md.binance.forceorder.<SYMBOL>` (ts_exch = o.T, ts_event = E, key `SYMBOL:T:E`). New switch `BN_TRADING_SESSION` (default 0): subscribes `tradingSession` on `/market` -> `binance.trading_session` on `md.binance.trading_session.<MARKET>` (market = Binance `e` verbatim, key `MARKET:E`), meant for one instance (XAUUSDT). New `BOOK_LEVELS_STORED` (default 5 = previous output, 5..20): above 5 publishes `binance.book_l20` (top N per side, on change) on `md.binance.book_l20.<SYMBOL>`. `BOOK_LEVELS` (1..5, the `bn_book_l5` depth) is unchanged.
+- Routing verified on the live endpoints (the Binance docs page could not be read from the host: JavaScript challenge): both streams on `/market`, none on `/public`; `tradingSession` carries a seventh market, `TW_EquityUpdate`, besides the six documented in the brief; `forceOrder` carries extra fields `ps`, `st` (ignored).
+- bn-qdb-writer: tables `bn_force_order` (DEDUP ts, symbol, side), `bn_trading_session` (DEDUP ts, market; stored on change only, last stored session per market, seeded from the table at start), `bn_book_l20` (DEDUP ts, symbol, final_update_id); HOUR partitions, TTL 47 h. Python row builders and DDL in `dataplane/rows/questdb.py` (`BN_EXTRA_DDL`), also listed by `qdb_writer.ddl_statements`; `rows/ilp.py` TS_COLUMNS gains `start_ts`, `end_ts`.
+- dataplane: types, JSON schemas, goldens, adapters (`binance_extra_from_ws`, `binance_book_l20`; `binance_from_ws` unchanged), `p9.BN_TABLES` (+3), fabric-shipper `NOT_SHIPPED_YET` (acks and skips the three types until their Fabric tables exist; without it the shipper would fail the batch). The Python rollback collector does not produce the new types.
+- Evidence: existing goldens and parity fixtures unchanged; new parity fixtures `extra_parity_*`; `tools/equivalence.py` EQUIVALENT (Rust vs Python collector, default settings); `tests/extra.rs::default_levels_stored_output_is_unchanged`.
+
 ## 2026-11-25
 
 ### Grid + martingale with a $500 kill switch: research-only backtest and cards (branch `research/grid-killswitch`, not merged)

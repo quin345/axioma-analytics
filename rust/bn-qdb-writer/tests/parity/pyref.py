@@ -6,6 +6,9 @@ Run from the repository root with the venv (it imports dataplane); stdin and std
     pyref.py batch            the ILP request bodies of one batch (tests/fixtures/parity_batch_expected.txt)
     pyref.py ctcases          the cTrader parity inputs (tests/fixtures/ct_parity_cases.jsonl); `dump` and
                               `batch` on them give ct_parity_expected.txt / ct_parity_batch_expected.txt
+    pyref.py xcases           the bn-collector-only types (binance.forceorder, binance.trading_session,
+                              binance.book_l20; tests/fixtures/extra_parity_cases.jsonl); `dump` and `batch` on them
+                              give extra_parity_expected.txt / extra_parity_batch_expected.txt
     pyref.py ddl              qdb_writer.ddl_statements as JSON
     pyref.py synth N          benchmark input in the live MD_BINANCE mix
     pyref.py bench FILE [R]   the Python hot path on FILE
@@ -196,7 +199,8 @@ def cases(n=4000, seed=20261123):
     rng = random.Random(seed)
     out = []
     for name in sorted(os.listdir(GOLDEN)):
-        if name.startswith("binance."):
+        # the six original types only: the bn-collector-only ones have their own cases (x_cases)
+        if name.startswith("binance.") and name[:-len(".v1.json")] not in X_TYPES:
             with open(os.path.join(GOLDEN, name)) as f:
                 text = f.read()
             out.append(Envelope.from_dict(json.loads(text)).to_bytes())
@@ -330,6 +334,82 @@ def ct_cases(n=3000, seed=20261124):
     return out
 
 
+# -- bn-collector-only types (2026-11-28) ------------------------------------------------------------
+X_TYPES = ("binance.forceorder", "binance.trading_session", "binance.book_l20")
+X_STRS = ["SELL", "BUY", "LIMIT", "IOC", "FILLED", "a b", "A,B=C", "q\"uote", "back\\slash", "new\nline", "é€",
+          "", 7, None, 1.5, True]
+MARKETS = ["EquityUpdate", "CommodityUpdate", "FXUpdate", "KR_EquityUpdate", "HK_EquityUpdate", "CN_EquityUpdate",
+           "TW_EquityUpdate", "a b.c", "x*y>z"]
+SESSIONS = ["PRE_MARKET", "REGULAR", "AFTER_MARKET", "OVERNIGHT", "NO_TRADING"]
+
+
+def x_str(rng, good):
+    return rng.choice(X_STRS) if rng.random() < 0.2 else rng.choice(good)
+
+
+def x_ts(rng):
+    return rng.choice([1_795_132_800_000_000 + rng.randint(0, 10 ** 11)] * 8 + [None, 1.5, True, "1", 0])
+
+
+def x_payload(rng, t):
+    if t == "binance.forceorder":
+        p = {"symbol": rand_sym(rng), "side": x_str(rng, ["SELL", "BUY"]), "order_type": x_str(rng, ["LIMIT"]),
+             "tif": x_str(rng, ["IOC"]), "qty": rand_num(rng), "price": rand_num(rng), "avg_price": rand_num(rng),
+             "status": x_str(rng, ["FILLED", "PARTIALLY_FILLED"]), "last_filled_qty": rand_num(rng),
+             "filled_qty": rand_num(rng)}
+        req = [k for k in p if k != "symbol"]
+    elif t == "binance.trading_session":
+        p = {"market": x_str(rng, MARKETS), "session_type": x_str(rng, SESSIONS), "start_ts": x_ts(rng),
+             "end_ts": x_ts(rng)}
+        req = [k for k in p if k != "market"]
+    else:
+        n = rng.choice([0, 1, 5, 6, 10, 19, 20, 20, 20, 21])
+        p = {"symbol": rand_sym(rng), "final_update_id": rng.randint(0, 2 ** 50),
+             "bids": [[rand_num(rng), rand_num(rng)] for _ in range(n)],
+             "asks": [[rand_num(rng), rand_num(rng)] for _ in range(rng.choice([n, 0, 3, 20]))]}
+        req = [k for k in p if k != "symbol"]
+    if rng.random() < 0.05:                    # a missing column: BAD
+        del p[rng.choice(req)]
+    if rng.random() < 0.05:
+        p["extra_field"] = {"nested": [1, 2]}
+    return p
+
+
+def x_cases(n=3000, seed=20261128):
+    """Goldens (compact + as stored), synthetic envelopes of the three types with edge values (some existing
+    binance types mixed in) and their validation rules (trading_session needs "market")."""
+    rng = random.Random(seed)
+    out = []
+    for name in X_TYPES:
+        with open(os.path.join(GOLDEN, name + ".v1.json")) as f:
+            text = f.read()
+        out.append(Envelope.from_dict(json.loads(text)).to_bytes())
+        out.append(text.encode())
+    for i in range(n):
+        if rng.random() < 0.1:
+            d = envelope(rng, rng.choice(BN_TYPES), i)
+        else:
+            t = rng.choice(X_TYPES)
+            d = envelope(rng, "binance.book_ticker", i)
+            d["type"] = t
+            d["payload"] = x_payload(rng, t)
+        if rng.random() < 0.5:
+            out.append(json.dumps(d, separators=(",", ":")).encode())
+        else:
+            out.append(json.dumps(d, ensure_ascii=False, indent=rng.choice([None, 1])).encode())
+    for t, key in [("binance.trading_session", "market"), ("binance.forceorder", "symbol"), ("binance.book_l20", "symbol")]:
+        d = envelope(random.Random(5), "binance.book_ticker", 1)
+        d["type"] = t
+        d["payload"] = {k: v for k, v in x_payload(random.Random(6), t).items() if k != key}
+        out.append(json.dumps(d).encode())
+    for t in X_TYPES:
+        d = envelope(random.Random(7), "binance.book_ticker", 1)
+        d["type"], d["ts_exch"] = t, None
+        d["payload"] = x_payload(random.Random(8), t)
+        out.append(json.dumps(d).encode())
+    return out
+
+
 # -- benchmark --------------------------------------------------------------------------------------
 # Mix of the live MD_BINANCE flow, 2026-11-23 13:15-14:15 UTC (QuestDB row counts per table, read-only):
 # book_ticker 9 639 709, agg_trade 735 496, book_l5 106 162, mark_price 12 468 (+ a few snapshots).
@@ -416,6 +496,9 @@ def main(argv):
             write_case(out, raw)
     elif cmd == "ctcases":
         for raw in ct_cases():
+            write_case(out, raw)
+    elif cmd == "xcases":
+        for raw in x_cases():
             write_case(out, raw)
     elif cmd == "synth":
         ts0 = int(argv[3]) if len(argv) > 3 else None

@@ -35,6 +35,18 @@ WS = {
         "e": "depthUpdate", "E": 1795184765099, "T": 1795184765097, "s": "XAUUSDT", "U": 10, "u": 15,
         "pu": 9, "b": [["3564.54", "0.000"], ["3564.50", "2"]], "a": [["3570", "1.5"]]}),
 }
+# bn-collector only (adapters.binance_extra_from_ws): the shapes of the live messages (2026-11-28), clocks
+# moved next to RECV_US so validate(now=ts_recv) accepts them
+WS_EXTRA = {
+    "binance.forceorder": wrap("xauusdt@forceOrder", {
+        "e": "forceOrder", "E": 1795184745690, "o": {
+            "s": "XAUUSDT", "S": "SELL", "o": "LIMIT", "f": "IOC", "q": "0.050", "p": "3571.20",
+            "ap": "3575.84", "X": "FILLED", "l": "0.050", "z": "0.050", "T": 1795184745682,
+            "ps": "XAUUSDT", "st": 1}}),
+    "binance.trading_session": wrap("tradingSession", {
+        "e": "CommodityUpdate", "E": 1795184745650, "t": 1795132800000, "T": 1795219200000,
+        "S": "REGULAR"}),
+}
 SNAPSHOT = {"lastUpdateId": 7, "T": 1795184745000, "bids": [["3581.9", "2"], ["3581.95", "4"]],
             "asks": [["3582.1", "1"], ["3582.0", "1.5"]]}
 
@@ -65,6 +77,17 @@ def book_l5_row():
     return rows[0]
 
 
+def book_l20_row():
+    """The top-N row (BOOK_LEVELS_STORED=20) of the same golden book path as book_l5_row."""
+    from binance_collector.book import BookSync
+    from binance_collector.parse import _levels, parse_message
+    sync = BookSync("XAUUSDT", 20)
+    sync.on_event(parse_message(WS["binance.depth_update"], RECV_NS).depth)
+    ok, rows = sync.load_snapshot(12, _levels(BOOK_SNAPSHOT["bids"]), _levels(BOOK_SNAPSHOT["asks"]))
+    assert ok and len(rows) == 1
+    return rows[0]
+
+
 def events():
     """name -> (Event, ts_recv_us, src)."""
     out = {}
@@ -75,6 +98,12 @@ def events():
         out[name] = (adapters.binance_from_ws(raw, RECV_NS)[0], RECV_US, SRC)
     out["binance.depth_snapshot"] = (adapters.binance_snapshot("XAUUSDT", SNAPSHOT, RECV_US), RECV_US, SRC)
     out["binance.book_l5"] = (adapters.binance_book_l5(book_l5_row()), RECV_US, SRC)
+    for name, raw in WS_EXTRA.items():
+        out[name] = (adapters.binance_extra_from_ws(raw)[0], RECV_US, SRC)
+    l20 = adapters.binance_book_l5(book_l20_row())          # the generic levels reader, then the l20 payload
+    out["binance.book_l20"] = (adapters.binance_book_l20(
+        "XAUUSDT", l20.payload["final_update_id"], l20.payload["bids"], l20.payload["asks"],
+        l20.ts_exch // 1000, l20.ts_event // 1000), RECV_US, SRC)
     out["binance.collector_event"] = (adapters.binance_collector_event(
         "XAUUSDT", "resync", "pu=9 != previous u=8", RECV_US), RECV_US, SRC)
     out["ctrader.depth"] = (adapters.ctrader_depth(CT_ROW, CT_TS_MS), RECV_US, "ctrader-collector@acgmarkets-136")

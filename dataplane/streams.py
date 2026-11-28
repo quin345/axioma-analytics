@@ -34,6 +34,8 @@ _ES = ConsumerSpec("es_forwarder", 60.0, 5_000, "md.ctrader.depth.>")
 
 STREAMS = {
     "MD_CTRADER": StreamSpec("MD_CTRADER", ["md.ctrader.>"], 72 * HOUR, 10 * GB, [_QDB, _FABRIC]),
+    # md.binance.> also carries the bn-collector-only subjects (2026-11-28): md.binance.forceorder.<SYMBOL>,
+    # md.binance.trading_session.<MARKET> (one instance per host), md.binance.book_l20.<SYMBOL> (BOOK_LEVELS_STORED > 5)
     "MD_BINANCE": StreamSpec("MD_BINANCE", ["md.binance.>"], 72 * HOUR, 200 * GiB, []),   # since 2026-11-23 no provisioned consumer: the Rust bn-qdb-writer creates its own durable (bn_writer, deliver new); the fabric_shipper durable is created outside this spec
       # live max_bytes raised to 200 GiB on 2026-11-24 (BTCUSDT alone ~38 GB/day logical, keep the full 72 h)
     "OPS": StreamSpec("OPS", ["ops.>"], 7 * DAY, 1 * GB, [_QDB_OPS, _FABRIC]),

@@ -27,7 +27,9 @@ Standalone crate (no workspace at `rust/`), binary `bn-collector`, plus the tool
 | BINANCE_SYMBOLS | XAUUSDT | comma list (one unit per symbol in production) |
 | SINK | questdb | must be `bus`; anything else exits 78 with a clear message (no direct QuestDB sink) |
 | NATS_URL | nats://127.0.0.1:4222 | |
-| BOOK_LEVELS | 5 | 1..5 |
+| BOOK_LEVELS | 5 | 1..5 (depth of `bn_book_l5`, unchanged) |
+| BOOK_LEVELS_STORED | 5 | 5..20, Rust only. 5 = exactly the previous output. 6..20 additionally publishes `binance.book_l20` (`md.binance.book_l20.<SYMBOL>`, table `bn_book_l20`): the top N levels per side of the in-memory book (REST snapshot 1000 levels + `@depth@100ms`), one message per diff that changed any of the top N (the first after every (re)sync always) |
+| BN_TRADING_SESSION | 0 | 0/1, Rust only. 1 = also subscribe to `tradingSession` (not per symbol: one message per underlying market every second). Turn it on for ONE instance per host (production: `XAUUSDT`). Two instances with it on publish the same message ids, so JetStream dedupes them within its 120 s window |
 | SNAPSHOT_INTERVAL_S | 900 | REST drift check (top 20) |
 | BUS_BUFFER_MSGS / BUS_BUFFER_MB | 300000 / 160 | market-data outbox bound; beyond it the NEWEST message is dropped |
 | BUS_INFLIGHT_BATCHES | 4 | ack window = this x 1000 messages |
@@ -50,7 +52,8 @@ parse collector journals (it uses systemd unit state and the newest `bn_book_tic
 
 - One process per symbol, a **single-threaded** tokio runtime (no work stealing, no cross-core traffic).
 - Tasks: `public` websocket (`<sym>@depth@100ms`, `<sym>@bookTicker`), `market` websocket
-  (`<sym>@aggTrade`, `<sym>@markPrice@1s`), one book task per symbol (REST snapshot, resync, drift check),
+  (`<sym>@aggTrade`, `<sym>@markPrice@1s`, `<sym>@forceOrder`, and `tradingSession` with `BN_TRADING_SESSION=1`),
+  one book task per symbol (REST snapshot, resync, drift check),
   one JetStream publisher per outbox (market data -> MD_BINANCE, events -> OPS: two runs, two pseq
   sequences, as in Python), a stats task and a drop reporter.
 - The websocket handlers are synchronous and never await: parse once (serde, borrowed), update the
@@ -70,6 +73,24 @@ parse collector journals (it uses systemd unit state and the newest `bn_book_tic
 - SIGTERM/SIGINT: stop reading, give the publishers up to 10 s to get everything acked, log `stopped`
   (`bus_unsent`), exit 0. Fatal conditions (no data for 10 min, book out of sync for 10 min) exit 1 like
   Python.
+
+## Streams only the Rust collector has (2026-11-28)
+
+Routing checked against the live endpoints on 2026-11-28 (the developers.binance.com page is behind a JavaScript
+challenge, not readable from this host): `<sym>@forceOrder` and `tradingSession` arrive on `/market`, nothing on `/public`.
+`tradingSession` sent seven markets: `EquityUpdate`, `CommodityUpdate`, `FXUpdate`, `KR_EquityUpdate`, `HK_EquityUpdate`,
+`CN_EquityUpdate` and `TW_EquityUpdate`; any `*Update` with `t`/`T`/`S` and no `s` is accepted, so a new market is kept.
+
+| type / subject | payload (key order) | clocks, key | table |
+|---|---|---|---|
+| `binance.forceorder`, `md.binance.forceorder.<SYMBOL>` | symbol, side (o.S), order_type (o.o), tif (o.f), qty (o.q), price (o.p), avg_price (o.ap), status (o.X), last_filled_qty (o.l), filled_qty (o.z) | ts_exch = o.T, ts_event = E; key `SYMBOL:T:E` | `bn_force_order` |
+| `binance.trading_session`, `md.binance.trading_session.<MARKET>` | market (= e verbatim), session_type (S), start_ts (t, us), end_ts (T, us) | ts_exch = ts_event = E; key `MARKET:E` | `bn_trading_session`, changes only (the writer filters) |
+| `binance.book_l20`, `md.binance.book_l20.<SYMBOL>` | symbol, final_update_id, bids, asks (N levels, best first) | as `book_l5`; key `SYMBOL:final_update_id` | `bn_book_l20` |
+
+Schemas: `dataplane/schemas/<type>/v1.json`; goldens: `dataplane/tests/golden/<type>.v1.json` (`tests/extra.rs` checks the
+Rust bytes against them). `tests/extra.rs::default_levels_stored_output_is_unchanged` and `tools/equivalence.py`
+(Rust vs the Python collector, default settings) show the existing output is unchanged. The forceOrder messages are
+new on the bus for every instance (they take md pseq numbers like any other message).
 
 ## Contract evidence
 
@@ -128,6 +149,22 @@ To rebuild and install a new binary:
    `journalctl -u binance-collector@<SYMBOL> -n 20 -o cat` (`starting ... "impl": "rust"`, a `snapshot` event, `sink stats` with
    `md_acked` rising and `md_dropped` 0), no rejects in the writer, `bn_book_ticker`/`bn_book_l5` keep filling.
 5. Then the others.
+
+Deploying the 2026-11-28 streams (`forceOrder`, `tradingSession`, `book_l20`): consumers first, so no consumer ever sees
+an unknown type (an old bn-writer or fabric-shipper rejects it to `ops.reject.md_binance`; `tradingSession` alone is 7
+messages/s):
+
+1. Rebuild and install `bn-qdb-writer` (its README), `systemctl restart dataplane-bn-writer`; the log shows
+   `tables ready: ... bn_force_order, bn_trading_session, bn_book_l20` and `last stored session of N markets loaded`.
+2. `systemctl restart dataplane-fabric-shipper` (Python from the main checkout: skips the three types, `skipped_msgs`).
+3. Keep a copy of the running binary (`cp /usr/local/bin/bn-collector /usr/local/bin/bn-collector.prev`), install the new
+   one as above, add `BN_TRADING_SESSION=1` to `/etc/binance-collector/XAUUSDT.env` only (plus `BOOK_LEVELS_STORED=20` on
+   the instances that should store 20 levels: up to one message per 100 ms diff, i.e. up to 36 000 rows/h per symbol),
+   restart `binance-collector@XAUUSDT`, check `starting` (`levels_stored`, `trading_session`), `md_acked` rising,
+   `bn_trading_session` (7 rows within seconds) and `bn_book_l20` if enabled; then the other instances.
+
+Rollback of these streams: `mv /usr/local/bin/bn-collector.prev /usr/local/bin/bn-collector` and restart the instances
+(collectors first, then the writer if it is rolled back too); the new tables stay (harmless, TTL 47 h).
 
 Rollback to the Python collector: remove the `rust.conf` drop-in, `systemctl daemon-reload`, `systemctl restart
 binance-collector@<SYMBOL>`: the unchanged Python unit runs again. A restart (either way) starts a new run id, like any

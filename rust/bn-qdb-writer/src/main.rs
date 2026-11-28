@@ -69,6 +69,20 @@ fn ensure_tables(cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// The last stored session per market (bn_trading_session change-only filter); empty when the table
+/// cannot be read (at most one extra row per market then).
+fn seed_sessions(cfg: &Config) -> bn_qdb_writer::session::SessionDedupe {
+    use bn_qdb_writer::session::SessionDedupe;
+    let table = cfg.names().phys[bn_qdb_writer::rows::BN_TRADING_SESSION].clone();
+    let mut d = SessionDedupe::default();
+    let a = agent(Duration::from_secs(15));
+    match exec(&a, &cfg.questdb_http, &SessionDedupe::seed_query(&table)).and_then(|b| d.seed(&b)) {
+        Ok(n) => log::info(&format!("{}: last stored session of {} markets loaded", table, n)),
+        Err(e) => log::warn(&format!("{}: cannot load the stored sessions ({}); starting empty", table, e)),
+    }
+    d
+}
+
 fn write_now(cfg: &Config, b: &Batch) -> Result<(), String> {
     let mut sink = HttpIlp::new(&cfg.questdb_http, Duration::from_secs(10));
     let mut p = plan(b, cfg.chunk_rows);
@@ -142,6 +156,9 @@ fn run(cfg: Config) -> i32 {
         let prober = if cfg.probe_interval_s > 0.0 { Some(spawn_prober(cfg.questdb_http.clone(), cfg.probe_timeout_s)) } else { None };
         log::info(&format!("starting: {} nats={} questdb={}", describe(&cfg), cfg.nats_url, cfg.questdb_http));
         let mut l = Loop::new(&cfg, &mut bus, writer, abort, stop_rx, prober);
+        if !cfg.write_ctrader {
+            l.sessions = seed_sessions(&cfg);
+        }
         l.run().await
     })
 }

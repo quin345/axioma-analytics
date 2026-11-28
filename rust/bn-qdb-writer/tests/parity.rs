@@ -52,6 +52,28 @@ fn per_message_rows_match_python() {
     }
 }
 
+/// The bn-collector-only types (binance.forceorder, binance.trading_session, binance.book_l20), own
+/// fixtures: the existing ones above are unchanged.
+#[test]
+fn extra_types_rows_and_bodies_match_python() {
+    let cfg = config::load(&BTreeMap::new()).unwrap();
+    let c = read_messages(std::io::Cursor::new(fixture("extra_parity_cases.jsonl")));
+    let got = norm(&dump_text(&cfg, &c, NOW_US));
+    let want = norm(&fixture("extra_parity_expected.txt"));
+    let (g, w): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
+    for (i, (a, b)) in g.iter().zip(w.iter()).enumerate() {
+        assert_eq!(a, b, "line {} differs", i + 1);
+    }
+    assert_eq!(g.len(), w.len());
+    for table in ["bn_force_order,", "bn_trading_session,", "bn_book_l20,"] {
+        assert!(w.iter().filter(|l| l.starts_with(table)).count() > 500, "{}", table);
+    }
+    for kind in ["ROWS", "REJECT", "BAD"] {
+        assert!(w.iter().any(|l| l.starts_with(kind)), "no {} case", kind);
+    }
+    assert_eq!(batch_text(&cfg, &c, NOW_US), fixture("extra_parity_batch_expected.txt"));
+}
+
 #[test]
 fn batch_request_bodies_are_byte_identical() {
     let cfg = config::load(&BTreeMap::new()).unwrap();

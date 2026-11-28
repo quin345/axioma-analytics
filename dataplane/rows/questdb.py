@@ -21,6 +21,10 @@ KEYS = {
     "bn_collector_event": (),   # no dedup today (section 3.3: ops_collector_event keys ts, symbol, kind)
     "ct_depth": ("ts", "account", "symbol_id", "event_seq"),
     "ct_spot": ("ts", "account", "symbol_id", "seq"),
+    # bn-collector only (2026-11-28), see BN_EXTRA_DDL
+    "bn_force_order": ("ts", "symbol", "side"),
+    "bn_trading_session": ("ts", "market"),
+    "bn_book_l20": ("ts", "symbol", "final_update_id"),
 }
 
 # DDL of the cTrader tables (created by the qdb-writer since P5). PARTITION BY HOUR + TTL p9.TTL_H (47) HOURS per
@@ -42,6 +46,54 @@ DDL = {
 }
 
 CT_TABLES = tuple(DDL)
+
+L20_LEVELS = 20
+
+
+def _l20_cols():
+    cols = "ts TIMESTAMP, event_ts TIMESTAMP, recv_ts TIMESTAMP, symbol SYMBOL, final_update_id LONG"
+    for side in ("bid", "ask"):
+        for kind in ("px", "qty"):
+            cols += "".join(f", {side}_{kind}_{i} DOUBLE" for i in range(1, L20_LEVELS + 1))
+    return cols
+
+
+# DDL of the tables only the Rust bn-collector feeds (2026-11-28; the Python rollback collector does not produce
+# these types). Created by the bn-qdb-writer (rust/bn-qdb-writer/src/ddl.rs, identical strings) and listed in
+# qdb_writer.ddl_statements. HOUR partitions + TTL p9.TTL_H like every hot table (p9.BN_TABLES / RETENTION_TABLES).
+#   bn_force_order      <symbol>@forceOrder liquidation snapshots (live only), ts = trade time o.T, event_ts = E.
+#                       Binance pushes at most one per symbol per 1000 ms: (ts, symbol, side) is unique; a re-push
+#                       of the same order upserts the row.
+#   bn_trading_session  tradingSession, collected by one instance per host (BN_TRADING_SESSION=1), stored on change
+#                       only (the writer keeps the last stored session per market), ts = E of the first message
+#                       showing the session; market = the Binance event type (EquityUpdate, CommodityUpdate, ...).
+#   bn_book_l20         top N (BOOK_LEVELS_STORED 6..20) levels per side, ts = T, event_ts = E, on change of the top N.
+BN_EXTRA_DDL = {
+    "bn_force_order": (
+        "CREATE TABLE IF NOT EXISTS bn_force_order (ts TIMESTAMP, event_ts TIMESTAMP, recv_ts TIMESTAMP, "
+        "symbol SYMBOL, side SYMBOL, order_type SYMBOL, tif SYMBOL, qty DOUBLE, price DOUBLE, avg_price DOUBLE, "
+        "status SYMBOL, last_filled_qty DOUBLE, filled_qty DOUBLE) "
+        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL "
+        "DEDUP UPSERT KEYS(ts, symbol, side)"),
+    "bn_trading_session": (
+        "CREATE TABLE IF NOT EXISTS bn_trading_session (ts TIMESTAMP, market SYMBOL, session_type SYMBOL, "
+        "start_ts TIMESTAMP, end_ts TIMESTAMP, event_ts TIMESTAMP, recv_ts TIMESTAMP) "
+        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL "
+        "DEDUP UPSERT KEYS(ts, market)"),
+    "bn_book_l20": (
+        f"CREATE TABLE IF NOT EXISTS bn_book_l20 ({_l20_cols()}) "
+        f"TIMESTAMP(ts) PARTITION BY HOUR TTL {p9.TTL_H} HOURS WAL "
+        "DEDUP UPSERT KEYS(ts, symbol, final_update_id)"),
+}
+BN_EXTRA_TABLES = tuple(BN_EXTRA_DDL)
+
+
+def bn_extra_ddl(table, name=None):
+    """DDL of a bn-collector-only table under another physical name (shadow suffix, TABLE_PREFIX)."""
+    ddl = BN_EXTRA_DDL[table]
+    if name and name != table:
+        ddl = ddl.replace(f"EXISTS {table} (", f"EXISTS {name} (", 1)
+    return ddl
 
 
 def ct_ddl(table, name=None):
@@ -131,6 +183,36 @@ def _collector_event(env, names):
                 {"detail": p["detail"]}, env.ts_recv)]
 
 
+def _force_order(env, names):
+    p = env.payload
+    return [Row(_t(names, "bn_force_order"), {
+        "symbol": p["symbol"], "side": p["side"], "order_type": p["order_type"], "tif": p["tif"],
+        "status": p["status"]}, {
+        "event_ts": env.ts_event, "recv_ts": env.ts_recv, "qty": p["qty"], "price": p["price"],
+        "avg_price": p["avg_price"], "last_filled_qty": p["last_filled_qty"], "filled_qty": p["filled_qty"]},
+        env.ts_exch)]
+
+
+def _trading_session(env, names):
+    """One row per message; the writer stores changes only (rust/bn-qdb-writer/src/session.rs)."""
+    p = env.payload
+    return [Row(_t(names, "bn_trading_session"), {"market": p["market"], "session_type": p["session_type"]}, {
+        "start_ts": p["start_ts"], "end_ts": p["end_ts"], "event_ts": env.ts_event, "recv_ts": env.ts_recv},
+        env.ts_exch)]
+
+
+def _book_l20(env, names):
+    p = env.payload
+    if len(p["bids"]) > L20_LEVELS or len(p["asks"]) > L20_LEVELS:
+        raise ValueError(f"more than {L20_LEVELS} levels")
+    cols = {"event_ts": env.ts_event, "recv_ts": env.ts_recv, "final_update_id": p["final_update_id"]}
+    for side, levels in (("bid", p["bids"]), ("ask", p["asks"])):
+        for i, (px, qty) in enumerate(levels, 1):
+            cols[f"{side}_px_{i}"] = px
+            cols[f"{side}_qty_{i}"] = qty
+    return [Row(_t(names, "bn_book_l20"), {"symbol": p["symbol"]}, cols, env.ts_exch)]
+
+
 def _ct_depth(env, names):
     p = env.payload
     cols = {"ts_recv": env.ts_recv, "event_seq": p["eventSeq"]}
@@ -154,6 +236,8 @@ _BUILDERS = {
     "binance.depth_snapshot": _depth_snapshot, "binance.book_l5": _book_l5,
     "binance.collector_event": _collector_event,
     "ctrader.depth": _ct_depth, "ctrader.spot": _ct_spot,
+    "binance.forceorder": _force_order, "binance.trading_session": _trading_session,
+    "binance.book_l20": _book_l20,
 }
 
 

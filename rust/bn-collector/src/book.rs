@@ -139,6 +139,12 @@ pub struct BookSync {
     pub tap: Option<Vec<DepthEvent>>,
     scratch_b: Vec<(f64, f64)>,
     scratch_a: Vec<(f64, f64)>,
+    /// BOOK_LEVELS_STORED: > 5 turns on the top-N (binance.book_l20) rows; <= 5 = off (nothing below
+    /// runs, the top-5 path is untouched).
+    pub levels_stored: usize,
+    last_l20: Option<(Vec<(f64, f64)>, Vec<(f64, f64)>)>,
+    /// top-N rows produced by on_event / load_snapshot, drained by the caller (take_l20)
+    l20_out: Vec<L5Row>,
 }
 
 fn fmt_opt(v: Option<i64>) -> String {
@@ -165,7 +171,29 @@ impl BookSync {
             tap: None,
             scratch_b: Vec::with_capacity(5),
             scratch_a: Vec::with_capacity(5),
+            levels_stored: 5,
+            last_l20: None,
+            l20_out: Vec::new(),
         }
+    }
+
+    /// BookSync::new plus BOOK_LEVELS_STORED (6..20 emits top-N rows; 5 or less = off).
+    pub fn with_levels_stored(mut self, n: usize) -> Self {
+        self.levels_stored = n;
+        self
+    }
+
+    pub fn l20_on(&self) -> bool {
+        self.levels_stored > 5
+    }
+
+    /// The top-N rows emitted since the last call, in order.
+    pub fn take_l20(&mut self) -> Vec<L5Row> {
+        std::mem::take(&mut self.l20_out)
+    }
+
+    pub fn has_l20(&self) -> bool {
+        !self.l20_out.is_empty()
     }
 
     pub fn reset(&mut self) {
@@ -175,6 +203,7 @@ impl BookSync {
         self.awaiting_first = false;
         self.last_l5 = None;
         self.tap = None;
+        self.last_l20 = None;
     }
 
     pub fn on_event(&mut self, ev: DepthEvent) -> Status {
@@ -203,6 +232,11 @@ impl BookSync {
         self.book.apply(&ev.bids, &ev.asks);
         self.last_u = Some(ev.last_id);
         let row = self.l5_row(&ev);
+        if self.levels_stored > 5 {
+            if let Some(r) = self.l20_row(&ev) {
+                self.l20_out.push(r);
+            }
+        }
         if let Some(t) = self.tap.as_mut() {
             t.push(ev);
         }
@@ -225,6 +259,8 @@ impl BookSync {
         self.synced = true;
         self.awaiting_first = true;
         self.last_l5 = None;
+        self.last_l20 = None;
+        self.l20_out.clear();
         let pending = std::mem::take(&mut self.buffer);
         let mut rows = Vec::new();
         let mut it = pending.into_iter();
@@ -233,6 +269,8 @@ impl BookSync {
                 Status::Gap => {
                     // later snapshots can still use these: buffer = pending[i:]
                     self.buffer.extend(it);
+                    // like the l5 rows of a failed replay: nothing is published
+                    self.l20_out.clear();
                     return (false, rows);
                 }
                 Status::Applied(Some(row)) => rows.push(row),
@@ -240,6 +278,30 @@ impl BookSync {
             }
         }
         (true, rows)
+    }
+
+    /// The top-N row after applying ev, or None if the top N equal the last emitted row (the first
+    /// row after a (re)sync is always emitted). Separate state from the top-5 rows.
+    fn l20_row(&mut self, ev: &DepthEvent) -> Option<L5Row> {
+        let n = self.levels_stored;
+        let b = self.book.top(Side::Bid, n);
+        let a = self.book.top(Side::Ask, n);
+        if let Some((lb, la)) = &self.last_l20 {
+            if *lb == b && *la == a {
+                return None;
+            }
+        }
+        let row = L5Row {
+            symbol: self.symbol.clone(),
+            t_ms: ev.t_ms,
+            e_ms: ev.e_ms,
+            recv_us: ev.recv_us,
+            final_update_id: ev.last_id,
+            bids: b.clone(),
+            asks: a.clone(),
+        };
+        self.last_l20 = Some((b, a));
+        Some(row)
     }
 
     pub fn start_tap(&mut self) {

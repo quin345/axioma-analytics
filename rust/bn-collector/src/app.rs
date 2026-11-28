@@ -45,6 +45,8 @@ pub fn uniform(lo: f64, hi: f64) -> f64 {
     lo + (hi - lo) * r
 }
 
+/// Combined-stream names per connection. Routing verified against the live endpoints (2026-11-28):
+/// `<sym>@forceOrder` and `tradingSession` are served on /market (nothing arrives on /public).
 pub fn streams(cfg: &Config, public: bool) -> Vec<String> {
     let mut out = Vec::new();
     for s in &cfg.symbols {
@@ -55,7 +57,12 @@ pub fn streams(cfg: &Config, public: bool) -> Vec<String> {
         } else {
             out.push(format!("{}@aggTrade", s));
             out.push(format!("{}@markPrice@1s", s));
+            out.push(format!("{}@forceOrder", s));
         }
+    }
+    // not per symbol: one instance per host collects it (BN_TRADING_SESSION=1)
+    if !public && cfg.trading_session {
+        out.push("tradingSession".to_string());
     }
     out
 }

@@ -28,6 +28,9 @@ pub enum Parsed {
     Market(Event),
     /// depthUpdate: feeds the local book only.
     Depth(String, DepthEvent),
+    /// Not tied to a symbol of this instance (tradingSession: one message per underlying market):
+    /// published without the symbol filter.
+    Global(Event),
     /// Unknown event type, non-object message, subscription reply...: ignored.
     Ignored,
 }
@@ -74,6 +77,50 @@ struct Fields<'a> {
     i: Option<&'a RawValue>,
     #[serde(borrow, default)]
     r: Option<&'a RawValue>,
+    // forceOrder: the order object
+    #[serde(borrow, default)]
+    o: Option<&'a RawValue>,
+    // tradingSession: t = session start, S = session type
+    #[serde(borrow, default)]
+    t: Option<&'a RawValue>,
+    #[serde(borrow, default, rename = "S")]
+    big_s: Option<&'a RawValue>,
+}
+
+/// The `o` object of a forceOrder message.
+#[derive(Deserialize, Default)]
+struct OrderFields<'a> {
+    #[serde(borrow, default)]
+    s: Option<&'a RawValue>,
+    #[serde(borrow, default, rename = "S")]
+    big_s: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    o: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    f: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    q: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    p: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    ap: Option<&'a RawValue>,
+    #[serde(borrow, default, rename = "X")]
+    big_x: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    l: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    z: Option<&'a RawValue>,
+    #[serde(borrow, default, rename = "T")]
+    big_t: Option<&'a RawValue>,
+}
+
+/// A string field as text: a JSON string unquoted, anything else as its JSON text.
+fn text(v: &RawValue) -> Result<Cow<'_, str>, String> {
+    if first_byte(v.get()) == b'"' {
+        as_str(v)
+    } else {
+        Ok(Cow::Owned(v.get().trim().to_string()))
+    }
 }
 
 fn first_byte(s: &str) -> u8 {
@@ -231,6 +278,36 @@ pub fn parse_message(raw: &str, recv_us: i64) -> Result<Parsed, String> {
                 recv_us,
             };
             Ok(Parsed::Depth(sym.into_owned(), ev))
+        }
+        "forceOrder" => {
+            let raw_o = req(d.o, "o")?;
+            if first_byte(raw_o.get()) != b'{' {
+                return Err(format!("TypeError(o is not an object: {})", raw_o.get()));
+            }
+            let o: OrderFields = serde_json::from_str(raw_o.get()).map_err(|e| format!("ValueError({})", e))?;
+            let e_ms = to_i64(req(d.big_e, "E")?)?;
+            let osym = text(req(o.s, "s")?)?;
+            let side = text(req(o.big_s, "S")?)?;
+            let otype = text(req(o.o, "o")?)?;
+            let tif = text(req(o.f, "f")?)?;
+            let qty = to_f64(req(o.q, "q")?)?;
+            let price = to_f64(req(o.p, "p")?)?;
+            let avg = to_f64(req(o.ap, "ap")?)?;
+            let status = text(req(o.big_x, "X")?)?;
+            let last = to_f64(req(o.l, "l")?)?;
+            let filled = to_f64(req(o.z, "z")?)?;
+            let t_ms = to_i64(req(o.big_t, "T")?)?;
+            Ok(Parsed::Market(event::force_order(&osym, &side, &otype, &tif, qty, price, avg, &status, last, filled, t_ms, e_ms)))
+        }
+        // tradingSession: e names the underlying market (EquityUpdate, CommodityUpdate, FXUpdate,
+        // KR_/HK_/CN_/TW_EquityUpdate, ...), no symbol; any such *Update with t/T/S is accepted so a
+        // market Binance adds later is collected too.
+        m if d.s.is_none() && d.big_s.is_some() && d.t.is_some() && m.ends_with("Update") => {
+            let e_ms = to_i64(req(d.big_e, "E")?)?;
+            let start = to_i64(req(d.t, "t")?)?;
+            let end = to_i64(req(d.big_t, "T")?)?;
+            let st = text(req(d.big_s, "S")?)?;
+            Ok(Parsed::Global(event::trading_session(m, &st, start, end, e_ms)))
         }
         _ => Ok(Parsed::Ignored),
     }

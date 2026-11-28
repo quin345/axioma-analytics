@@ -59,6 +59,13 @@ impl Core {
         }
     }
 
+    /// BOOK_LEVELS_STORED for every book (> 5 adds binance.book_l20; 5 = off, the default).
+    pub fn set_levels_stored(&self, n: usize) {
+        for st in self.books.values() {
+            st.lock().unwrap().sync.levels_stored = n;
+        }
+    }
+
     fn fail(&self, what: &str, res: Publish) {
         if let Publish::Invalid(_) = res {
             let n = self.bus_errors.fetch_add(1, Relaxed) + 1;
@@ -79,6 +86,19 @@ impl Core {
     pub fn l5(&self, row: &L5Row) {
         let r = self.md.publish(&event::book_l5(row), row.recv_us);
         self.fail("book_l5", r);
+    }
+
+    pub fn l20(&self, row: &L5Row) {
+        let r = self.md.publish(&event::book_l20(row), row.recv_us);
+        self.fail("book_l20", r);
+    }
+
+    fn drain_l20(&self, sync: &mut crate::book::BookSync) {
+        if sync.has_l20() {
+            for r in sync.take_l20() {
+                self.l20(&r);
+            }
+        }
     }
 
     pub fn snapshot(&self, sym: &str, snap: &Snapshot, recv_us: i64) {
@@ -126,6 +146,7 @@ impl Core {
                     self.market(&ev, recv_us);
                 }
             }
+            Parsed::Global(ev) => self.market(&ev, recv_us),
             Parsed::Depth(sym, ev) => {
                 // depth diffs are not published: they only keep the local book in sync
                 let Some(st) = self.books.get(&sym) else { return Ok(()) };
@@ -139,6 +160,7 @@ impl Core {
                     }
                     _ => {}
                 }
+                self.drain_l20(&mut g.sync);
             }
         }
         Ok(())
@@ -146,10 +168,15 @@ impl Core {
 
     pub fn on_market(&self, raw: &str, recv_ns: i64) -> Result<(), String> {
         let recv_us = recv_ns.div_euclid(1000);
-        if let Parsed::Market(ev) = parse_message(raw, recv_us)? {
-            if self.books.contains_key(&ev.symbol) {
-                self.market(&ev, recv_us);
+        match parse_message(raw, recv_us)? {
+            Parsed::Market(ev) => {
+                if self.books.contains_key(&ev.symbol) {
+                    self.market(&ev, recv_us);
+                }
             }
+            // tradingSession (subscribed only with BN_TRADING_SESSION=1)
+            Parsed::Global(ev) => self.market(&ev, recv_us),
+            _ => {}
         }
         Ok(())
     }
@@ -174,6 +201,7 @@ impl Core {
         for r in &rows {
             self.l5(r);
         }
+        self.drain_l20(&mut g.sync);
         self.event(sym, "snapshot", &format!("synced lastUpdateId={} replayed={}", l, rows.len()));
         true
     }

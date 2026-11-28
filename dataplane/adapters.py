@@ -91,6 +91,44 @@ def binance_book_l5(row):
                  row.at_us, c["event_ts"])
 
 
+def binance_extra_from_ws(raw):
+    """forceOrder / tradingSession websocket message -> [Event] (empty for anything else).
+
+    Reference of the bn-collector (Rust) payloads; binance_from_ws (the Python rollback collector)
+    deliberately does not handle these kinds.
+    forceOrder: ts_exch = o.T (trade time), ts_event = E, key <SYMBOL>:<T>:<E>.
+    tradingSession: market = e verbatim (EquityUpdate, CommodityUpdate, FXUpdate, KR_/HK_/CN_/TW_EquityUpdate),
+    start_ts / end_ts = t / T in us, ts_exch = ts_event = E, key <MARKET>:<E>.
+    """
+    msg = json.loads(raw)
+    d = msg.get("data", msg) if isinstance(msg, dict) else None
+    if not isinstance(d, dict):
+        return []
+    e = d.get("e")
+    if e == "forceOrder":
+        o = d["o"]
+        sym, t, ev = o["s"], int(o["T"]), int(d["E"])
+        return [Event("binance.forceorder", f"{sym}:{t}:{ev}", {
+            "symbol": sym, "side": o["S"], "order_type": o["o"], "tif": o["f"], "qty": float(o["q"]),
+            "price": float(o["p"]), "avg_price": float(o["ap"]), "status": o["X"],
+            "last_filled_qty": float(o["l"]), "filled_qty": float(o["z"])}, _us(t), _us(ev))]
+    if isinstance(e, str) and e.endswith("Update") and "s" not in d and "S" in d and "t" in d:
+        ev = int(d["E"])
+        return [Event("binance.trading_session", f"{e}:{ev}", {
+            "market": e, "session_type": d["S"], "start_ts": _us(d["t"]), "end_ts": _us(d["T"])},
+            _us(ev), _us(ev))]
+    return []
+
+
+def binance_book_l20(symbol, final_update_id, bids, asks, t_ms, e_ms):
+    """The collector's top-N row (BOOK_LEVELS_STORED 6..20, table bn_book_l20) -> Event. Levels best first;
+    ts_exch = T, ts_event = E of the depth diff, key <SYMBOL>:<final_update_id>."""
+    fid = int(final_update_id)
+    return Event("binance.book_l20", f"{symbol}:{fid}", {
+        "symbol": symbol, "final_update_id": fid, "bids": [[float(p), float(q)] for p, q in bids],
+        "asks": [[float(p), float(q)] for p, q in asks]}, _us(t_ms), _us(e_ms))
+
+
 def binance_collector_event(symbol, kind, detail, recv_us):
     return Event("binance.collector_event", f"{symbol}:{kind}:{recv_us}",
                  {"symbol": symbol, "kind": kind, "detail": detail}, None, None)

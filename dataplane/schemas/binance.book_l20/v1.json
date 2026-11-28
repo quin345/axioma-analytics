@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.book_l20 v1",
+  "description": "Top N (BOOK_LEVELS_STORED 6..20) levels per side, best first, of the collector local synced book; one message per applied depth diff that changed any of the top N prices or quantities (the first after every (re)sync always). bn-collector only, off by default. ts_exch = T, ts_event = E of that diff, ts_recv = its receipt. key <SYMBOL>:<final_update_id>. Subject md.binance.book_l20.<SYMBOL>.",
+  "type": "object",
+  "properties": {
+    "symbol": {
+      "type": "string"
+    },
+    "final_update_id": {
+      "type": "integer"
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "maxItems": 20
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "maxItems": 20
+    }
+  },
+  "required": [
+    "symbol",
+    "final_update_id",
+    "bids",
+    "asks"
+  ],
+  "additionalProperties": true
+}

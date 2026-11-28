@@ -62,6 +62,8 @@ async fn amain(cfg: Config) -> i32 {
             ("questdb", V::Str(cfg.questdb_http.clone())),
             ("nats", V::Str(cfg.nats_url.clone())),
             ("levels", V::I(cfg.book_levels as i64)),
+            ("levels_stored", V::I(cfg.book_levels_stored as i64)),
+            ("trading_session", V::B(cfg.trading_session)),
             ("qdb_skip_tables", V::Null),
             ("impl", V::S("rust")),
             ("version", V::S(env!("CARGO_PKG_VERSION"))),
@@ -88,10 +90,19 @@ async fn amain(cfg: Config) -> i32 {
     });
 
     let core = Arc::new(Core::new(&cfg.symbols, cfg.book_levels, md.clone(), ops.clone(), wall.clone(), Arc::new(mono), true));
+    core.set_levels_stored(cfg.book_levels_stored);
+    // the new settings appear in the start event only when on: with the defaults it is unchanged
+    let mut extra = String::new();
+    if cfg.book_levels_stored > 5 {
+        extra += &format!(" levels_stored={}", cfg.book_levels_stored);
+    }
+    if cfg.trading_session {
+        extra += " trading_session=1";
+    }
     core.event(
         &core.syms_joined,
         "start",
-        &format!("sink={} levels={} snapshot_interval_s={}", cfg.sink, cfg.book_levels, repr(cfg.snapshot_interval_s)),
+        &format!("sink={} levels={} snapshot_interval_s={}{}", cfg.sink, cfg.book_levels, repr(cfg.snapshot_interval_s), extra),
     );
 
     let http = reqwest::Client::builder().user_agent("bn-collector").build().expect("http client");

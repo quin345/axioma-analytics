@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "binance.trading_session v1",
+  "description": "USD-M tradingSession stream (one message per underlying market every second; not per symbol, collected by one bn-collector instance with BN_TRADING_SESSION=1). market = the Binance event type verbatim (EquityUpdate, CommodityUpdate, FXUpdate, KR_EquityUpdate, HK_EquityUpdate, CN_EquityUpdate, TW_EquityUpdate, ...), session_type = S (PRE_MARKET, REGULAR, AFTER_MARKET, OVERNIGHT, NO_TRADING), start_ts / end_ts = t / T in us. ts_exch = ts_event = E. key <MARKET>:<E>. Subject md.binance.trading_session.<MARKET>. The bn-qdb-writer stores changes only (bn_trading_session).",
+  "type": "object",
+  "properties": {
+    "market": {
+      "type": "string"
+    },
+    "session_type": {
+      "type": "string"
+    },
+    "start_ts": {
+      "type": "integer"
+    },
+    "end_ts": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "market",
+    "session_type",
+    "start_ts",
+    "end_ts"
+  ],
+  "additionalProperties": true
+}

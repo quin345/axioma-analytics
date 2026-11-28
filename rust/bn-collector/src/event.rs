@@ -12,6 +12,12 @@ pub enum Kind {
     DepthSnapshot,
     BookL5,
     CollectorEvent,
+    /// `<symbol>@forceOrder` liquidation snapshot (table bn_force_order)
+    ForceOrder,
+    /// `tradingSession` (one per underlying market, not per symbol; table bn_trading_session)
+    TradingSession,
+    /// top N (6..20) levels of the local book when BOOK_LEVELS_STORED > 5 (table bn_book_l20)
+    BookL20,
 }
 
 impl Kind {
@@ -23,6 +29,10 @@ impl Kind {
             Kind::DepthSnapshot => "binance.depth_snapshot",
             Kind::BookL5 => "binance.book_l5",
             Kind::CollectorEvent => "binance.collector_event",
+            // subject md.binance.forceorder.<SYMBOL> (the name chosen for the liquidation stream)
+            Kind::ForceOrder => "binance.forceorder",
+            Kind::TradingSession => "binance.trading_session",
+            Kind::BookL20 => "binance.book_l20",
         }
     }
 
@@ -331,6 +341,86 @@ pub fn book_l5(row: &crate::book::L5Row) -> Event {
     }
 }
 
+/// binance.forceorder: one `forceOrder` message (Binance pushes at most one liquidation snapshot per
+/// symbol per 1000 ms). ts_exch = o.T (trade time), ts_event = E. key SYMBOL:T:E (E kept in the key so
+/// a later push for the same order, e.g. a larger filled_qty, is not swallowed by the dedup window).
+#[allow(clippy::too_many_arguments)]
+pub fn force_order(
+    sym: &str,
+    side: &str,
+    order_type: &str,
+    tif: &str,
+    qty: f64,
+    price: f64,
+    avg_price: f64,
+    status: &str,
+    last_filled_qty: f64,
+    filled_qty: f64,
+    t_ms: i64,
+    e_ms: i64,
+) -> Event {
+    let mut o = Obj::new();
+    o.str("symbol", sym)
+        .str("side", side)
+        .str("order_type", order_type)
+        .str("tif", tif)
+        .float("qty", qty)
+        .float("price", price)
+        .float("avg_price", avg_price)
+        .str("status", status)
+        .float("last_filled_qty", last_filled_qty)
+        .float("filled_qty", filled_qty);
+    let (payload, nonfinite) = o.finish();
+    let mut key = key2(sym, t_ms);
+    key.push(':');
+    key.push_str(&itoa(e_ms));
+    Event {
+        kind: Kind::ForceOrder,
+        key,
+        symbol: sym.to_string(),
+        payload,
+        ts_exch: Some(t_ms.wrapping_mul(1000)),
+        ts_event: Some(e_ms.wrapping_mul(1000)),
+        nonfinite,
+    }
+}
+
+/// binance.trading_session: one `tradingSession` message. `market` is the Binance event type verbatim
+/// (EquityUpdate, CommodityUpdate, FXUpdate, KR_EquityUpdate, HK_EquityUpdate, CN_EquityUpdate,
+/// TW_EquityUpdate, ...); start/end in us. ts_exch = ts_event = E. key MARKET:E, the same on every
+/// instance, so a second instance with the switch on is absorbed by the JetStream duplicate window.
+/// Subject md.binance.trading_session.<MARKET>.
+pub fn trading_session(market: &str, session_type: &str, start_ms: i64, end_ms: i64, e_ms: i64) -> Event {
+    let mut o = Obj::new();
+    o.str("market", market)
+        .str("session_type", session_type)
+        .int("start_ts", start_ms.wrapping_mul(1000))
+        .int("end_ts", end_ms.wrapping_mul(1000));
+    let (payload, nonfinite) = o.finish();
+    let e_us = e_ms.wrapping_mul(1000);
+    Event { kind: Kind::TradingSession, key: key2(market, e_ms), symbol: market.to_string(), payload, ts_exch: Some(e_us), ts_event: Some(e_us), nonfinite }
+}
+
+/// binance.book_l20: the top N (6..20) levels per side, best first, after a depth diff that changed
+/// any of them (the first after every (re)sync always). Same clocks and key shape as book_l5.
+pub fn book_l20(row: &crate::book::L5Row) -> Event {
+    let mut o = Obj::new();
+    o.str("symbol", &row.symbol)
+        .int("final_update_id", row.final_update_id)
+        .levels("bids", &row.bids)
+        .levels("asks", &row.asks);
+    let (payload, nonfinite) = o.finish();
+    Event {
+        kind: Kind::BookL20,
+        key: key2(&row.symbol, row.final_update_id),
+        symbol: row.symbol.clone(),
+        payload,
+        ts_exch: Some(row.t_ms * 1000),
+        ts_event: Some(row.e_ms * 1000),
+        nonfinite,
+    }
+}
+
 /// Python 3.12+ sum() of floats: Neumaier compensated summation (CPython builtin_sum_impl), so
 /// e.g. 0.314 + 0.97 + 61.0 + 6.06 + 0.023 is 68.367, not 68.36699999999999. The production venv
 /// runs Python 3.14.
@@ -385,5 +475,8 @@ mod tests {
         assert_eq!(token(""), "_");
         assert_eq!(token("a.b*c d"), "a_b_c_d");
         assert_eq!(token("\u{e9}x"), "_x");
+        assert_eq!(subject(Kind::ForceOrder, "XAUUSDT"), "md.binance.forceorder.XAUUSDT");
+        assert_eq!(subject(Kind::TradingSession, "KR_EquityUpdate"), "md.binance.trading_session.KR_EquityUpdate");
+        assert_eq!(subject(Kind::BookL20, "BTCUSDT"), "md.binance.book_l20.BTCUSDT");
     }
 }

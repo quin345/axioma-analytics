@@ -14,6 +14,7 @@ use crate::json::py_str;
 use crate::log;
 use crate::metrics::{round, Metrics};
 use crate::rows::{event_row, gap_row, visibility_row, Batch, Builder, Built, Names, BN_AGG_TRADE, BN_BOOK_TICKER, CT_DEPTH};
+use crate::session::SessionDedupe;
 use crate::sink::{execute, plan, IlpSend, WriteStats};
 use bytes::Bytes;
 use std::collections::VecDeque;
@@ -184,6 +185,8 @@ struct Hot {
     gap_msgs: i64,
     late: i64,
     dups: i64,
+    /// binance.trading_session messages equal to the last stored session of their market (not written)
+    session_unchanged: i64,
 }
 
 enum Ev {
@@ -220,6 +223,8 @@ pub struct Loop<'a, B: Bus> {
     pub exit_code: i32,
     /// tests: every ack in order (number of messages acked)
     pub acked_msgs: u64,
+    /// bn_trading_session change-only filter (seeded by main from the table before run)
+    pub sessions: SessionDedupe,
 }
 
 impl<'a, B: Bus> Loop<'a, B> {
@@ -266,6 +271,7 @@ impl<'a, B: Bus> Loop<'a, B> {
             last_metrics: now,
             exit_code: 0,
             acked_msgs: 0,
+            sessions: SessionDedupe::default(),
         }
     }
 
@@ -348,9 +354,20 @@ impl<'a, B: Bus> Loop<'a, B> {
                     Obs::Dup => self.hot.dups += 1,
                     _ => {}
                 }
-                match self.builder.add(&mut self.pend.batch, &env) {
+                let session = SessionDedupe::key(&env);
+                let repeat = session.as_ref().is_some_and(|k| self.sessions.unchanged(k));
+                let built = if repeat { Ok(Built::Rows(0, 0)) } else { self.builder.add(&mut self.pend.batch, &env) };
+                if repeat {
+                    self.hot.session_unchanged += 1;
+                }
+                match built {
                     Ok(Built::Rows(n, skipped)) => {
                         self.hot.skipped_rows += skipped as i64;
+                        if n > 0 {
+                            if let Some(k) = session {
+                                self.sessions.record(k);
+                            }
+                        }
                         if n > 0 {
                             match env.ty {
                                 MsgType::BookTicker => self.pend.probe[CAND_BOOK_TICKER] = Some(m.data.clone()),
@@ -670,7 +687,12 @@ impl<'a, B: Bus> Loop<'a, B> {
             }
         }
         let s = &mut self.sink_m;
-        for (k, v) in [("bad_msgs", h.bad_msgs), ("skipped_msgs", h.skipped_msgs), ("skipped_rows", h.skipped_rows)] {
+        for (k, v) in [
+            ("bad_msgs", h.bad_msgs),
+            ("skipped_msgs", h.skipped_msgs),
+            ("skipped_rows", h.skipped_rows),
+            ("session_unchanged", h.session_unchanged),
+        ] {
             if v != 0 || s.get(k) != 0 {
                 s.inc(k, v);
             }

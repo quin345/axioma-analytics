@@ -21,6 +21,10 @@ pub enum MsgType {
     CollectorEvent,
     CtDepth,
     CtSpot,
+    /// bn-collector only (2026-11-28): liquidations, trading session, optional top-20 book
+    ForceOrder,
+    TradingSession,
+    BookL20,
 }
 
 impl MsgType {
@@ -36,6 +40,9 @@ impl MsgType {
             "binance.collector_event" => MsgType::CollectorEvent,
             "ctrader.depth" => MsgType::CtDepth,
             "ctrader.spot" => MsgType::CtSpot,
+            "binance.forceorder" => MsgType::ForceOrder,
+            "binance.trading_session" => MsgType::TradingSession,
+            "binance.book_l20" => MsgType::BookL20,
             _ => return None,
         })
     }
@@ -51,6 +58,9 @@ impl MsgType {
             MsgType::CollectorEvent => "binance.collector_event",
             MsgType::CtDepth => "ctrader.depth",
             MsgType::CtSpot => "ctrader.spot",
+            MsgType::ForceOrder => "binance.forceorder",
+            MsgType::TradingSession => "binance.trading_session",
+            MsgType::BookL20 => "binance.book_l20",
         }
     }
     fn ts_exch_required(self) -> bool {
@@ -165,6 +175,30 @@ pub struct Payload<'a> {
     pub bid: F<'a>,
     #[serde(borrow)]
     pub ask: F<'a>,
+    // binance.forceorder (qty and price are shared with agg_trade)
+    #[serde(borrow)]
+    pub side: F<'a>,
+    #[serde(borrow)]
+    pub order_type: F<'a>,
+    #[serde(borrow)]
+    pub tif: F<'a>,
+    #[serde(borrow)]
+    pub avg_price: F<'a>,
+    #[serde(borrow)]
+    pub status: F<'a>,
+    #[serde(borrow)]
+    pub last_filled_qty: F<'a>,
+    #[serde(borrow)]
+    pub filled_qty: F<'a>,
+    // binance.trading_session
+    #[serde(borrow)]
+    pub market: F<'a>,
+    #[serde(borrow)]
+    pub session_type: F<'a>,
+    #[serde(borrow)]
+    pub start_ts: F<'a>,
+    #[serde(borrow)]
+    pub end_ts: F<'a>,
 }
 
 #[derive(Deserialize, Default)]
@@ -305,7 +339,9 @@ pub fn decode(data: &[u8], now_us: i128) -> Result<Env<'_>, String> {
         Some(other) => return Err(format!("bad ts_exch_src {}", py_repr(other))),
     }
     // subject_for(): the instrument fields must exist
-    let need: &[(&str, bool)] = if !ty.is_ctrader() {
+    let need: &[(&str, bool)] = if ty == MsgType::TradingSession {
+        &[("market", payload.market.present())] // types._market: one subject token per market
+    } else if !ty.is_ctrader() {
         &[("symbol", payload.symbol.present())]
     } else if payload.ctidTraderAccountId.present() {
         &[("broker", payload.broker.present()), ("ctidTraderAccountId", true), ("symbolId", payload.symbolId.present())]

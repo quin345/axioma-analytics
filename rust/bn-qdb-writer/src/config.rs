@@ -61,7 +61,7 @@ pub fn parse_skip(text: &str) -> Result<HashSet<(String, usize)>, String> {
             Some((s, t)) => (s.trim().to_uppercase(), t.trim()),
             None => (item.to_uppercase(), ""),
         };
-        let idx = logical_index(table).filter(|&i| i < 6);
+        let idx = logical_index(table).filter(|&i| crate::rows::is_bn_data(i));
         if sym.is_empty() || (idx.is_none() && !IGNORED.contains(&table)) {
             return Err(format!("QDB_SKIP: expected SYMBOL:table with a known bn_* table, got '{}'", item));
         }

@@ -22,6 +22,13 @@ next restart.
 
 Standalone crate (no workspace at `rust/`), binary `bn-qdb-writer`, unit `deploy/dataplane-bn-writer.service`.
 
+Since 2026-11-28 (branch `feat/bn-extra-streams`) it also writes the bn-collector-only types: `binance.forceorder` ->
+`bn_force_order`, `binance.trading_session` -> `bn_trading_session`, `binance.book_l20` -> `bn_book_l20`, and creates
+them at start (DDL identical to `dataplane/rows/questdb.py` `BN_EXTRA_DDL`; HOUR partitions, TTL 47 h). Trading sessions
+are stored on change only (`src/session.rs`): the writer keeps the last stored (session_type, start, end) per market,
+seeds it at start from `LATEST ON ts PARTITION BY market`, and acks repeats without writing them (sink metric
+`session_unchanged`). Only the dumps used by the parity tests skip that filter (the Python builders are stateless).
+
 ## Design
 
 ```
@@ -146,6 +153,9 @@ item (warn when the lag cap fired in the last 24 h).
 cd rust/bn-qdb-writer && cargo test --release                     # unit, fixture parity, loop with fake bus + sink
 cd ../.. && venv/bin/python -m pytest rust/bn-qdb-writer/tests/parity -q   # live parity against dataplane/
 ```
+
+The bn-collector-only types have their own fixtures (`tests/fixtures/extra_parity_*`, `pyref.py xcases`), so the
+existing `parity_*` fixtures are unchanged.
 
 * `src/*` unit tests: envelope decode and every reject rule, float repr, JSON types, gap tracker and reporter
   (the Python test scenarios), sort/chunk/bisect of the ILP write, config, DDL, ack-subject parsing.

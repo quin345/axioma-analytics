@@ -349,6 +349,79 @@ async fn ctrader_instance_writes_ct_rows_and_acks_after_the_write() {
     assert!(bn.sql.ends_with("AND symbol = 'BTCUSDT' AND update_id = 61 LIMIT 1"), "{}", bn.sql);
 }
 
+fn new_type_env(seq: u64, ty: &str, ts_exch: i64, payload: serde_json::Value) -> String {
+    serde_json::json!({"v": 1, "type": ty, "sv": 1, "key": format!("K{}", seq), "src": "binance-collector@XAUUSDT", "run": "r9",
+        "pseq": seq, "ts_exch": ts_exch, "ts_event": ts_exch + 8, "ts_recv": ts_exch + 50, "ts_pub": ts_exch + 60, "payload": payload})
+    .to_string()
+}
+
+fn session_env(seq: u64, ts: i64, market: &str, st: &str, start: i64) -> String {
+    let p = serde_json::json!({"market": market, "session_type": st, "start_ts": start, "end_ts": start + 3_600_000_000i64});
+    new_type_env(seq, "binance.trading_session", ts + seq as i64, p)
+}
+
+async fn run_with_sessions(cfg: &Config, msgs: Vec<BusMsg>, w: W, sessions: bn_qdb_writer::session::SessionDedupe) -> (i32, String) {
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mut bus = FakeBus { w: w.clone(), q: msgs.into(), stop: stop_tx, ack_all: true, delivered: vec![], skip_range: None };
+    let abort = Arc::new(AtomicBool::new(false));
+    let writer = spawn_writer(FakeSink(w.clone()), cfg.chunk_rows, abort.clone());
+    let mut l = Loop::new(cfg, &mut bus, writer, abort, stop_rx, None);
+    l.sessions = sessions;
+    let code = l.run().await;
+    let m = l.metrics_json();
+    (code, m)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn new_types_are_written_and_sessions_only_on_change() {
+    let w: W = Arc::new(Mutex::new(World::default()));
+    let ts = now_us();
+    let fo = serde_json::json!({"symbol": "XAUUSDT", "side": "SELL", "order_type": "LIMIT", "tif": "IOC", "qty": 0.05,
+        "price": 3571.2, "avg_price": 3575.84, "status": "FILLED", "last_filled_qty": 0.05, "filled_qty": 0.05});
+    let l20 = serde_json::json!({"symbol": "XAUUSDT", "final_update_id": 15, "bids": [[3564.5, 2.0]], "asks": [[3570.0, 1.5]]});
+    let mut msgs = vec![
+        msg(1, new_type_env(1, "binance.forceorder", ts, fo), 0.0),
+        msg(2, new_type_env(2, "binance.book_l20", ts, l20), 0.0),
+    ];
+    // 1 s updates of two markets: Equity changes once (PRE_MARKET -> REGULAR), Commodity never
+    let mut seq = 3;
+    for i in 0..30 {
+        let (st, start) = if i < 12 { ("PRE_MARKET", 1_795_100_000_000_000i64) } else { ("REGULAR", 1_795_110_000_000_000i64) };
+        msgs.push(msg(seq, session_env(seq, ts, "EquityUpdate", st, start), 0.0));
+        seq += 1;
+        msgs.push(msg(seq, session_env(seq, ts, "CommodityUpdate", "NO_TRADING", 1_795_000_000_000_000), 0.0));
+        seq += 1;
+    }
+    msgs.push(msg(seq, env(seq, ts), 0.0));
+    let (code, metrics) = run_with_sessions(&cfg(&[]), msgs, w.clone(), Default::default()).await;
+    let w = w.lock().unwrap();
+    assert_eq!(code, 0);
+    let body = w.bodies.join("");
+    let lines = |p: &str| body.lines().filter(|l| l.starts_with(p)).count();
+    assert_eq!(lines("bn_force_order,symbol=XAUUSDT,side=SELL,order_type=LIMIT,tif=IOC,status=FILLED "), 1);
+    assert_eq!(lines("bn_book_l20,symbol=XAUUSDT "), 1);
+    assert_eq!(lines("bn_trading_session,market=EquityUpdate,session_type=PRE_MARKET "), 1);
+    assert_eq!(lines("bn_trading_session,market=EquityUpdate,session_type=REGULAR "), 1);
+    assert_eq!(lines("bn_trading_session,market=CommodityUpdate,session_type=NO_TRADING "), 1);
+    assert!(body.contains("start_ts=1795100000000000t,end_ts=1795103600000000t,event_ts="), "{}", body);
+    assert!(metrics.contains(r#""session_unchanged":57"#), "{}", metrics);
+    assert!(w.acked.contains(&seq) && w.written.contains(&seq)); // everything acked after the write
+    assert!(w.violations.is_empty(), "{:?}", w.violations);
+
+    // a restart seeded with the stored sessions writes nothing for the same messages
+    let w2: W = Arc::new(Mutex::new(World::default()));
+    let mut seeded = bn_qdb_writer::session::SessionDedupe::default();
+    let rows = serde_json::json!({"dataset": [["EquityUpdate", "REGULAR", 1_795_110_000_000_000i64, 1_795_113_600_000_000i64],
+        ["CommodityUpdate", "NO_TRADING", 1_795_000_000_000_000i64, 1_795_003_600_000_000i64]]});
+    assert_eq!(seeded.seed(&rows).unwrap(), 2);
+    let again = (1..=4).map(|s| msg(s, session_env(s, ts, if s % 2 == 0 { "EquityUpdate" } else { "CommodityUpdate" },
+        if s % 2 == 0 { "REGULAR" } else { "NO_TRADING" }, if s % 2 == 0 { 1_795_110_000_000_000 } else { 1_795_000_000_000_000 }), 0.0)).collect();
+    let (code, metrics) = run_with_sessions(&cfg(&[]), again, w2.clone(), seeded).await;
+    assert_eq!(code, 0);
+    assert!(!w2.lock().unwrap().bodies.join("").contains("bn_trading_session"));
+    assert!(metrics.contains(r#""session_unchanged":4"#), "{}", metrics);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn ctrader_messages_stay_skipped_with_the_switch_off() {
     let w: W = Arc::new(Mutex::new(World::default()));

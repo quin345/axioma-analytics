@@ -6,6 +6,11 @@ pub struct Config {
     pub symbols: Vec<String>,
     pub questdb_http: String,
     pub book_levels: usize,
+    /// BOOK_LEVELS_STORED: 5 (default) = only bn_book_l5 / bn_depth_snapshot, exactly as before;
+    /// 6..20 additionally publishes binance.book_l20 (table bn_book_l20) with the top N levels.
+    pub book_levels_stored: usize,
+    /// BN_TRADING_SESSION: subscribe to the per-host `tradingSession` stream (enable on ONE instance).
+    pub trading_session: bool,
     pub snapshot_interval_s: f64,
     pub stall_s: f64,
     pub fatal_after_s: f64,
@@ -52,6 +57,19 @@ fn pos_float(name: &str, v: Option<String>, default: f64) -> Result<f64, String>
     Ok(x)
 }
 
+/// A 0/1 switch: 1/true/yes/on or 0/false/no/off (case-insensitive); unset or empty = default.
+fn switch(name: &str, v: Option<String>, default: bool) -> Result<bool, String> {
+    let Some(s) = v else { return Ok(default) };
+    match s.trim().to_lowercase().as_str() {
+        "" => Ok(default),
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(format!("{} must be 0 or 1, got {:?}", name, s)),
+    }
+}
+
+pub const MAX_LEVELS_STORED: usize = 20;
+
 fn pos_int(name: &str, v: Option<String>, default: i64) -> Result<i64, String> {
     let x = match v {
         None => default,
@@ -76,6 +94,15 @@ pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
     if !(1..=5).contains(&levels) {
         return Err("BOOK_LEVELS must be 1..5 (bn_book_l5 has 5 fixed levels)".into());
     }
+    // separate from BOOK_LEVELS (the bn_book_l5 depth, unchanged): above 5 adds bn_book_l20
+    let stored = parse_int("BOOK_LEVELS_STORED", &env("BOOK_LEVELS_STORED").unwrap_or_else(|| "5".into()))?;
+    if !(5..=MAX_LEVELS_STORED as i64).contains(&stored) {
+        return Err(format!(
+            "BOOK_LEVELS_STORED must be 5..{} (5 = top 5 only, as before; 6..{} adds bn_book_l20), got {}",
+            MAX_LEVELS_STORED, MAX_LEVELS_STORED, stored
+        ));
+    }
+    let trading_session = switch("BN_TRADING_SESSION", env("BN_TRADING_SESSION"), false)?;
     let sink_raw = env("SINK").unwrap_or_else(|| "questdb".into());
     let mut sink = sink_raw.trim().to_lowercase();
     if sink.is_empty() {
@@ -102,6 +129,8 @@ pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         symbols,
         questdb_http: qdb.trim_end_matches('/').to_string(),
         book_levels: levels as usize,
+        book_levels_stored: stored as usize,
+        trading_session,
         snapshot_interval_s,
         stall_s: 60.0,
         fatal_after_s: 600.0,
@@ -143,6 +172,25 @@ mod tests {
         assert_eq!(c.nats_url, "nats://127.0.0.1:4222");
         assert_eq!((c.bus_buffer_msgs, c.bus_buffer_mb, c.bus_inflight_batches), (300_000, 160, 4));
         assert_eq!(c.src(), "binance-collector@XAUUSDT");
+        assert_eq!((c.book_levels_stored, c.trading_session), (5, false));
+    }
+
+    #[test]
+    fn levels_stored_and_trading_session_switch() {
+        let c = load(&env(&[("SINK", "bus"), ("BOOK_LEVELS_STORED", "20"), ("BN_TRADING_SESSION", "1")])).unwrap();
+        assert_eq!((c.book_levels_stored, c.trading_session, c.book_levels), (20, true, 5));
+        let c = load(&env(&[("SINK", "bus"), ("BOOK_LEVELS_STORED", " 10 "), ("BN_TRADING_SESSION", "")])).unwrap();
+        assert_eq!((c.book_levels_stored, c.trading_session), (10, false));
+        for v in ["0", "false", "OFF", "no"] {
+            assert!(!load(&env(&[("SINK", "bus"), ("BN_TRADING_SESSION", v)])).unwrap().trading_session);
+        }
+        for v in ["true", "On", "YES"] {
+            assert!(load(&env(&[("SINK", "bus"), ("BN_TRADING_SESSION", v)])).unwrap().trading_session);
+        }
+        assert!(load(&env(&[("SINK", "bus"), ("BN_TRADING_SESSION", "2")])).unwrap_err().contains("BN_TRADING_SESSION"));
+        assert!(load(&env(&[("SINK", "bus"), ("BOOK_LEVELS_STORED", "21")])).unwrap_err().contains("5..20"));
+        assert!(load(&env(&[("SINK", "bus"), ("BOOK_LEVELS_STORED", "4")])).unwrap_err().contains("5..20"));
+        assert!(load(&env(&[("SINK", "bus"), ("BOOK_LEVELS_STORED", "x")])).is_err());
     }
 
     #[test]

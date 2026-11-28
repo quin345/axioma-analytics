@@ -96,7 +96,30 @@ def test_ddl_matches_python():
     for env in ENVS[:2]:
         got = dict(map(tuple, json.loads(rust(["ddl"], "", env))))
         want = dict(pyref.load_config.__globals__["ddl_statements"](pyref.load_config(env)))
-        assert len(got) == 9 and all(want[k] == v for k, v in got.items())
+        assert len(got) == 12 and all(want[k] == v for k, v in got.items())
+
+
+# -- bn-collector-only types (binance.forceorder, binance.trading_session, binance.book_l20) -------------
+@pytest.mark.parametrize("env", ENVS, ids=["plain", "prefix-suffix", "qdb-skip"])
+def test_extra_rows_and_request_bodies_match_python(env):
+    raws = pyref.x_cases()
+    text = cases_text(raws)
+    now = ["--now-us", str(pyref.NOW_US)]
+    want, got = norm(python_dump(raws, env)), norm(rust(["dump"] + now, text, env))
+    assert len(got) == len(want)
+    diffs = [(i, a, b) for i, (a, b) in enumerate(zip(got, want)) if a != b]
+    assert not diffs, diffs[:3]
+    assert rust(["batch-dump"] + now, text, env) == python_batch(raws, env)
+
+
+def test_extra_committed_fixtures_are_current():
+    with open(os.path.join(FIX, "extra_parity_cases.jsonl")) as f:
+        raws = pyref.read_cases(f)
+    assert raws == pyref.x_cases()
+    with open(os.path.join(FIX, "extra_parity_expected.txt")) as f:
+        assert f.read() == python_dump(raws, {})
+    with open(os.path.join(FIX, "extra_parity_batch_expected.txt")) as f:
+        assert f.read() == python_batch(raws, {})
 
 
 def test_float_repr_matches_python_repr():
@@ -168,4 +191,4 @@ def test_ct_ddl_matches_python():
     for env in CT_ENVS[:2]:
         got = [tuple(x) for x in json.loads(rust(["ddl"], "", env))]
         want = pyref.load_config.__globals__["ddl_statements"](pyref.load_config(env))
-        assert got == [tuple(x) for x in want] and len(got) == 11
+        assert got == [tuple(x) for x in want] and len(got) == 14
