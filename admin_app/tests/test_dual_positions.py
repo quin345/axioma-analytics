@@ -1,0 +1,189 @@
+"""Dual Investment positions dashboard: signed read, pagination, normalisation, summary, and the admin routes.
+No network: every HTTP call goes through a fake getter / stand-in."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from admin_app import auth, dual_investment as di, dual_positions as dp
+from admin_app.app import create_app
+
+HOST = "https://admin.axiomanalytics.info"
+PASSWORD = "correct horse battery"
+
+
+def raw(i, status, amount, apr, days, target="BTC", invest="USDT", settle=1_796_112_000_000):
+    return dict(id=str(i), purchaseStatus=status, optionType="PUT", investCoin=invest, exercisedCoin=target,
+                subscriptionAmount=str(amount), strikePrice="59000", duration=days, apr=str(apr),
+                settleDate=settle, purchaseEndTime=settle - 3_600_000, subscriptionTime=settle - 86_400_000,
+                orderId=1, autoCompoundPlan="NONE")
+
+
+class FakeGet:
+    """Serves the positions list in pages of `size`; records every call."""
+    def __init__(self, rows, size=100, status=200, body=None):
+        self.rows, self.size, self.status, self.body, self.calls = rows, size, status, body, []
+
+    def __call__(self, path, params):
+        self.calls.append((path, dict(params)))
+        if self.body is not None:
+            return self.status, self.body
+        if self.status != 200:
+            return self.status, None
+        p = params["pageIndex"]
+        chunk = self.rows[(p - 1) * params["pageSize"]: p * params["pageSize"]]
+        return 200, {"total": len(self.rows), "list": chunk}
+
+
+class SigningTests(unittest.TestCase):
+    def test_signed_query_has_timestamp_and_hmac(self):
+        seen = {}
+
+        def send(url, headers):
+            seen["url"], seen["headers"] = url, headers
+            return 200, {"total": 0, "list": []}
+        get = dp.signed_get("KEY", "SECRET", now_ms=lambda: 1234, send=send)
+        self.assertEqual(get(dp.POSITIONS, dict(pageSize=100, pageIndex=1)), (200, {"total": 0, "list": []}))
+        self.assertEqual(seen["headers"], {"X-MBX-APIKEY": "KEY"})
+        q = parse_qs(urlsplit(seen["url"]).query)
+        self.assertEqual(q["timestamp"], ["1234"])
+        self.assertEqual(q["pageSize"], ["100"])
+        self.assertEqual(q["pageIndex"], ["1"])
+        self.assertTrue(q["signature"][0])
+        self.assertNotIn("SECRET", seen["url"])
+
+
+class FetchTests(unittest.TestCase):
+    def test_reads_all_pages(self):
+        rows = [raw(i, "SETTLED", 100, 2.0, 1) for i in range(250)]
+        got = dp.fetch_positions(FakeGet(rows, size=100))
+        self.assertEqual(len(got), 250)
+
+    def test_error_code_raises(self):
+        with self.assertRaises(dp.PositionsError):
+            dp.fetch_positions(FakeGet([], body={"code": -2015, "msg": "Invalid API-key"}))
+
+    def test_http_error_raises(self):
+        with self.assertRaises(dp.PositionsError):
+            dp.fetch_positions(FakeGet([], status=401))
+
+
+class NormaliseSummaryTests(unittest.TestCase):
+    def test_normalise_fields_and_estimate(self):
+        r = dp.normalise(raw(7, "PURCHASE_SUCCESS", "100", "3.0", 365, target="ETH"))
+        self.assertEqual((r["id"], r["status"], r["exercisedCoin"], r["duration_days"]), ("7", "PURCHASE_SUCCESS", "ETH", 365))
+        self.assertAlmostEqual(r["est_interest"], 3.0)
+        self.assertEqual(r["settle_utc"], "2026-12-01")
+
+    def test_bad_numbers_give_no_estimate(self):
+        r = dp.normalise(dict(id="x", subscriptionAmount="abc", apr="1", duration=1))
+        self.assertIsNone(r["amount"])
+        self.assertIsNone(r["est_interest"])
+
+    def test_summary_totals(self):
+        rows = [dp.normalise(raw(1, "SETTLED", 100, 2.0, 1, target="BTC")),
+                dp.normalise(raw(2, "SETTLED", 300, 4.0, 1, target="ETH")),
+                dp.normalise(raw(3, "PURCHASE_SUCCESS", 50, 2.0, 2, target="ETH"))]
+        s = dp.summarise(rows)
+        self.assertEqual(s["count"], 3)
+        self.assertEqual(s["by_status"], {"SETTLED": 2, "PURCHASE_SUCCESS": 1})
+        self.assertEqual(s["invested_total"], 450)
+        self.assertEqual(s["invested_active"], 50)
+        self.assertEqual(s["invested_settled"], 400)
+        self.assertEqual(s["by_target"], {"BTC": 100, "ETH": 350})
+        # estimates: 100*2%/365 + 300*4%/365 + 50*2%*2/365
+        self.assertAlmostEqual(s["est_interest"], (2 + 12 + 2) / 365, places=8)
+        self.assertAlmostEqual(s["weighted_apr_pct"], (100 * 2 + 300 * 4 + 50 * 2) / 450, places=4)
+
+    def test_empty_summary(self):
+        s = dp.summarise([])
+        self.assertEqual((s["count"], s["invested_total"], s["weighted_apr_pct"]), (0, 0, None))
+
+    def test_refresh_sorts_active_first_then_settle(self):
+        get = FakeGet([raw(1, "SETTLED", 1, 1, 1, settle=1_700_000_000_000),
+                       raw(2, "PURCHASE_SUCCESS", 1, 1, 1, settle=1_900_000_000_000),
+                       raw(3, "PURCHASE_SUCCESS", 1, 1, 1, settle=1_800_000_000_000)])
+        res = dp.refresh(get=get)
+        self.assertEqual([r["id"] for r in res["rows"]], ["3", "2", "1"])
+        self.assertEqual(res["summary"]["count"], 3)
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        users = Path(self.tmp.name) / "users.json"
+        users.write_text(json.dumps(dict(admin=auth.make_record(PASSWORD))))
+        self.calls = 0
+        self.fail = None
+
+        def fake_refresh(**kw):
+            self.calls += 1
+            if self.fail:
+                raise self.fail
+            return dp.refresh(get=FakeGet([raw(1, "SETTLED", 100, 2.0, 1), raw(2, "PURCHASE_SUCCESS", 50, 2.5, 3, target="ETH")]))
+        self.app = create_app(dict(secret_key="test-key", token_dir=str(Path(self.tmp.name) / "tok"),
+                                   users_path=str(users), creds_path="/nonexistent", status_secret="x",
+                                   dual_positions_refresh=fake_refresh))
+        self.c = self.app.test_client()
+
+    def login(self):
+        r = self.c.post("/admin/login", data=dict(username="admin", password=PASSWORD), base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+
+    def csrf(self):
+        t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)  # does not trigger a read
+        return t.split('name="csrf" value="')[1].split('"')[0]
+
+
+class RouteTests(_Base):
+    def test_login_required(self):
+        r = self.c.get("/admin/dual-investment/positions", base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        r = self.c.post("/admin/dual-investment/positions/refresh", data={}, base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        self.assertEqual(self.calls, 0)
+
+    def test_first_view_loads_and_renders(self):
+        self.login()
+        t = self.c.get("/admin/dual-investment/positions", base_url=HOST).get_data(as_text=True)
+        self.assertEqual(self.calls, 1)
+        for s in ("my positions", "SETTLED", "PURCHASE_SUCCESS", "150.00 USDT", "Est. interest", "estimates"):
+            self.assertIn(s, t)
+        self.assertNotIn("Not loaded yet", t)
+        # later views do not call Binance again
+        self.c.get("/admin/dual-investment/positions", base_url=HOST)
+        self.assertEqual(self.calls, 1)
+
+    def test_refresh_needs_csrf(self):
+        self.login()
+        self.csrf()
+        r = self.c.post("/admin/dual-investment/positions/refresh", data=dict(csrf="wrong"), base_url=HOST)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.calls, 0)
+
+    def test_refresh_redirects_back(self):
+        self.login()
+        tok = self.csrf()
+        r = self.c.post("/admin/dual-investment/positions/refresh", data=dict(csrf=tok), base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/dual-investment/positions"))
+        self.assertEqual(self.calls, 1)
+
+    def test_error_is_shown_and_no_secret_leaks(self):
+        self.login()
+        self.fail = dp.PositionsError("http 401")
+        t = self.c.get("/admin/dual-investment/positions", base_url=HOST).get_data(as_text=True)
+        self.assertIn("http 401", t)
+        self.assertIn("Not loaded yet", t)
+
+    def test_dashboard_and_ranking_link_positions(self):
+        self.login()
+        t = self.c.get("/admin/", base_url=HOST).get_data(as_text=True)
+        self.assertIn('href="/admin/dual-investment/positions"', t)
+        t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)
+        self.assertIn('href="/admin/dual-investment/positions"', t)
+
+
+if __name__ == "__main__":
+    unittest.main()

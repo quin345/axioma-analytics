@@ -125,4 +125,4 @@ Tenor (days) <select name="tenor"><option value="">any</option>{% for t in v.ten
 <td>{{ r.strikePrice }}</td><td>{{ "%.2f"|format(r.apr_pct) }}</td><td>{{ r.duration_days }}</td><td>{{ r.settle_utc }}</td>
 <td>{{ r.minAmount }}</td><td>{{ r.maxAmount }}</td><td>{{ r.purchaseEnd_utc }}</td><td>{{ r.id }}</td></tr>{% endfor %}</table>
 {% if not v.shown %}<p>No listings.</p>{% endif %}{% endif %}
-<p><a href="/admin/">Dashboard</a></p>""")
+<p><a href="/admin/dual-investment/positions">My Dual Investment positions</a> | <a href="/admin/">Dashboard</a></p>""")
