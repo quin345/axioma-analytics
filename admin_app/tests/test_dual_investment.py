@@ -57,21 +57,35 @@ class LogicTests(unittest.TestCase):
                          {("CALL", "BTC", "USDT"), ("CALL", "USDT", "BTC"),
                           ("PUT", "BTC", "USDT"), ("PUT", "USDT", "BTC")})
 
-    def test_single_batch_no_pagination(self):
+    def test_pagination_250_listings_over_3_pages(self):
         key = ("PUT", "BTC", "USDT")
         g = Fake({key: [item(i, 0.1) for i in range(250)]})
-        got, cut = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
-        self.assertEqual((len(got), cut), (100, True))
-        self.assertEqual([(c[1]["pageIndex"], c[1]["pageSize"]) for c in g.calls], [(1, 100)])
+        got = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
+        self.assertEqual(len(got), 250)
+        self.assertEqual([(c[1]["pageIndex"], c[1]["pageSize"]) for c in g.calls], [(1, 100), (2, 100), (3, 100)])
 
-    def test_exactly_100_is_not_truncated(self):
+    def test_short_page_stops_after_one_request(self):
+        g = Fake({("PUT", "BTC", "USDT"): [item(i, 0.1) for i in range(40)]})
+        got = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
+        self.assertEqual((len(got), len(g.calls)), (40, 1))
+
+    def test_exactly_100_stops_at_total(self):
         g = Fake({("PUT", "BTC", "USDT"): [item(i, 0.1) for i in range(100)]})
-        _, cut = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
-        self.assertFalse(cut)
+        got = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
+        self.assertEqual((len(got), len(g.calls)), (100, 1))
+
+    def test_budget_stops_between_pages(self):
+        import itertools
+        key = ("PUT", "BTC", "USDT")
+        g = Fake({key: [item(i, 0.1) for i in range(250)]})
+        ticks = itertools.chain([0, 0, 0], itertools.repeat(100))  # t0, pair check, page 1 check; gone before page 2
+        res = di.refresh(["USDT"], budget_s=60, get=g, clock=lambda: next(ticks), workers=1, types=["PUT"], invest=["USDT"])
+        self.assertTrue(res["partial"])
+        self.assertEqual(len(self.product_calls(g)), 1)
+        self.assertEqual(res["pairs_done"], 0)
 
     def test_empty_list_is_normal(self):
-        self.assertEqual(di.fetch_listings(dict(optionType="CALL", exercisedCoin="A", investCoin="B"), Fake()),
-                         ([], False))
+        self.assertEqual(di.fetch_listings(dict(optionType="CALL", exercisedCoin="A", investCoin="B"), Fake()), [])
 
     def product_calls(self, g):
         return [c[1] for c in g.calls if c[1]]
@@ -80,7 +94,7 @@ class LogicTests(unittest.TestCase):
         g = Fake()
         res = di.refresh(["USDT", "BTC"], get=g)
         self.assertEqual(len(self.product_calls(g)), 8)  # 2 pairs x 2 types x 2 orientations, one page each
-        self.assertTrue(all(c["pageIndex"] == 1 and c["pageSize"] == 100 for c in self.product_calls(g)))
+        self.assertTrue(all(c["pageIndex"] == 1 and c["pageSize"] == 100 for c in self.product_calls(g)))  # empty lists: one page each
         self.assertEqual(res["pairs_total"], 2)
 
     def roles(self, g):
@@ -110,12 +124,12 @@ class LogicTests(unittest.TestCase):
         di.refresh(["USDT"], get=g, types=["CALL", "PUT"], target=["USDT"])
         self.assertEqual(self.roles(g), [("CALL", "USDT", "BTC"), ("PUT", "USDT", "BTC")])
 
-    def test_truncated_pairs_counted(self):
+    def test_refresh_ranks_every_page(self):
         g = Fake({("PUT", "BTC", "USDT"): [item(i, 0.1) for i in range(150)],
                   ("CALL", "BTC", "USDT"): [item(1000 + i, 0.1) for i in range(5)]})
         res = di.refresh(["USDT"], get=g)
-        self.assertEqual(res["truncated_pairs"], 1)
-        self.assertEqual(len(res["rows"]), 105)
+        self.assertEqual(len(res["rows"]), 155)
+        self.assertNotIn("truncated_pairs", res)
 
     def test_rank_filter_sort_tiebreak_dedup(self):
         rows, excl = di.rank([item(1, 0.10, settle=3_000_000_000_000), item(2, 0.30), item(3, 0.10, settle=2_000_000_000_000),
@@ -294,29 +308,45 @@ class FilterTests(_Base):
         import re
         return re.findall(r"<td>(F\d\d)</td></tr>", t)
 
-    def test_default_shows_all_up_to_cap(self):
-        self.fill()
-        t = self.page()
-        self.assertEqual(len(self.ids(t)), 15)
-        self.assertIn("15 of 15 listings match; showing top 15 of 15 matching", t)
-        self.assertNotIn("Show all", t)
-
-    def test_cap_100(self):
-        FAKE_RESULT["rows"], old = di.rank([item(f"G{i:03d}", 1 + i / 1000) for i in range(130)])[0], FAKE_RESULT["rows"]
+    def many(self, n=130):
+        FAKE_RESULT["rows"], old = di.rank([item(f"G{i:03d}", 1 + i / 1000) for i in range(n)])[0], FAKE_RESULT["rows"]
         self.addCleanup(lambda: FAKE_RESULT.__setitem__("rows", old))
         self.c.post("/admin/dual-investment/refresh", data=dict(csrf=self.csrf()), base_url=HOST)
+
+    def test_default_top10_and_top100(self):
+        self.many()
         t = self.page()
+        self.assertEqual(len(re.findall(r"<td>(G\d{3})</td></tr>", t)), 10)
+        self.assertIn("130 of 130 listings match; showing top 10 of 130 matching", t)
+        self.assertIn("Show top 100", t)
+        self.assertNotIn("Show all", t)
+        t = self.page("?show=top100&invest=USDT&optionType=PUT")
         self.assertEqual(len(re.findall(r"<td>(G\d{3})</td></tr>", t)), 100)
         self.assertIn("showing top 100 of 130 matching", t)
         self.assertIn("<tr><td>100</td>", t)
         self.assertNotIn("<tr><td>101</td>", t)
+        self.assertIn("Show top 10", t)
+        self.assertIn('href="/admin/dual-investment?optionType=PUT&amp;invest=USDT&amp;show=top10"', t)
+        t = self.page("?invest=USDT")
+        self.assertIn('href="/admin/dual-investment?invest=USDT&amp;show=top100"', t)
+
+    def test_show_other_values_mean_top10(self):
+        self.many()
+        for qs in ("?show=all", "?show=TOP100", "?show=", "?show=top1000"):
+            self.assertEqual(len(re.findall(r"<td>(G\d{3})</td></tr>", self.page(qs))), 10, qs)
+
+    def test_refresh_redirect_keeps_show(self):
+        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf(), show="top100"))
+        self.assertIn("show=top100", r.headers["Location"])
+        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf()))
+        self.assertNotIn("show", r.headers["Location"])
 
     def test_refresh_posts_filters_and_page_shows_fetched_for(self):
         self.fill()
         self.c.post("/admin/dual-investment/refresh", base_url=HOST,
                     data=dict(csrf=self.csrf(), optionType="PUT", invest="usdt", tenor="3", minapr="12.5"))
         self.assertEqual(self.kw, dict(types=["PUT"], invest=["USDT"], target=[]))
-        t = self.page()
+        t = self.page("?show=top100")
         self.assertIn("fetched for: type=PUT, invest=USDT, target=any", t)
         self.assertIn("tenor=3", t)
         r = self.c.post("/admin/dual-investment/refresh", base_url=HOST,
@@ -327,12 +357,6 @@ class FilterTests(_Base):
         self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf()))
         self.assertEqual(self.kw, dict(types=[], invest=[], target=[]))
         self.assertIn("fetched for: type=any, invest=any, target=any", self.page())
-
-    def test_truncated_note(self):
-        FAKE_RESULT["truncated_pairs"] = 3
-        self.addCleanup(lambda: FAKE_RESULT.pop("truncated_pairs"))
-        self.fill()
-        self.assertIn("3 requests had more listings than the 100 fetched", self.page())
 
     def test_filters(self):
         self.fill()

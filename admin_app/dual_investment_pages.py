@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from urllib.parse import urlencode
 
-from admin_app.dual_investment import MAX_ROWS_SHOWN
+from admin_app.dual_investment import SHOW_TOP, SHOW_TOP_MAX
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin - dual investment</title>
 <body style="font-family:sans-serif;max-width:96rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
@@ -27,7 +28,7 @@ def _multi(args, name, ok) -> list[str]:
 def parse_filters(args) -> dict:
     """Query params -> filters; anything unknown or invalid is ignored (never raises). Accepted: optionType
     (repeatable, CALL|PUT), invest (repeatable, investCoin), target (repeatable, exercisedCoin), minapr (>= 0,
-    percent), tenor (days, integer). The old single `coin` param is dropped."""
+    percent), tenor (days, integer), show (top100; anything else means top 10). The old single `coin` param is dropped."""
     try:
         minapr = float(args.get("minapr") or "")
         minapr = minapr if math.isfinite(minapr) and minapr >= 0 else None
@@ -39,7 +40,7 @@ def parse_filters(args) -> dict:
         tenor = None
     return dict(optionType=_multi(args, "optionType", lambda v: v in ("CALL", "PUT")),
                 invest=_multi(args, "invest", COIN_RE.match), target=_multi(args, "target", COIN_RE.match),
-                minapr=minapr, tenor=tenor)
+                minapr=minapr, tenor=tenor, show="top100" if args.get("show") == "top100" else "top10")
 
 
 def choices(res: dict | None) -> tuple[list[str], list[str]]:
@@ -72,8 +73,14 @@ def view(res: dict | None, f: dict) -> dict:
              and (f["minapr"] is None or r["apr_pct"] >= f["minapr"])
              and (f["tenor"] is None or r["duration_days"] == f["tenor"])]
 
-    return dict(f=f, invest_choices=inv_choices, target_choices=tgt_choices, tenors=tenors, total=len(rows), n_match=len(match), shown=match[:MAX_ROWS_SHOWN],
-                cap=MAX_ROWS_SHOWN)
+    q = {k: f[k] for k in ("optionType", "invest", "target", "minapr", "tenor") if f[k] not in ([], "", None)}
+
+    def link(show):
+        return "/admin/dual-investment?" + urlencode(dict(q, show=show), doseq=True)
+    cap = SHOW_TOP_MAX if f["show"] == "top100" else SHOW_TOP
+    return dict(f=f, invest_choices=inv_choices, target_choices=tgt_choices, tenors=tenors, total=len(rows),
+                n_match=len(match), shown=match[:cap], link_top100=link("top100"), link_top10=link("top10"),
+                top100=SHOW_TOP_MAX)
 
 
 PAGE_HTML = _page("""<h1>Binance Dual Investment - APR ranking</h1>
@@ -84,6 +91,7 @@ subscribed or ordered here.</p>
 {% for o in v.f.optionType %}<input type="hidden" name="optionType" value="{{ o }}">{% endfor %}
 {% for c in v.f.invest %}<input type="hidden" name="invest" value="{{ c }}">{% endfor %}
 {% for c in v.f.target %}<input type="hidden" name="target" value="{{ c }}">{% endfor %}
+<input type="hidden" name="show" value="{{ v.f.show }}">
 <input type="hidden" name="tenor" value="{{ v.f.tenor if v.f.tenor is not none else '' }}">
 <input type="hidden" name="minapr" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
 <button>Refresh</button></form>
@@ -101,11 +109,10 @@ Target coin <select name="target" multiple size="8">{% for c in v.target_choices
 <small>(none selected = any; Ctrl-click for several)</small>
 Min APR % <input name="minapr" size="6" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
 Tenor (days) <select name="tenor"><option value="">any</option>{% for t in v.tenors %}<option value="{{ t }}"{% if v.f.tenor == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
-<button>Apply</button> <a href="/admin/dual-investment">Clear</a></form>
-<p>{{ v.n_match }} of {{ v.total }} listings match; showing top {{ v.shown|length }} of {{ v.n_match }} matching (cap {{ v.cap }}).
+<input type="hidden" name="show" value="{{ v.f.show }}"><button>Apply</button> <a href="/admin/dual-investment">Clear</a></form>
+<p>{{ v.n_match }} of {{ v.total }} listings match; showing top {{ v.shown|length }} of {{ v.n_match }} matching
+{% if v.f.show == "top10" %}- <a href="{{ v.link_top100 }}">Show top {{ v.top100 }}</a>{% else %}- <a href="{{ v.link_top10 }}">Show top 10</a>{% endif %}.
 <br><small>Rank # is the position in the full ranking, not re-numbered after filtering.</small></p>
-{% if res.truncated_pairs %}<p><b>Note:</b> {{ res.truncated_pairs }} requests had more listings than the 100 fetched (one batch per request, no
-pagination, the API order is not by APR), so some higher-APR listings may be missing.</p>{% endif %}
 <table border="1" cellpadding="4"><tr><th>#</th><th>Type</th><th>Invest</th><th>Target</th><th>Strike</th><th>APR %</th>
 <th>Days</th><th>Settle UTC</th><th>Min</th><th>Max</th><th>Purchase end UTC</th><th>Id</th></tr>
 {% for r in v.shown %}<tr><td>{{ r.rank }}</td><td>{{ r.optionType }}</td><td>{{ r.investCoin }}</td><td>{{ r.exercisedCoin }}</td>

@@ -2,7 +2,7 @@
 
 GET /sapi/v1/dci/product/list (weight 1) is queried for every spot pair of the universe, both option types and both
 coin orientations (the spec reads exercisedCoin / investCoin per product type, so both orientations are asked instead of
-guessing). Listings are deduplicated by id; only canPurchase listings are ranked, by apr descending, ties by settleDate
+guessing). Every page of a query is read (pageSize 100, pageIndex 1, 2, ... until a short page or `total`). Listings are deduplicated by id; only canPurchase listings are ranked, by apr descending, ties by settleDate
 ascending.
 
 APR unit: assumed to be a decimal fraction (0.12 = 12 %) and shown as a percent (apr * 100, 2 decimals). It could not
@@ -36,7 +36,9 @@ DEFAULT_BUDGET_S = 60.0
 WORKERS = 4
 PAGE_SIZE = 100
 REQUEST_TIMEOUT_S = 10
-MAX_ROWS_SHOWN = 100  # the admin page shows at most this many listings
+MAX_PAGES = 100  # safety bound per query (100 x 100 listings)
+SHOW_TOP = 10  # default rows on the admin page
+SHOW_TOP_MAX = 100  # rows with show=top100
 ENV_FILE = "/root/axioma-analytics/.env"  # read-only fallback; only the two names below are parsed
 KEY_VAR, SECRET_VAR = "BINANCE_API_KEY", "BINANCE_API_SECRET"
 
@@ -95,6 +97,10 @@ class RateLimited(Exception):
     """HTTP 429 or 418: stop the run early."""
 
 
+class BudgetExhausted(Exception):
+    """The time budget ran out between two pages of one query."""
+
+
 def http_get(url: str, params: dict | None = None):
     """Default getter: returns (status_code, parsed JSON or None)."""
     r = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_S)
@@ -126,20 +132,27 @@ def queries_for(pair: tuple[str, str], types=(), invest=(), target=()) -> list[d
             if (not invest or i in invest) and (not target or e in target)]
 
 
-def fetch_listings(query: dict, get=http_get, base_url: str = BASE) -> tuple[list[dict], bool]:
-    """One batch only (pageSize 100, pageIndex 1; no pagination). Returns (listings, truncated) where truncated is
-    True when the response `total` is larger than the listings returned (the API's own order is not by APR, so a
-    higher-APR listing may be hidden). Raises RateLimited on 429/418 and RuntimeError on any other failed request."""
-    status, body = get(base_url + PRODUCT_LIST, dict(query, pageSize=PAGE_SIZE, pageIndex=1))
-    if status in (429, 418):
-        raise RateLimited(status)
-    if status != 200 or not isinstance(body, dict):
-        raise RuntimeError(f"http {status}")
-    code = body.get("code")
-    if isinstance(code, (int, float)) and code < 0:
-        raise RuntimeError(f"code {code}: {body.get('msg')}")
-    items = body.get("list") or []
-    return items, int(body.get("total") or 0) > len(items)
+def fetch_listings(query: dict, get=http_get, base_url: str = BASE, stop=lambda: False) -> list[dict]:
+    """All listings of one query: pageSize 100, pageIndex 1, 2, ... until a page is shorter than 100, empty, or the
+    collected count reaches the response `total`. `stop()` is checked before every page (raises BudgetExhausted).
+    Raises RateLimited on 429/418 and RuntimeError on any other failed request."""
+    got: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        if stop():
+            raise BudgetExhausted()
+        status, body = get(base_url + PRODUCT_LIST, dict(query, pageSize=PAGE_SIZE, pageIndex=page))
+        if status in (429, 418):
+            raise RateLimited(status)
+        if status != 200 or not isinstance(body, dict):
+            raise RuntimeError(f"http {status}")
+        code = body.get("code")
+        if isinstance(code, (int, float)) and code < 0:
+            raise RuntimeError(f"code {code}: {body.get('msg')}")
+        items = body.get("list") or []
+        got.extend(items)
+        if len(items) < PAGE_SIZE or len(got) >= int(body.get("total") or 0):
+            break
+    return got
 
 
 def _utc(ms, fmt="%Y-%m-%d %H:%M") -> str:
@@ -178,17 +191,16 @@ def rank(listings: list[dict]) -> tuple[list[dict], int]:
 
 def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None, clock=time.monotonic,
             base_url: str = BASE, workers: int = WORKERS, types=(), invest=(), target=()) -> dict:
-    """One refresh, one request per (pair, type, orientation) that can match the selections `types` (CALL|PUT),
+    """One refresh: every page of one query per (pair, type, orientation) that can match the selections `types` (CALL|PUT),
     `invest` (investCoin) and `target` (exercisedCoin); an empty selection allows all. pairs_total counts the pairs
     with at least one such request. Returns generated_utc, universe_coins (every coin of the universe),
-    partial, pairs_total, pairs_done, failures, truncated_pairs (requests whose total exceeded the batch of 100),
-    excluded_not_purchasable and the ranked rows."""
+    partial, pairs_total, pairs_done, failures, excluded_not_purchasable and the ranked rows."""
     if get is None:
         get = signed_getter(*load_credentials())  # raises CredentialsError before any request
     t0 = clock()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     result = dict(generated_utc=now, partial=False, pairs_total=0, pairs_done=0, failures=0,
-                  excluded_not_purchasable=0, truncated_pairs=0, universe_coins=[], listings_total=0, failure_messages={}, rows=[])
+                  excluded_not_purchasable=0, universe_coins=[], listings_total=0, failure_messages={}, rows=[])
     status, info = get(base_url + EXCHANGE_INFO, None)
     if status != 200 or not isinstance(info, dict):
         result.update(partial=True, failures=1)
@@ -199,7 +211,7 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
     result["pairs_total"] = len(pairs)
     stop = threading.Event()
     lock = threading.Lock()
-    out = dict(done=0, failures=0, truncated=0, listings=[], msgs=Counter())
+    out = dict(done=0, failures=0, listings=[], msgs=Counter())
 
     def out_of_time() -> bool:
         if stop.is_set() or clock() - t0 >= budget_s:
@@ -207,15 +219,13 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
         return stop.is_set()
 
     def work(pair):
-        found, fails, trunc = [], 0, 0
+        found, fails = [], 0
         for q in queries_for(pair, types, invest, target):
             if out_of_time():
                 return  # pair left unfinished: not counted as done
             try:
-                items, cut = fetch_listings(q, get, base_url)
-                found.extend(items)
-                trunc += cut
-            except RateLimited:
+                found.extend(fetch_listings(q, get, base_url, out_of_time))
+            except (RateLimited, BudgetExhausted):
                 stop.set()
                 return
             except Exception as e:
@@ -225,14 +235,13 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
         with lock:
             out["done"] += 1
             out["failures"] += fails
-            out["truncated"] += trunc
             out["listings"].extend(found)
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(work, pairs))
     rows, excluded = rank(out["listings"])
     result.update(partial=stop.is_set() or out["done"] < len(pairs), pairs_done=out["done"],
-                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows, truncated_pairs=out["truncated"],
+                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows,
                   listings_total=len({x.get("id") for x in out["listings"]}),
                   failure_messages=dict(out["msgs"].most_common(5)))
     return result
