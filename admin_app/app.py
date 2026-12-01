@@ -773,7 +773,8 @@ def create_app(config: dict | None = None) -> Flask:
     @app.get("/admin/dual-investment")
     @login_required
     def dual_investment_page():
-        return render_template_string(dual_investment_pages.PAGE_HTML, res=dual_cache["res"], csrf=csrf_token())
+        return render_template_string(dual_investment_pages.PAGE_HTML, res=dual_cache["res"], csrf=csrf_token(),
+                                      v=dual_investment_pages.view(dual_cache["res"], dual_investment_pages.parse_filters(request.args)))
 
     @app.post("/admin/dual-investment/refresh")
     @login_required

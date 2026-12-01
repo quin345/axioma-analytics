@@ -151,7 +151,7 @@ FAKE_RESULT = dict(generated_utc="2026-12-01 10:00:00", partial=True, pairs_tota
                    rows=di.rank([item("AAA111", 0.4321)])[0])
 
 
-class RouteTests(unittest.TestCase):
+class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -175,6 +175,9 @@ class RouteTests(unittest.TestCase):
         t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)
         return t.split('name="csrf" value="')[1].split('"')[0]
 
+
+
+class RouteTests(_Base):
     def test_login_required(self):
         r = self.c.get("/admin/dual-investment", base_url=HOST)
         self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
@@ -212,6 +215,79 @@ class RouteTests(unittest.TestCase):
         self.login()
         t = self.c.get("/admin/", base_url=HOST).get_data(as_text=True)
         self.assertIn('href="/admin/dual-investment"', t)
+
+
+class FilterTests(_Base):
+    def setUp(self):
+        super().setUp()
+        raw = []
+        for i in range(15):  # ids F00..F14, apr 0.50 down to 0.36, alternating type, days 1/3/7
+            x = item(f"F{i:02d}", 0.50 - i * 0.01)
+            x.update(optionType="CALL" if i % 2 == 0 else "PUT", duration=(1, 3, 7)[i % 3],
+                     investCoin="USDT" if i < 12 else "ETH", exercisedCoin="BTC" if i < 12 else "SOL")
+            raw.append(x)
+        rows, ex = di.rank(raw)
+        self.res = dict(FAKE_RESULT, rows=rows)
+        self.login()
+
+    def page(self, qs=""):
+        return self.c.get("/admin/dual-investment" + qs, base_url=HOST).get_data(as_text=True)
+
+    def fill(self):
+        # the route's fake refresh returns FAKE_RESULT; swap its rows in place
+        FAKE_RESULT["rows"], self._old = self.res["rows"], FAKE_RESULT["rows"]
+        self.addCleanup(lambda: FAKE_RESULT.__setitem__("rows", self._old))
+        self.c.post("/admin/dual-investment/refresh", data=dict(csrf=self.csrf()), base_url=HOST)
+
+    def ids(self, t):
+        import re
+        return re.findall(r"<td>(F\d\d)</td></tr>", t)
+
+    def test_default_top10_and_toggle(self):
+        self.fill()
+        t = self.page()
+        self.assertEqual(len(self.ids(t)), 10)
+        self.assertIn("15 of 15 listings match", t)
+        self.assertIn("Show all 15", t)
+        self.assertEqual(len(self.ids(self.page("?show=all"))), 15)
+        self.assertIn("Show top 10", self.page("?show=all"))
+
+    def test_filters_and_persistence_in_toggle(self):
+        self.fill()
+        t = self.page("?optionType=CALL")
+        self.assertIn("8 of 15 listings match", t)
+        t = self.page("?coin=SOL&show=all")
+        self.assertEqual(self.ids(t), ["F12", "F13", "F14"])
+        self.assertIn("F12</td>", t)
+        t = self.page("?minapr=45")
+        self.assertIn("6 of 15 listings match", t)
+        t = self.page("?tenor=3&show=all")
+        self.assertEqual(len(self.ids(t)), 5)
+        t = self.page("?optionType=PUT&minapr=40&tenor=7")
+        self.assertIn("optionType=PUT", t)
+        self.assertIn("minapr=40.0", t.split("Show all")[0].rsplit("href=", 1)[1])
+        self.assertIn("tenor=7", t.split("Show all")[0].rsplit("href=", 1)[1])
+        self.assertIn("<option selected>PUT</option>", t)
+        self.assertIn('<option value="7" selected>7</option>', t)
+
+    def test_rank_is_full_ranking_rank(self):
+        self.fill()
+        t = self.page("?coin=SOL&show=all")
+        self.assertIn("<tr><td>13</td>", t)
+
+    def test_bad_params_fall_back(self):
+        self.fill()
+        for qs in ("?optionType=XX&coin=NOPE&minapr=abc&tenor=zz&show=bogus", "?minapr=-5", "?minapr=nan",
+                   "?tenor=999", "?minapr=", "?coin=%00"):
+            r = self.c.get("/admin/dual-investment" + qs, base_url=HOST)
+            self.assertEqual(r.status_code, 200, qs)
+            self.assertIn("15 of 15 listings match", r.get_data(as_text=True), qs)
+
+    def test_requires_login_with_params(self):
+        self.c.get("/admin/logout", base_url=HOST)
+        c2 = self.app.test_client()
+        r = c2.get("/admin/dual-investment?show=all&coin=BTC", base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
 
 
 if __name__ == "__main__":

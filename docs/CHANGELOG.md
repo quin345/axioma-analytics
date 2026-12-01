@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment page: filters and top 10 / all (branch `feat/dual-investment-apr`, not merged)
+- `GET /admin/dual-investment` filters the cached result server-side; query params `optionType` (CALL|PUT), `coin` (investCoin or exercisedCoin), `minapr` (percent, >= 0), `tenor` (duration days), `show` (`top10` default | `all`). Invalid or unknown values fall back to the default, never an error. Plain GET form with Apply and Clear; "N of M listings match" above the table; Show all / Show top 10 link keeps the filters. Rank # stays the position in the full ranking (not re-numbered after filtering), stated on the page. Refresh is still the only POST (CSRF).
+- The APR unit is confirmed by the owner as a decimal fraction shown as percent (live sweep: 862 pairs, 0 failures, 8348 purchasable listings).
+- Tests: `admin_app/tests/test_dual_investment.py` (24, no network); full `admin_app/tests` run before commit.
+
 ### Binance Dual Investment APR ranking (branch `feat/dual-investment-apr`, not merged, not deployed)
 - New `admin_app/dual_investment.py` (+ CLI `python -m admin_app.dual_investment [--quotes] [--budget] [--top] [--json]`) and admin page `/admin/dual-investment` (`admin_app/dual_investment_pages.py`, linked from the dashboard). The page shows the last in-process cached result; the Refresh button (POST `/admin/dual-investment/refresh`, login + CSRF, then redirect) runs one refresh synchronously. Read-only toward Binance: only the public `GET /sapi/v1/dci/product/list`; no subscribe, no orders, no signed endpoints.
 - Pair universe: spot `exchangeInfo` symbols with status TRADING and quote asset in a configurable set (default USDT, USDC, FDUSD, BTC, ETH, BNB). Per pair 4 queries (CALL and PUT, each with both coin orientations, since the spec reads exercisedCoin / investCoin per product type), pageSize 100 until `total` or an empty page; 4 worker threads.
