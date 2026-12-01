@@ -3,10 +3,11 @@
 Reads every position (pageSize 100, pageIndex 1, 2, ... until a short page or `total`), normalises it, and summarises
 it for the admin dashboard. Nothing here subscribes, settles or transfers.
 
-Units: `apr` in the positions endpoint is taken as an annual percentage (2.589 = 2.589 % p.a.). That is an assumption
-from the magnitudes seen on this account; it is not confirmed against a settled payout. The interest figures derived
-from it are therefore labelled as estimates. The positions list does not carry the settlement outcome (exercised or
-returned in USDT, actual payout), so the dashboard does not claim one.
+Units: `apr` in the positions endpoint is a decimal fraction (2.2074 = 220.74 % p.a.), shown as apr x 100. Checked
+against a settled position: 114 USDT at 220.74 % for 1 day gives 0.689 USDT, and the settled amount was 114.684 USDT.
+
+Settled positions carry `isExercised` (True: the target coin was delivered; False: returned in the invest coin),
+`settlePrice`, `settleAsset` and `settleAmount`. Active positions carry none of these.
 
 Credentials come from dual_investment.load_credentials() (environment or the main checkout's .env) and are never logged."""
 from __future__ import annotations
@@ -79,16 +80,25 @@ def fetch_positions(get) -> list[dict]:
 
 
 def normalise(raw: dict) -> dict:
-    """One dashboard row from one raw position. Interest is an estimate: amount x APR x days / 365."""
+    """One dashboard row from one raw position. Estimate: amount x APR x days / 365 (APR as a decimal).
+    Realised interest (settled, not exercised, settled in the invest coin) = settle amount - subscribed amount."""
     amount = _num(raw.get("subscriptionAmount"))
     apr = _num(raw.get("apr"))
+    apr_pct = apr * 100 if apr is not None else None
     days = raw.get("duration")
-    est = amount * apr / 100 * days / 365 if None not in (amount, apr) and isinstance(days, int) else None
+    est = amount * apr * days / 365 if None not in (amount, apr) and isinstance(days, int) else None
+    exercised = raw.get("isExercised")
+    settle_asset = raw.get("settleAsset") or ""
+    settle_amount = _num(raw.get("settleAmount"))
+    realised = (settle_amount - amount if exercised is False and settle_asset == raw.get("investCoin")
+                and settle_amount is not None and amount is not None else None)
     return dict(id=str(raw.get("id", "")), status=raw.get("purchaseStatus") or "",
                 optionType=raw.get("optionType") or "", investCoin=raw.get("investCoin") or "",
                 exercisedCoin=raw.get("exercisedCoin") or "", strike=raw.get("strikePrice") or "",
-                amount=amount, apr_pct=apr, duration_days=days if isinstance(days, int) else None,
-                est_interest=est, subscription_utc=_utc(raw.get("subscriptionTime")),
+                amount=amount, apr_pct=apr_pct, duration_days=days if isinstance(days, int) else None,
+                est_interest=est, exercised=exercised if isinstance(exercised, bool) else None,
+                settle_price=raw.get("settlePrice") or "", settle_asset=settle_asset, settle_amount=settle_amount,
+                realised_interest=realised, subscription_utc=_utc(raw.get("subscriptionTime")),
                 purchase_end_utc=_utc(raw.get("purchaseEndTime")), settle_utc=_utc(raw.get("settleDate"), "%Y-%m-%d"),
                 settle_ms=int(raw["settleDate"]) if str(raw.get("settleDate", "")).isdigit() else 0)
 
@@ -102,8 +112,15 @@ def summarise(rows: list[dict]) -> dict:
     by_status: dict[str, int] = {}
     by_target: dict[str, float] = {}
     by_invest: dict[str, float] = {}
-    total = active = settled = est = w_apr = w_amt = 0.0
+    total = active = settled = est = w_apr = w_amt = realised = 0.0
+    exercised_n = not_exercised_n = 0
     for r in rows:
+        if r["exercised"] is True:
+            exercised_n += 1
+        elif r["exercised"] is False:
+            not_exercised_n += 1
+        if r["realised_interest"] is not None:
+            realised += r["realised_interest"]
         by_status[r["status"]] = by_status.get(r["status"], 0) + 1
         amt = r["amount"] or 0.0
         by_invest[r["investCoin"]] = by_invest.get(r["investCoin"], 0.0) + amt
@@ -122,7 +139,9 @@ def summarise(rows: list[dict]) -> dict:
                 invested_active=round(active, 8), invested_settled=round(settled, 8),
                 by_target={k: round(v, 8) for k, v in sorted(by_target.items())},
                 by_invest={k: round(v, 8) for k, v in sorted(by_invest.items())},
-                est_interest=round(est, 8), weighted_apr_pct=round(w_apr / w_amt, 4) if w_amt else None)
+                est_interest=round(est, 8), realised_interest=round(realised, 8),
+                exercised=exercised_n, not_exercised=not_exercised_n,
+                weighted_apr_pct=round(w_apr / w_amt, 4) if w_amt else None)
 
 
 def refresh(get=None) -> dict:
