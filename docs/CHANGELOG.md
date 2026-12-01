@@ -5,6 +5,13 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment: my positions dashboard (branch `feat/dual-investment-positions`, not merged)
+- New page `/admin/dual-investment/positions` (linked from the admin dashboard, the APR ranking page and the positions page itself): summary tiles (invested total, active, settled, estimated interest, amount-weighted APR), totals by status / invest coin / target coin, and a table of every position (status, type, amount, target coin, strike, APR, days, settle, subscription and purchase-end times, id).
+- Data: signed read of `GET /sapi/v1/dci/product/positions` (all pages), module `admin_app/dual_positions.py`; credentials from `BINANCE_API_KEY` / `BINANCE_API_SECRET` as for the APR ranking. Read on the first view, then only on Refresh (POST, CSRF-checked); a failed refresh keeps the previous read and shows the error.
+- Units and limits: `apr` is assumed to be an annual percentage (not verified against a payout). Interest is an estimate (amount x APR x days / 365). The positions list does not carry the settlement outcome or the actual payout, so the page does not show realized returns.
+- Read at the time of the change: 21 positions, 12 settled (1,955 USDT), 9 purchased not yet settled (879 USDT).
+- Tests: `admin_app/tests/test_dual_positions.py` (no network); full `admin_app/tests` run: 320 passed.
+
 ### Dual Investment: option to keep one listing per strike (branch `feat/dual-investment-dedupe-strike`, not merged)
 - New query param `dedupe=1` (checkbox "Only one listing per strike (keep highest APR)", default off; any other value means off). Duplicate key = (optionType, investCoin, exercisedCoin, strikePrice), the strike compared numerically ("1705" = "1705.00"); the highest APR is kept, ties by earlier settle date, then lower id. The expiry is not part of the key, so the same strike on a different expiry is collapsed too (intended). APR is compared as shown (2 decimals) and the settle date to the minute, since the cached rows carry those.
 - Applied to the cached result at display time, after the purchasable filter and before ranking and the other filters: no request changes and no refresh needed. Ranks are re-numbered over the deduped list; the count line reads "N of M listings match; dedupe hid K; showing top ..." (`duplicates_removed` = K, M = cached listings before dedupe). `dedupe=1` is kept by Apply, the top 10 / top 100 links, the Refresh form and the redirect after refresh.
