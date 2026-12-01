@@ -5,7 +5,7 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
-### Dual Investment: my positions dashboard (branch `feat/dual-investment-positions`, not merged)
+### Dual Investment: my positions dashboard (merged to `main` as `1b7e4e6`, not deployed)
 - New page `/admin/dual-investment/positions` (linked from the admin dashboard, the APR ranking page and the positions page itself): summary tiles (invested total, active, settled, estimated interest, amount-weighted APR), totals by status / invest coin / target coin, and a table of every position (status, type, amount, target coin, strike, APR, days, settle, subscription and purchase-end times, id).
 - Data: signed read of `GET /sapi/v1/dci/product/positions` (all pages), module `admin_app/dual_positions.py`; credentials from `BINANCE_API_KEY` / `BINANCE_API_SECRET` as for the APR ranking. Read on the first view, then only on Refresh (POST, CSRF-checked); a failed refresh keeps the previous read and shows the error.
 - Units and limits: `apr` is assumed to be an annual percentage (not verified against a payout). Interest is an estimate (amount x APR x days / 365). The positions list does not carry the settlement outcome or the actual payout, so the page does not show realized returns.
