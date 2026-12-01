@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### XAUUSD macro and multi-timeframe predictors: three protocols, none passes its null check (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v1 (`research/macro_factors/PREREGISTRATION.md`, committed before any return was computed), then ran it on Fabric data. It selected 30 of 68 tests, and 15 "confirmed", with block t up to about -11. A null check on random-walk price paths gave the same effect, so v1 is invalid (`FINDINGS_v1_INVALID.md`). Cause: weekly-block IC with a price-level feature and a forward return that share the price at t.
+- v2 (`PREREGISTRATION_v2.md`): time-shift null, one decision per 24 hourly rows. Gate on random paths failed (1 of 5 runs selected 2; `FINDINGS_v2_GATE_FAILED.md`). The null generator was also fixed to use one random path for all price series; protocol unchanged.
+- v3 (`PREREGISTRATION_v3.md`): family-wise calibration of the threshold. Calibration: 26 of 100 random paths reach the p floor (0.0005); gate: 7 of 20 fresh random paths select a test (limit 3). Failed; the real run was not executed (`FINDINGS_v3_GATE_FAILED.md`).
+- Result: no predictive factor is established. The time-shift null, used by v2 and v3, is anti-conservative for these features. Next step needs a new pre-registration and an owner decision (options in the findings file).
+
 ### Dual Investment: option to keep one listing per strike (branch `feat/dual-investment-dedupe-strike`, not merged)
 - New query param `dedupe=1` (checkbox "Only one listing per strike (keep highest APR)", default off; any other value means off). Duplicate key = (optionType, investCoin, exercisedCoin, strikePrice), the strike compared numerically ("1705" = "1705.00"); the highest APR is kept, ties by earlier settle date, then lower id. The expiry is not part of the key, so the same strike on a different expiry is collapsed too (intended). APR is compared as shown (2 decimals) and the settle date to the minute, since the cached rows carry those.
 - Applied to the cached result at display time, after the purchasable filter and before ranking and the other filters: no request changes and no refresh needed. Ranks are re-numbered over the deduped list; the count line reads "N of M listings match; dedupe hid K; showing top ..." (`duplicates_removed` = K, M = cached listings before dedupe). `dedupe=1` is kept by Apply, the top 10 / top 100 links, the Refresh form and the redirect after refresh.
