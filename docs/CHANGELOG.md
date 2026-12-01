@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment positions: APR x100, exercise outcome and realised interest (branch `feat/dual-positions-exercise`, not merged)
+- APR units corrected: the positions endpoint's `apr` is a decimal fraction, shown as apr x 100 (2.2074 = 220.74 % p.a.). Checked on a settled position: 114 USDT at 220.74 % for 1 day gives an estimate of 0.689 USDT; the settled amount was 114.684 USDT (0.684 realised).
+- Settled positions now show the outcome from the API: `isExercised`, `settlePrice`, `settleAsset`, `settleAmount`. The page shows Exercised yes/no, settle price, settle amount with asset, and realised USDT (settle amount - subscribed, only when not exercised and settled in the invest coin). Tiles: realised interest and exercised / not exercised counts. Active positions carry no outcome fields and show blanks.
+- Read at the time of the change: 12 settled, all not exercised (settled in USDT), realised interest 19.08 USDT; 9 active (879 USDT). Estimated interest now 25.59 USDT over all positions (was 0.26 with the wrong APR units).
+- Tests: `admin_app/tests/test_dual_positions.py`; full `admin_app/tests` run: 321 passed.
+
 ### Dual Investment: my positions dashboard (merged to `main` as `1b7e4e6`, not deployed)
 - New page `/admin/dual-investment/positions` (linked from the admin dashboard, the APR ranking page and the positions page itself): summary tiles (invested total, active, settled, estimated interest, amount-weighted APR), totals by status / invest coin / target coin, and a table of every position (status, type, amount, target coin, strike, APR, days, settle, subscription and purchase-end times, id).
 - Data: signed read of `GET /sapi/v1/dci/product/positions` (all pages), module `admin_app/dual_positions.py`; credentials from `BINANCE_API_KEY` / `BINANCE_API_SECRET` as for the APR ranking. Read on the first view, then only on Refresh (POST, CSRF-checked); a failed refresh keeps the previous read and shows the error.

@@ -13,11 +13,16 @@ HOST = "https://admin.axiomanalytics.info"
 PASSWORD = "correct horse battery"
 
 
-def raw(i, status, amount, apr, days, target="BTC", invest="USDT", settle=1_796_112_000_000):
-    return dict(id=str(i), purchaseStatus=status, optionType="PUT", investCoin=invest, exercisedCoin=target,
-                subscriptionAmount=str(amount), strikePrice="59000", duration=days, apr=str(apr),
-                settleDate=settle, purchaseEndTime=settle - 3_600_000, subscriptionTime=settle - 86_400_000,
-                orderId=1, autoCompoundPlan="NONE")
+def raw(i, status, amount, apr, days, target="BTC", invest="USDT", settle=1_796_112_000_000, exercised=None,
+        settle_asset=None, settle_amount=None):
+    r = dict(id=str(i), purchaseStatus=status, optionType="PUT", investCoin=invest, exercisedCoin=target,
+             subscriptionAmount=str(amount), strikePrice="59000", duration=days, apr=str(apr),
+             settleDate=settle, purchaseEndTime=settle - 3_600_000, subscriptionTime=settle - 86_400_000,
+             orderId=1, autoCompoundPlan="NONE")
+    if status == "SETTLED":  # settled rows carry the outcome; active rows do not
+        r.update(isExercised=bool(exercised), settlePrice="60000", settleAsset=settle_asset or invest,
+                 settleAmount=str(settle_amount if settle_amount is not None else amount))
+    return r
 
 
 class FakeGet:
@@ -73,7 +78,10 @@ class NormaliseSummaryTests(unittest.TestCase):
     def test_normalise_fields_and_estimate(self):
         r = dp.normalise(raw(7, "PURCHASE_SUCCESS", "100", "3.0", 365, target="ETH"))
         self.assertEqual((r["id"], r["status"], r["exercisedCoin"], r["duration_days"]), ("7", "PURCHASE_SUCCESS", "ETH", 365))
-        self.assertAlmostEqual(r["est_interest"], 3.0)
+        self.assertAlmostEqual(r["apr_pct"], 300.0)  # decimal 3.0 = 300 %
+        self.assertAlmostEqual(r["est_interest"], 300.0)  # 100 x 3.0 x 365 / 365
+        self.assertIsNone(r["exercised"])
+        self.assertIsNone(r["realised_interest"])
         self.assertEqual(r["settle_utc"], "2026-12-01")
 
     def test_bad_numbers_give_no_estimate(self):
@@ -82,9 +90,9 @@ class NormaliseSummaryTests(unittest.TestCase):
         self.assertIsNone(r["est_interest"])
 
     def test_summary_totals(self):
-        rows = [dp.normalise(raw(1, "SETTLED", 100, 2.0, 1, target="BTC")),
-                dp.normalise(raw(2, "SETTLED", 300, 4.0, 1, target="ETH")),
-                dp.normalise(raw(3, "PURCHASE_SUCCESS", 50, 2.0, 2, target="ETH"))]
+        rows = [dp.normalise(raw(1, "SETTLED", 100, 0.02, 1, target="BTC")),
+                dp.normalise(raw(2, "SETTLED", 300, 0.04, 1, target="ETH")),
+                dp.normalise(raw(3, "PURCHASE_SUCCESS", 50, 0.02, 2, target="ETH"))]
         s = dp.summarise(rows)
         self.assertEqual(s["count"], 3)
         self.assertEqual(s["by_status"], {"SETTLED": 2, "PURCHASE_SUCCESS": 1})
@@ -92,9 +100,25 @@ class NormaliseSummaryTests(unittest.TestCase):
         self.assertEqual(s["invested_active"], 50)
         self.assertEqual(s["invested_settled"], 400)
         self.assertEqual(s["by_target"], {"BTC": 100, "ETH": 350})
-        # estimates: 100*2%/365 + 300*4%/365 + 50*2%*2/365
+        # estimates: 100*0.02/365 + 300*0.04/365 + 50*0.02*2/365 (decimal APR)
         self.assertAlmostEqual(s["est_interest"], (2 + 12 + 2) / 365, places=8)
         self.assertAlmostEqual(s["weighted_apr_pct"], (100 * 2 + 300 * 4 + 50 * 2) / 450, places=4)
+        self.assertEqual((s["exercised"], s["not_exercised"]), (0, 2))  # the two settled rows, not exercised
+
+    def test_exercise_and_realised_interest(self):
+        rows = [dp.normalise(raw(1, "SETTLED", 100, 2.2074, 1, exercised=False, settle_amount="100.684")),
+                dp.normalise(raw(2, "SETTLED", 200, 1.5, 3, target="ETH", exercised=True, settle_asset="ETH",
+                                 settle_amount=0.12)),
+                dp.normalise(raw(3, "PURCHASE_SUCCESS", 50, 2.0, 2))]
+        self.assertAlmostEqual(rows[0]["realised_interest"], 0.684, places=6)
+        self.assertIs(rows[0]["exercised"], False)
+        self.assertIs(rows[1]["exercised"], True)
+        self.assertIsNone(rows[1]["realised_interest"])  # delivered in ETH, no USDT realised figure
+        self.assertEqual(rows[1]["settle_asset"], "ETH")
+        self.assertIsNone(rows[2]["exercised"])
+        s = dp.summarise(rows)
+        self.assertEqual((s["exercised"], s["not_exercised"]), (1, 1))
+        self.assertAlmostEqual(s["realised_interest"], 0.684, places=6)
 
     def test_empty_summary(self):
         s = dp.summarise([])
@@ -149,7 +173,7 @@ class RouteTests(_Base):
         self.login()
         t = self.c.get("/admin/dual-investment/positions", base_url=HOST).get_data(as_text=True)
         self.assertEqual(self.calls, 1)
-        for s in ("my positions", "SETTLED", "PURCHASE_SUCCESS", "150.00 USDT", "Est. interest", "estimates"):
+        for s in ("my positions", "SETTLED", "PURCHASE_SUCCESS", "150.00 USDT", "Est. interest", "Exercised", "Realised interest"):
             self.assertIn(s, t)
         self.assertNotIn("Not loaded yet", t)
         # later views do not call Binance again
