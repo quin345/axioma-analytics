@@ -781,14 +781,14 @@ def create_app(config: dict | None = None) -> Flask:
     @login_required
     def dual_investment_refresh():
         csrf_or_403("dual investment refresh")
-        f = dual_investment_pages.parse_filters(request.form)
+        f = dual_investment_pages.fetch_selection(dual_cache["res"], dual_investment_pages.parse_filters(request.form))
         try:
-            res = (cfg["dual_refresh"] or dual_investment.refresh)(option_type=f["optionType"], coin=f["coin"])
-            dual_cache["res"] = dict(res, fetched_for={k: f[k] for k in ("optionType", "coin", "tenor", "minapr")})
+            res = (cfg["dual_refresh"] or dual_investment.refresh)(types=f["optionType"], invest=f["invest"], target=f["target"])
+            dual_cache["res"] = dict(res, fetched_for={k: f[k] for k in ("optionType", "invest", "target", "tenor", "minapr")})
         except dual_investment.CredentialsError as e:
             return f"Refresh failed: {e}", 500
-        q = {k: f[k] for k in ("optionType", "coin", "minapr", "tenor") if f[k] not in ("", None)}
-        return redirect("/admin/dual-investment" + ("?" + urlencode(q) if q else ""))
+        q = {k: f[k] for k in ("optionType", "invest", "target", "minapr", "tenor") if f[k] not in ([], "", None)}
+        return redirect("/admin/dual-investment" + ("?" + urlencode(q, doseq=True) if q else ""))
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")

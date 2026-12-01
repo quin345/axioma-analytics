@@ -83,21 +83,32 @@ class LogicTests(unittest.TestCase):
         self.assertTrue(all(c["pageIndex"] == 1 and c["pageSize"] == 100 for c in self.product_calls(g)))
         self.assertEqual(res["pairs_total"], 2)
 
-    def test_refresh_coin_filter_queries_only_matching_pairs(self):
-        g = Fake()
-        res = di.refresh(["USDT", "BTC"], get=g, coin="ETH")
-        self.assertEqual(res["pairs_total"], 1)  # ETHBTC only
-        self.assertEqual({(c["exercisedCoin"], c["investCoin"]) for c in self.product_calls(g)},
-                         {("ETH", "BTC"), ("BTC", "ETH")})
-        g = Fake()
-        di.refresh(["USDT", "BTC"], get=g, coin="BTC")
-        self.assertEqual(len(self.product_calls(g)), 8)
+    def roles(self, g):
+        return sorted((c["optionType"], c["exercisedCoin"], c["investCoin"]) for c in self.product_calls(g))
 
-    def test_refresh_option_type_filter(self):
+    def test_refresh_invest_coins_only_in_invest_role(self):
         g = Fake()
-        di.refresh(["USDT"], get=g, option_type="CALL")
+        res = di.refresh(["USDT", "BTC"], get=g, invest=["ETH", "USDT"])
+        # pairs BTC/USDT and ETH/BTC; invest must be ETH or USDT: (target BTC, invest USDT) and (target BTC, invest ETH)
+        self.assertEqual(self.roles(g), [("CALL", "BTC", "ETH"), ("CALL", "BTC", "USDT"),
+                                         ("PUT", "BTC", "ETH"), ("PUT", "BTC", "USDT")])
+        self.assertEqual(res["pairs_total"], 2)
+        self.assertEqual(res["universe_coins"], ["BTC", "ETH", "USDT"])
+
+    def test_refresh_target_and_invest_combined(self):
+        g = Fake()
+        res = di.refresh(["USDT", "BTC"], get=g, invest=["BTC"], target=["ETH"])
+        self.assertEqual(self.roles(g), [("CALL", "ETH", "BTC"), ("PUT", "ETH", "BTC")])
+        self.assertEqual(res["pairs_total"], 1)  # the BTC/USDT pair has no matching request
+
+    def test_refresh_type_selection(self):
+        g = Fake()
+        di.refresh(["USDT"], get=g, types=["CALL"])
         self.assertEqual({c["optionType"] for c in self.product_calls(g)}, {"CALL"})
         self.assertEqual(len(self.product_calls(g)), 2)
+        g = Fake()
+        di.refresh(["USDT"], get=g, types=["CALL", "PUT"], target=["USDT"])
+        self.assertEqual(self.roles(g), [("CALL", "USDT", "BTC"), ("PUT", "USDT", "BTC")])
 
     def test_truncated_pairs_counted(self):
         g = Fake({("PUT", "BTC", "USDT"): [item(i, 0.1) for i in range(150)],
@@ -301,15 +312,21 @@ class FilterTests(_Base):
         self.assertNotIn("<tr><td>101</td>", t)
 
     def test_refresh_posts_filters_and_page_shows_fetched_for(self):
+        self.fill()
         self.c.post("/admin/dual-investment/refresh", base_url=HOST,
-                    data=dict(csrf=self.csrf(), optionType="PUT", coin="btc", tenor="3", minapr="12.5"))
-        self.assertEqual(self.kw, dict(option_type="PUT", coin="BTC"))
+                    data=dict(csrf=self.csrf(), optionType="PUT", invest="usdt", tenor="3", minapr="12.5"))
+        self.assertEqual(self.kw, dict(types=["PUT"], invest=["USDT"], target=[]))
         t = self.page()
-        self.assertIn("fetched for: type=PUT, coin=BTC", t)
+        self.assertIn("fetched for: type=PUT, invest=USDT, target=any", t)
         self.assertIn("tenor=3", t)
-        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf(), optionType="PUT"))
-        self.assertIn("optionType=PUT", r.headers["Location"])
-        self.assertIn("fetched for: type=PUT, coin=any", self.page())
+        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST,
+                        data=dict(csrf=self.csrf(), optionType=["PUT", "CALL", "XX"], invest=["usdt", "eth", ""], target="SOL"))
+        self.assertEqual(self.kw, dict(types=["CALL", "PUT"], invest=["ETH", "USDT"], target=["SOL"]))
+        self.assertIn("optionType=CALL&optionType=PUT&invest=ETH&invest=USDT&target=SOL", r.headers["Location"])
+        self.assertIn("fetched for: type=CALL,PUT, invest=ETH,USDT, target=SOL", self.page())
+        self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf()))
+        self.assertEqual(self.kw, dict(types=[], invest=[], target=[]))
+        self.assertIn("fetched for: type=any, invest=any, target=any", self.page())
 
     def test_truncated_note(self):
         FAKE_RESULT["truncated_pairs"] = 3
@@ -321,26 +338,46 @@ class FilterTests(_Base):
         self.fill()
         t = self.page("?optionType=CALL")
         self.assertIn("8 of 15 listings match", t)
-        t = self.page("?coin=SOL")
-        self.assertEqual(self.ids(t), ["F12", "F13", "F14"])
-        self.assertIn("F12</td>", t)
+        self.assertIn("15 of 15 listings match", self.page("?optionType=CALL&optionType=PUT"))
+        self.assertEqual(self.ids(self.page("?target=SOL")), ["F12", "F13", "F14"])
+        self.assertEqual(self.ids(self.page("?invest=ETH")), ["F12", "F13", "F14"])
+        self.assertIn("15 of 15 listings match", self.page("?invest=USDT&invest=eth"))
+        self.assertIn("6 of 15 listings match", self.page("?invest=USDT&target=BTC&optionType=PUT"))
+        self.assertIn("0 of 15 listings match", self.page("?invest=ETH&target=BTC"))
+        self.assertIn("3 of 15 listings match", self.page("?invest=ETH&invest=USDT&target=SOL"))
         t = self.page("?minapr=45")
         self.assertIn("6 of 15 listings match", t)
         t = self.page("?tenor=3")
         self.assertEqual(len(self.ids(t)), 5)
         t = self.page("?optionType=PUT&minapr=40&tenor=7")
         self.assertIn("<option selected>PUT</option>", t)
+        self.assertNotIn("<option selected>CALL</option>", t)
         self.assertIn('<option value="7" selected>7</option>', t)
+
+    def test_multi_selects_render_and_keep_selection(self):
+        self.fill()
+        t = self.page("?optionType=CALL&optionType=PUT&invest=USDT&invest=ETH&target=SOL")
+        self.assertEqual(len(re.findall(r'<select name="(?:optionType|invest|target)" multiple', t)), 3)
+        self.assertIn('name="invest" multiple size="8"', t)
+        self.assertIn("<option selected>CALL</option>", t)
+        self.assertIn("<option selected>PUT</option>", t)
+        sel = t.split('name="invest" multiple')[1].split("</select>")[0]
+        self.assertIn("<option selected>USDT</option>", sel)
+        self.assertIn("<option selected>ETH</option>", sel)
+        tsel = t.split('name="target" multiple')[1].split("</select>")[0]
+        self.assertIn("<option selected>SOL</option>", tsel)
+        self.assertIn("<option>BTC</option>", tsel)
+        self.assertIn('<input type="hidden" name="invest" value="ETH">', t)  # carried to the Refresh form
 
     def test_rank_is_full_ranking_rank(self):
         self.fill()
-        t = self.page("?coin=SOL")
+        t = self.page("?target=SOL")
         self.assertIn("<tr><td>13</td>", t)
 
     def test_bad_params_fall_back(self):
         self.fill()
-        for qs in ("?optionType=XX&coin=NOPE&minapr=abc&tenor=zz&show=bogus", "?minapr=-5", "?minapr=nan",
-                   "?tenor=999", "?minapr=", "?coin=%00"):
+        for qs in ("?optionType=XX&invest=NOPE&target=&minapr=abc&tenor=zz&show=bogus", "?minapr=-5",
+                   "?minapr=nan", "?tenor=999", "?minapr=", "?invest=%00", "?invest=a%20b&target=%C3%A9", "?coin=SOL"):
             r = self.c.get("/admin/dual-investment" + qs, base_url=HOST)
             self.assertEqual(r.status_code, 200, qs)
             self.assertIn("15 of 15 listings match", r.get_data(as_text=True), qs)
@@ -348,7 +385,7 @@ class FilterTests(_Base):
     def test_requires_login_with_params(self):
         self.c.get("/admin/logout", base_url=HOST)
         c2 = self.app.test_client()
-        r = c2.get("/admin/dual-investment?coin=BTC", base_url=HOST)
+        r = c2.get("/admin/dual-investment?invest=BTC", base_url=HOST)
         self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
 
 

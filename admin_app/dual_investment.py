@@ -115,12 +115,15 @@ def build_universe(exchange_info: dict, quotes=DEFAULT_QUOTES) -> list[tuple[str
     return sorted(out)
 
 
-def queries_for(pair: tuple[str, str], option_type: str = "") -> list[dict]:
-    """The product queries of a pair: CALL and PUT (or only `option_type`), each with both coin orientations."""
+def queries_for(pair: tuple[str, str], types=(), invest=(), target=()) -> list[dict]:
+    """The product queries of a pair that can match the selections: CALL and PUT, each with both coin orientations
+    (exercisedCoin, investCoin) = (base, quote) and (quote, base). `types`, `invest` (investCoin) and `target`
+    (exercisedCoin) restrict them; an empty selection allows everything."""
     base, quote = pair
     return [dict(optionType=o, exercisedCoin=e, investCoin=i)
-            for o in ((option_type,) if option_type in ("CALL", "PUT") else ("CALL", "PUT"))
-            for e, i in ((base, quote), (quote, base))]
+            for o in ("CALL", "PUT") if not types or o in types
+            for e, i in ((base, quote), (quote, base))
+            if (not invest or i in invest) and (not target or e in target)]
 
 
 def fetch_listings(query: dict, get=http_get, base_url: str = BASE) -> tuple[list[dict], bool]:
@@ -174,9 +177,10 @@ def rank(listings: list[dict]) -> tuple[list[dict], int]:
 
 
 def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None, clock=time.monotonic,
-            base_url: str = BASE, workers: int = WORKERS, option_type: str = "", coin: str = "") -> dict:
-    """One refresh, one request per (pair, type, orientation). `option_type` (CALL|PUT) and `coin` restrict the
-    queries to that type and to pairs having that coin as base or quote; empty means all. Returns generated_utc,
+            base_url: str = BASE, workers: int = WORKERS, types=(), invest=(), target=()) -> dict:
+    """One refresh, one request per (pair, type, orientation) that can match the selections `types` (CALL|PUT),
+    `invest` (investCoin) and `target` (exercisedCoin); an empty selection allows all. pairs_total counts the pairs
+    with at least one such request. Returns generated_utc, universe_coins (every coin of the universe),
     partial, pairs_total, pairs_done, failures, truncated_pairs (requests whose total exceeded the batch of 100),
     excluded_not_purchasable and the ranked rows."""
     if get is None:
@@ -184,14 +188,14 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
     t0 = clock()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     result = dict(generated_utc=now, partial=False, pairs_total=0, pairs_done=0, failures=0,
-                  excluded_not_purchasable=0, truncated_pairs=0, listings_total=0, failure_messages={}, rows=[])
+                  excluded_not_purchasable=0, truncated_pairs=0, universe_coins=[], listings_total=0, failure_messages={}, rows=[])
     status, info = get(base_url + EXCHANGE_INFO, None)
     if status != 200 or not isinstance(info, dict):
         result.update(partial=True, failures=1)
         return result
     pairs = build_universe(info, quotes)
-    if coin:
-        pairs = [p for p in pairs if coin.upper() in p]
+    result["universe_coins"] = sorted({c for p in pairs for c in p})
+    pairs = [p for p in pairs if queries_for(p, types, invest, target)]
     result["pairs_total"] = len(pairs)
     stop = threading.Event()
     lock = threading.Lock()
@@ -204,7 +208,7 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
 
     def work(pair):
         found, fails, trunc = [], 0, 0
-        for q in queries_for(pair, option_type):
+        for q in queries_for(pair, types, invest, target):
             if out_of_time():
                 return  # pair left unfinished: not counted as done
             try:

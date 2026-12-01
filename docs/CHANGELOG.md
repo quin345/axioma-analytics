@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment: multi-select Type, Invest coin and Target coin filters (branch `feat/dual-investment-multifilter`, not merged)
+- `GET /admin/dual-investment` takes repeated params `optionType` (CALL|PUT), `invest` (investCoin) and `target` (exercisedCoin), plus `minapr` and `tenor` as before; plain `<select multiple size=8>` lists, none selected = any. A listing matches when its type, investCoin and exercisedCoin are each in their selection. Coins are upper-cased, empty / unknown values ignored (coins not in the cached result or coin universe are dropped once a result exists). The old single `coin` param is dropped (no alias); the `show` param was already gone.
+- Refresh posts the selections as repeated hidden fields and queries only requests that can match: (optionType, exercisedCoin, investCoin) is sent only if the type is selected, exercisedCoin is in `target` and investCoin in `invest` (empty = allow all); pairs with no such request are skipped and not counted in `pairs_total`. No selection = everything, as before. The result also carries `universe_coins`, which fills the coin lists. The fetched-for note lists the selected types and coins. Signing, 60 s budget, 4 workers, 429/418 stop, failure counting, one batch of 100 per request and the 100-row cap are unchanged.
+- Tests: `admin_app/tests/test_dual_investment.py` (34, no network); full `admin_app/tests` run before commit.
+
 ### Dual Investment: one batch per request, 100-row cap, per-filter refresh (branch `feat/dual-investment-cap100`, not merged)
 - Each product-list request asks one batch only (`pageSize=100`, `pageIndex=1`); the pagination loop is gone. The API returns listings in its own order, not by APR, so a request whose `total` exceeds the 100 returned may hide higher-APR listings: counted as `truncated_pairs` and shown as a note on the page (not fixed by paginating).
 - The page shows at most the top 100 purchasable listings by APR among those matching the filters ("showing top N of M matching"); ranks stay those of the full ranking. The top 10 / all toggle (`show`) is removed.

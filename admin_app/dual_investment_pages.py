@@ -3,7 +3,7 @@ Refresh (re-reads the public listing); nothing here subscribes or places orders.
 from __future__ import annotations
 
 import math
-from urllib.parse import urlencode
+import re
 
 from admin_app.dual_investment import MAX_ROWS_SHOWN
 
@@ -15,10 +15,19 @@ def _page(body: str) -> str:
     return _PAGE.replace("{% block b %}{% endblock %}", body)
 
 
+COIN_RE = re.compile(r"^[A-Z0-9]{1,20}$")
+
+
+def _multi(args, name, ok) -> list[str]:
+    """Repeated query param -> sorted unique upper-case values accepted by `ok` (empty and invalid ones dropped)."""
+    out = {v.strip().upper() for v in args.getlist(name)}
+    return sorted(v for v in out if v and ok(v))
+
+
 def parse_filters(args) -> dict:
-    """Query params -> filters; anything unknown or invalid falls back to its default (never raises).
-    Accepted: optionType (CALL|PUT), coin, minapr (>= 0, percent), tenor (days, integer)."""
-    opt = (args.get("optionType") or "").upper()
+    """Query params -> filters; anything unknown or invalid is ignored (never raises). Accepted: optionType
+    (repeatable, CALL|PUT), invest (repeatable, investCoin), target (repeatable, exercisedCoin), minapr (>= 0,
+    percent), tenor (days, integer). The old single `coin` param is dropped."""
     try:
         minapr = float(args.get("minapr") or "")
         minapr = minapr if math.isfinite(minapr) and minapr >= 0 else None
@@ -28,27 +37,42 @@ def parse_filters(args) -> dict:
         tenor = int(args.get("tenor") or "")
     except ValueError:
         tenor = None
-    return dict(optionType=opt if opt in ("CALL", "PUT") else "", coin=(args.get("coin") or "").strip().upper()[:20],
+    return dict(optionType=_multi(args, "optionType", lambda v: v in ("CALL", "PUT")),
+                invest=_multi(args, "invest", COIN_RE.match), target=_multi(args, "target", COIN_RE.match),
                 minapr=minapr, tenor=tenor)
+
+
+def choices(res: dict | None) -> tuple[list[str], list[str]]:
+    """(invest coins, target coins) offered: those in the cached rows plus the coin universe of the last refresh."""
+    rows = res["rows"] if res else []
+    uni = set(res.get("universe_coins") or []) if res else set()
+    return (sorted(uni | {r["investCoin"] for r in rows if r["investCoin"]}),
+            sorted(uni | {r["exercisedCoin"] for r in rows if r["exercisedCoin"]}))
+
+
+def fetch_selection(res: dict | None, f: dict) -> dict:
+    """The filters with coins unknown to the cached result dropped (nothing is dropped before the first load)."""
+    inv, tgt = choices(res)
+    return dict(f, invest=[c for c in f["invest"] if c in inv] if inv else f["invest"],
+                target=[c for c in f["target"] if c in tgt] if tgt else f["target"])
 
 
 def view(res: dict | None, f: dict) -> dict:
     """Template context: filtered rows (ranks stay those of the full ranking), choices, counts and links."""
     rows = res["rows"] if res else []
-    coins = sorted({c for r in rows for c in (r["investCoin"], r["exercisedCoin"]) if c})
+    inv_choices, tgt_choices = choices(res)
     tenors = sorted({r["duration_days"] for r in rows if isinstance(r["duration_days"], int)})
-    f = dict(f)
-    if f["coin"] not in coins:
-        f["coin"] = ""
+    f = fetch_selection(res, f)
     if f["tenor"] not in tenors:
         f["tenor"] = None
     match = [r for r in rows
-             if (not f["optionType"] or r["optionType"] == f["optionType"])
-             and (not f["coin"] or f["coin"] in (r["investCoin"], r["exercisedCoin"]))
+             if (not f["optionType"] or r["optionType"] in f["optionType"])
+             and (not f["invest"] or r["investCoin"] in f["invest"])
+             and (not f["target"] or r["exercisedCoin"] in f["target"])
              and (f["minapr"] is None or r["apr_pct"] >= f["minapr"])
              and (f["tenor"] is None or r["duration_days"] == f["tenor"])]
 
-    return dict(f=f, coins=coins, tenors=tenors, total=len(rows), n_match=len(match), shown=match[:MAX_ROWS_SHOWN],
+    return dict(f=f, invest_choices=inv_choices, target_choices=tgt_choices, tenors=tenors, total=len(rows), n_match=len(match), shown=match[:MAX_ROWS_SHOWN],
                 cap=MAX_ROWS_SHOWN)
 
 
@@ -57,20 +81,24 @@ PAGE_HTML = _page("""<h1>Binance Dual Investment - APR ranking</h1>
 subscribed or ordered here.</p>
 <form method="post" action="/admin/dual-investment/refresh" style="display:inline">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="optionType" value="{{ v.f.optionType }}"><input type="hidden" name="coin" value="{{ v.f.coin }}">
+{% for o in v.f.optionType %}<input type="hidden" name="optionType" value="{{ o }}">{% endfor %}
+{% for c in v.f.invest %}<input type="hidden" name="invest" value="{{ c }}">{% endfor %}
+{% for c in v.f.target %}<input type="hidden" name="target" value="{{ c }}">{% endfor %}
 <input type="hidden" name="tenor" value="{{ v.f.tenor if v.f.tenor is not none else '' }}">
 <input type="hidden" name="minapr" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
 <button>Refresh</button></form>
-<small>(takes up to about a minute; fetches only the type and coin of the current filters)</small>
+<small>(takes up to about a minute; fetches only the types, invest and target coins of the current selections)</small>
 {% if not res %}<p>Not loaded yet; press Refresh.</p>{% else %}
 <p>Generated {{ res.generated_utc }} UTC |
 {% if res.partial %}<b style="color:#b00">PARTIAL</b>{% else %}complete{% endif %}: pairs {{ res.pairs_done }}/{{ res.pairs_total }} |
-fetched for: type={{ res.fetched_for.optionType or "any" }}, coin={{ res.fetched_for.coin or "any" }}
+fetched for: type={{ res.fetched_for.optionType|join(",") or "any" }}, invest={{ res.fetched_for.invest|join(",") or "any" }}, target={{ res.fetched_for.target|join(",") or "any" }}
 (tenor={{ res.fetched_for.tenor if res.fetched_for.tenor is not none else "any" }} and min APR={{ res.fetched_for.minapr if res.fetched_for.minapr is not none else "none" }} are applied to the result only) |
 failures {{ res.failures }} | not purchasable (excluded) {{ res.excluded_not_purchasable }} | ranked {{ res.rows|length }}</p>
 <form method="get" action="/admin/dual-investment">
-Type <select name="optionType"><option value="">any</option>{% for o in ("CALL", "PUT") %}<option{% if v.f.optionType == o %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
-Coin <select name="coin"><option value="">any</option>{% for c in v.coins %}<option{% if v.f.coin == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+Type <select name="optionType" multiple size="2">{% for o in ("CALL", "PUT") %}<option{% if o in v.f.optionType %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+Invest coin <select name="invest" multiple size="8">{% for c in v.invest_choices %}<option{% if c in v.f.invest %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+Target coin <select name="target" multiple size="8">{% for c in v.target_choices %}<option{% if c in v.f.target %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+<small>(none selected = any; Ctrl-click for several)</small>
 Min APR % <input name="minapr" size="6" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
 Tenor (days) <select name="tenor"><option value="">any</option>{% for t in v.tenors %}<option value="{{ t }}"{% if v.f.tenor == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
 <button>Apply</button> <a href="/admin/dual-investment">Clear</a></form>
