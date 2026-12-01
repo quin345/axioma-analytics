@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### XAUUSD predictors, option 2 (fixed predictors, HAC regression): gate failed (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v4 (`PREREGISTRATION_v4.md`, committed before running): two fixed predictors (VIX daily change, 24-hour XAUUSD return), two targets (forward 24-hour return and absolute return), standardised OLS with Newey-West 2 lags, gate on 200 random-walk paths.
+- Gate: three of four tests within the 5% limit; `vix_chg1 ~ fwd_absret_24h` rejected in 5.5% of random paths (expected about 1.25%). The real run was not executed (`FINDINGS_v4_GATE_FAILED.md`).
+- Result: no predictive factor established. Next step needs a new pre-registration (candidate fixes listed in the findings).
+
 ### XAUUSD macro and multi-timeframe predictors: three protocols, none passes its null check (branch `research/xauusd-macro-factors`, not merged)
 - Pre-registered v1 (`research/macro_factors/PREREGISTRATION.md`, committed before any return was computed), then ran it on Fabric data. It selected 30 of 68 tests, and 15 "confirmed", with block t up to about -11. A null check on random-walk price paths gave the same effect, so v1 is invalid (`FINDINGS_v1_INVALID.md`). Cause: weekly-block IC with a price-level feature and a forward return that share the price at t.
 - v2 (`PREREGISTRATION_v2.md`): time-shift null, one decision per 24 hourly rows. Gate on random paths failed (1 of 5 runs selected 2; `FINDINGS_v2_GATE_FAILED.md`). The null generator was also fixed to use one random path for all price series; protocol unchanged.
