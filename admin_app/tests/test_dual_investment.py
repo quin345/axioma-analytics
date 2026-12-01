@@ -1,0 +1,170 @@
+"""Dual Investment ranking: universe, pagination, filtering, sorting, failures, budget, and the admin routes.
+No network: every HTTP call goes through a fake getter."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from admin_app import auth, dual_investment as di
+from admin_app.app import create_app
+
+HOST = "https://admin.axiomanalytics.info"
+PASSWORD = "correct horse battery"
+
+INFO = {"symbols": [
+    {"symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT"},
+    {"symbol": "ETHBTC", "status": "TRADING", "baseAsset": "ETH", "quoteAsset": "BTC"},
+    {"symbol": "OLDUSDT", "status": "BREAK", "baseAsset": "OLD", "quoteAsset": "USDT"},
+    {"symbol": "XYZEUR", "status": "TRADING", "baseAsset": "XYZ", "quoteAsset": "EUR"},
+]}
+
+
+def item(i, apr, can=True, settle=1_800_000_000_000):
+    return dict(id=str(i), investCoin="USDT", exercisedCoin="BTC", strikePrice="100000", duration=7,
+                settleDate=settle, purchaseEndTime=settle - 1000, canPurchase=can, apr=str(apr),
+                minAmount="10", maxAmount="1000", optionType="PUT")
+
+
+class Fake:
+    """Getter: exchangeInfo, and product lists keyed by (optionType, exercisedCoin, investCoin)."""
+    def __init__(self, data=None, fail=(), status=None):
+        self.data, self.fail, self.status, self.calls = data or {}, set(fail), status, []
+
+    def __call__(self, url, params=None):
+        self.calls.append((url, params))
+        if url.endswith(di.EXCHANGE_INFO):
+            return 200, INFO
+        key = (params["optionType"], params["exercisedCoin"], params["investCoin"])
+        if key in self.fail:
+            return 200, {"code": -1002, "msg": "nope"}
+        if self.status:
+            return self.status, None
+        allitems = self.data.get(key, [])
+        p, n = params["pageIndex"], params["pageSize"]
+        return 200, {"total": len(allitems), "list": allitems[(p - 1) * n:p * n]}
+
+
+class LogicTests(unittest.TestCase):
+    def test_universe(self):
+        self.assertEqual(di.build_universe(INFO), [("BTC", "USDT"), ("ETH", "BTC")])
+        self.assertEqual(di.build_universe(INFO, ["USDT"]), [("BTC", "USDT")])
+        self.assertEqual(di.build_universe(INFO, ["EUR"]), [("XYZ", "EUR")])
+
+    def test_four_queries_per_pair(self):
+        qs = di.queries_for(("BTC", "USDT"))
+        self.assertEqual({(q["optionType"], q["exercisedCoin"], q["investCoin"]) for q in qs},
+                         {("CALL", "BTC", "USDT"), ("CALL", "USDT", "BTC"),
+                          ("PUT", "BTC", "USDT"), ("PUT", "USDT", "BTC")})
+
+    def test_pagination(self):
+        key = ("PUT", "BTC", "USDT")
+        g = Fake({key: [item(i, 0.1) for i in range(250)]})
+        got = di.fetch_listings(dict(optionType="PUT", exercisedCoin="BTC", investCoin="USDT"), g)
+        self.assertEqual(len(got), 250)
+        self.assertEqual([c[1]["pageIndex"] for c in g.calls], [1, 2, 3])
+        self.assertTrue(all(c[1]["pageSize"] == 100 for c in g.calls))
+
+    def test_empty_list_is_normal(self):
+        self.assertEqual(di.fetch_listings(dict(optionType="CALL", exercisedCoin="A", investCoin="B"), Fake()), [])
+
+    def test_rank_filter_sort_tiebreak_dedup(self):
+        rows, excl = di.rank([item(1, 0.10, settle=3_000_000_000_000), item(2, 0.30), item(3, 0.10, settle=2_000_000_000_000),
+                              item(4, 0.99, can=False), item(2, 0.30)])
+        self.assertEqual([r["id"] for r in rows], ["2", "3", "1"])
+        self.assertEqual(excl, 1)
+        self.assertEqual(rows[0]["apr_pct"], 30.0)
+        self.assertEqual([r["rank"] for r in rows], [1, 2, 3])
+        self.assertRegex(rows[0]["settle_utc"], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+
+    def test_refresh_counts_failures_not_fatal(self):
+        g = Fake({("PUT", "BTC", "USDT"): [item(1, 0.2)]}, fail=[("CALL", "BTC", "USDT")])
+        res = di.refresh(["USDT", "BTC"], get=g)
+        self.assertEqual((res["pairs_total"], res["pairs_done"], res["failures"], res["partial"]), (2, 2, 1, False))
+        self.assertEqual([r["id"] for r in res["rows"]], ["1"])
+
+    def test_refresh_non200_counted(self):
+        res = di.refresh(["USDT"], get=Fake(status=500))
+        self.assertEqual((res["failures"], res["pairs_done"], res["rows"]), (4, 1, []))
+
+    def test_rate_limit_stops_partial(self):
+        res = di.refresh(["USDT", "BTC"], get=Fake(status=429), workers=1)
+        self.assertTrue(res["partial"])
+        self.assertEqual(res["pairs_done"], 0)
+
+    def test_budget_exhausted_is_partial(self):
+        t = iter(range(0, 1000, 100))
+        res = di.refresh(["USDT", "BTC"], budget_s=60, get=Fake(), clock=lambda: next(t), workers=1)
+        self.assertTrue(res["partial"])
+        self.assertLess(res["pairs_done"], res["pairs_total"])
+
+
+FAKE_RESULT = dict(generated_utc="2026-12-01 10:00:00", partial=True, pairs_total=9, pairs_done=7, failures=3,
+                   excluded_not_purchasable=5,
+                   rows=di.rank([item("AAA111", 0.4321)])[0])
+
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        users = Path(self.tmp.name) / "users.json"
+        users.write_text(json.dumps(dict(admin=auth.make_record(PASSWORD))))
+        self.calls = 0
+
+        def fake_refresh():
+            self.calls += 1
+            return FAKE_RESULT
+        self.app = create_app(dict(secret_key="test-key", token_dir=str(Path(self.tmp.name) / "tok"),
+                                   users_path=str(users), creds_path="/nonexistent", status_secret="x",
+                                   dual_refresh=fake_refresh))
+        self.c = self.app.test_client()
+
+    def login(self):
+        r = self.c.post("/admin/login", data=dict(username="admin", password=PASSWORD), base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+
+    def csrf(self):
+        t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)
+        return t.split('name="csrf" value="')[1].split('"')[0]
+
+    def test_login_required(self):
+        r = self.c.get("/admin/dual-investment", base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        r = self.c.post("/admin/dual-investment/refresh", data={}, base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/login"))
+        self.assertEqual(self.calls, 0)
+
+    def test_not_loaded_note_and_button(self):
+        self.login()
+        t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)
+        self.assertIn("Not loaded yet; press Refresh", t)
+        self.assertIn("<button>Refresh</button>", t)
+
+    def test_refresh_needs_csrf(self):
+        self.login()
+        self.csrf()
+        r = self.c.post("/admin/dual-investment/refresh", data={}, base_url=HOST)
+        self.assertEqual(r.status_code, 403)
+        r = self.c.post("/admin/dual-investment/refresh", data=dict(csrf="wrong"), base_url=HOST)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.calls, 0)
+
+    def test_refresh_then_page_renders_ranking(self):
+        self.login()
+        tok = self.csrf()
+        r = self.c.post("/admin/dual-investment/refresh", data=dict(csrf=tok), base_url=HOST)
+        self.assertEqual((r.status_code, r.headers["Location"]), (302, "/admin/dual-investment"))
+        self.assertEqual(self.calls, 1)
+        t = self.c.get("/admin/dual-investment", base_url=HOST).get_data(as_text=True)
+        for s in ("AAA111", "43.21", "2026-12-01 10:00:00", "PARTIAL", "7/9", "failures 3", "excluded) 5"):
+            self.assertIn(s, t)
+        self.assertNotIn("Not loaded yet", t)
+
+    def test_dashboard_links_page(self):
+        self.login()
+        t = self.c.get("/admin/", base_url=HOST).get_data(as_text=True)
+        self.assertIn('href="/admin/dual-investment"', t)
+
+
+if __name__ == "__main__":
+    unittest.main()

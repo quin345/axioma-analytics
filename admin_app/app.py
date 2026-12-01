@@ -23,7 +23,7 @@ from flask import (Flask, abort, jsonify, redirect, render_template_string, requ
                    session, url_for)
 
 from . import (account_tokens, auth, binance_collectors, collector_guard, collectors, ctid_pages, ctid_store,
-               ctrader_accounts, ctrader_oauth, deploy, deploy_pages, instances, research_pages, token_store)
+               ctrader_accounts, ctrader_oauth, deploy, deploy_pages, dual_investment, dual_investment_pages, instances, research_pages, token_store)
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -114,6 +114,7 @@ def create_app(config: dict | None = None) -> Flask:
         "catalog_dir": None,          # strategy artifacts <name>/strategy.toml; default: research/strategy_catalog of the repo
         "streams": None,              # default: deploy/ctrader_streams.toml
         "research_dir": None,         # default: research/strategy_catalog of the repo (read-only pages)
+        "dual_refresh": None,         # dual_investment.refresh stand-in (tests)
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -765,6 +766,21 @@ def create_app(config: dict | None = None) -> Flask:
                                       dstyle=research_pages.DEPLOY_STYLE, csrf=csrf_token(),
                                       same_ok=any(c[1] == a["account_id"] for c in choices["ctrader"] for a in accounts if a["tradable"]),
                                       data_accounts=sorted(set(f"{c[1]} ({c[0]})" for c in choices["ctrader"]))), status
+
+    # ---- Binance Dual Investment APR ranking (dual_investment.py; public data, refresh is the only action) ----
+    dual_cache: dict = {"res": None}
+
+    @app.get("/admin/dual-investment")
+    @login_required
+    def dual_investment_page():
+        return render_template_string(dual_investment_pages.PAGE_HTML, res=dual_cache["res"], csrf=csrf_token())
+
+    @app.post("/admin/dual-investment/refresh")
+    @login_required
+    def dual_investment_refresh():
+        csrf_or_403("dual investment refresh")
+        dual_cache["res"] = (cfg["dual_refresh"] or dual_investment.refresh)()
+        return redirect("/admin/dual-investment")
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")

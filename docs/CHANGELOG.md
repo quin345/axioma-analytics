@@ -3,6 +3,16 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-01
+
+### Binance Dual Investment APR ranking (branch `feat/dual-investment-apr`, not merged, not deployed)
+- New `admin_app/dual_investment.py` (+ CLI `python -m admin_app.dual_investment [--quotes] [--budget] [--top] [--json]`) and admin page `/admin/dual-investment` (`admin_app/dual_investment_pages.py`, linked from the dashboard). The page shows the last in-process cached result; the Refresh button (POST `/admin/dual-investment/refresh`, login + CSRF, then redirect) runs one refresh synchronously. Read-only toward Binance: only the public `GET /sapi/v1/dci/product/list`; no subscribe, no orders, no signed endpoints.
+- Pair universe: spot `exchangeInfo` symbols with status TRADING and quote asset in a configurable set (default USDT, USDC, FDUSD, BTC, ETH, BNB). Per pair 4 queries (CALL and PUT, each with both coin orientations, since the spec reads exercisedCoin / investCoin per product type), pageSize 100 until `total` or an empty page; 4 worker threads.
+- Ranking: dedupe by listing id, keep `canPurchase == true` (the rest is counted as excluded), sort by apr descending, ties by settleDate ascending; apr assumed a decimal fraction, shown as percent with 2 decimals.
+- Time budget 60 s per refresh (inside the gunicorn 90 s worker timeout); when it runs out, or on HTTP 429/418, the result is marked partial (pairs done / total). A failing request (non-200, negative `code`) is counted, not fatal.
+- Finding: on 2026-12-01 `/sapi/v1/dci/product/list` answered `{"code":-2014,"msg":"API-key format invalid."}` for a keyless request (all 2140 requests of a USDT-quote run failed), although the schema calls it public. The ranking stays empty until the endpoint is served keyless or an API key header is added (owner's decision); the apr unit is therefore unverified.
+- Tests: `admin_app/tests/test_dual_investment.py` (14, no network); full `admin_app/tests` 273 passed.
+
 ## 2026-11-28
 
 ### Binance liquidations, trading session and optional 20-level book (branch `feat/bn-extra-streams`, not deployed)

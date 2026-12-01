@@ -58,7 +58,7 @@ Earliest expiry: {{ c.expires_at or "-" }} | Days left: {{ c.days_left if c.days
 <form method="post" action="/admin/accounts/adopt"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Identify</button></form>
 {{ table(unassigned, none) }}{% endif %}
 <p><a href="/admin/status">System status</a> | <a href="/admin/collectors">Collector status</a> | <a href="/admin/instances">Autotrade instances</a> |
-<a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/research">Research catalog</a></p>
+<a href="/admin/catalog">Strategy artifacts (deploy)</a> | <a href="/admin/research">Research catalog</a> | <a href="/admin/dual-investment">Dual Investment APR</a></p>
 <form method="post" action="/admin/logout"><button>Log out</button></form>""")
 
 LOGIN_RESULT_HTML = _page("""{% if ok %}<h1>cTrader ID {{ user_id }} logged in</h1>
