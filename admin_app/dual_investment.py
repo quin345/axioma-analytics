@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 import requests
@@ -187,6 +188,29 @@ def rank(listings: list[dict]) -> tuple[list[dict], int]:
                          purchaseEnd_utc=_utc(x["purchaseEndTime"]) if x.get("purchaseEndTime") else "",
                          id=x.get("id")))
     return rows, excluded
+
+
+def _strike_key(v):
+    """Strike as a number (so "1705" and "1705.00" are the same); an unparsable one stays a string."""
+    try:
+        return Decimal(str(v)).normalize()
+    except (InvalidOperation, ValueError):
+        return str(v)
+
+
+def dedupe_strikes(rows: list[dict]) -> tuple[list[dict], int]:
+    """One row per (optionType, investCoin, exercisedCoin, strike): the highest APR, ties by earlier settle date,
+    then lower id. The expiry is not part of the key, so the same strike on another expiry is collapsed too (intended).
+    Works on ranked rows (apr_pct is rounded to 2 decimals, settle_utc to the minute), and re-numbers the rank over
+    the result. Returns (rows, removed)."""
+    best: dict = {}
+    for r in rows:
+        k = (r["optionType"], r["investCoin"], r["exercisedCoin"], _strike_key(r["strikePrice"]))
+        rank = (-r["apr_pct"], r["settle_utc"], str(r["id"]))
+        if k not in best or rank < best[k][0]:
+            best[k] = (rank, r)
+    kept = sorted((v for v in best.values()), key=lambda v: v[0])
+    return [dict(v[1], rank=n) for n, v in enumerate(kept, 1)], len(rows) - len(kept)
 
 
 def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None, clock=time.monotonic,

@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment: option to keep one listing per strike (branch `feat/dual-investment-dedupe-strike`, not merged)
+- New query param `dedupe=1` (checkbox "Only one listing per strike (keep highest APR)", default off; any other value means off). Duplicate key = (optionType, investCoin, exercisedCoin, strikePrice), the strike compared numerically ("1705" = "1705.00"); the highest APR is kept, ties by earlier settle date, then lower id. The expiry is not part of the key, so the same strike on a different expiry is collapsed too (intended). APR is compared as shown (2 decimals) and the settle date to the minute, since the cached rows carry those.
+- Applied to the cached result at display time, after the purchasable filter and before ranking and the other filters: no request changes and no refresh needed. Ranks are re-numbered over the deduped list; the count line reads "N of M listings match; dedupe hid K; showing top ..." (`duplicates_removed` = K, M = cached listings before dedupe). `dedupe=1` is kept by Apply, the top 10 / top 100 links, the Refresh form and the redirect after refresh.
+- Tests: `admin_app/tests/test_dual_investment.py` (46, no network); full `admin_app/tests` run before commit.
+
 ### Dual Investment: rank all listings again, show top 10 / top 100 (branch `feat/dual-investment-rank-all`, not merged)
 - Pagination is back: each product-list query reads `pageSize=100`, `pageIndex` 1, 2, ... until a page has fewer than 100 listings, is empty, or the collected count reaches `total` (so exactly 100 listings cost one request). The single-batch rule and `truncated_pairs` (and its page note) are removed: every purchasable listing is ranked. The time budget is also checked before each page; when it runs out the pair is left unfinished and the result is partial (pairs done / total). Unchanged: 60 s budget, 4 workers, 429/418 stop, signing, failure counting, multi-select filters, scoped refresh.
 - Page: top 10 by default; `show=top100` shows the top 100 (any other `show` value means top 10; no "all"). A link switches between the two and keeps the filters; Apply and the Refresh redirect keep `show=top100`. Ranks stay those of the full ranking. Line: "N of M listings match; showing top K of N matching".

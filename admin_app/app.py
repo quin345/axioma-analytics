@@ -787,7 +787,7 @@ def create_app(config: dict | None = None) -> Flask:
             dual_cache["res"] = dict(res, fetched_for={k: f[k] for k in ("optionType", "invest", "target", "tenor", "minapr")})
         except dual_investment.CredentialsError as e:
             return f"Refresh failed: {e}", 500
-        q = {k: f[k] for k in ("optionType", "invest", "target", "minapr", "tenor") if f[k] not in ([], "", None)}
+        q = {k: f[k] for k in ("optionType", "invest", "target", "minapr", "tenor", "dedupe") if f[k] not in ([], "", None)}
         if f["show"] == "top100":
             q["show"] = "top100"
         return redirect("/admin/dual-investment" + ("?" + urlencode(q, doseq=True) if q else ""))

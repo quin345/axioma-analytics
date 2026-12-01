@@ -162,6 +162,51 @@ class LogicTests(unittest.TestCase):
         self.assertLess(res["pairs_done"], res["pairs_total"])
 
 
+class DedupeLogicTests(unittest.TestCase):
+    def rows(self, *specs):
+        """specs: (id, apr, strike, settle_ms, optionType)."""
+        raw = []
+        for i, apr, strike, settle, ot in specs:
+            x = item(i, apr, settle=settle)
+            x.update(strikePrice=strike, optionType=ot)
+            raw.append(x)
+        return di.rank(raw)[0]
+
+    def test_keeps_highest_apr_per_key(self):
+        rows = self.rows(("a", 0.10, "1700", 2_000_000_000_000, "PUT"), ("b", 0.30, "1700", 2_000_000_000_000, "PUT"),
+                         ("c", 0.20, "1800", 2_000_000_000_000, "PUT"))
+        out, removed = di.dedupe_strikes(rows)
+        self.assertEqual([r["id"] for r in out], ["b", "c"])
+        self.assertEqual([r["rank"] for r in out], [1, 2])
+        self.assertEqual(removed, 1)
+
+    def test_type_and_coins_are_part_of_the_key(self):
+        rows = self.rows(("a", 0.10, "1700", 2_000_000_000_000, "PUT"), ("b", 0.30, "1700", 2_000_000_000_000, "CALL"))
+        self.assertEqual(di.dedupe_strikes(rows)[1], 0)
+
+    def test_strikes_compared_numerically(self):
+        rows = self.rows(("a", 0.10, "1705", 2_000_000_000_000, "PUT"), ("b", 0.20, "1705.00", 2_000_000_000_000, "PUT"),
+                         ("c", 0.15, "1705.0000", 2_000_000_000_000, "PUT"))
+        out, removed = di.dedupe_strikes(rows)
+        self.assertEqual(([r["id"] for r in out], removed), (["b"], 2))
+
+    def test_tie_earlier_settle_then_lower_id(self):
+        rows = self.rows(("z", 0.20, "1700", 3_000_000_000_000, "PUT"), ("y", 0.20, "1700", 2_000_000_000_000, "PUT"))
+        self.assertEqual([r["id"] for r in di.dedupe_strikes(rows)[0]], ["y"])
+        rows = self.rows(("z", 0.20, "1700", 2_000_000_000_000, "PUT"), ("m", 0.20, "1700", 2_000_000_000_000, "PUT"))
+        self.assertEqual([r["id"] for r in di.dedupe_strikes(rows)[0]], ["m"])
+
+    def test_same_strike_on_a_different_expiry_is_collapsed_by_design(self):
+        rows = self.rows(("a", 0.10, "1700", 2_000_000_000_000, "PUT"), ("b", 0.12, "1700", 2_100_000_000_000, "PUT"))
+        out, removed = di.dedupe_strikes(rows)
+        self.assertEqual(([r["id"] for r in out], removed), (["b"], 1))
+
+    def test_unparsable_strike_does_not_crash(self):
+        rows = self.rows(("a", 0.10, "n/a", 2_000_000_000_000, "PUT"), ("b", 0.12, "n/a", 2_000_000_000_000, "PUT"),
+                         ("c", 0.12, None, 2_000_000_000_000, "PUT"))
+        self.assertEqual(di.dedupe_strikes(rows)[1], 1)
+
+
 class SigningTests(unittest.TestCase):
     DOC_SECRET = "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j"  # Binance docs example
     DOC_QS = ("symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000"
@@ -405,6 +450,50 @@ class FilterTests(_Base):
             r = self.c.get("/admin/dual-investment" + qs, base_url=HOST)
             self.assertEqual(r.status_code, 200, qs)
             self.assertIn("15 of 15 listings match", r.get_data(as_text=True), qs)
+
+    def dedupe_rows(self):
+        raw = []
+        for i, (apr, strike) in enumerate([(0.50, "100"), (0.40, "100.0"), (0.30, "200"), (0.20, "200.00"), (0.10, "300")]):
+            x = item(f"D{i}", apr)
+            x.update(strikePrice=strike, optionType="PUT")
+            raw.append(x)
+        FAKE_RESULT["rows"], old = di.rank(raw)[0], FAKE_RESULT["rows"]
+        self.addCleanup(lambda: FAKE_RESULT.__setitem__("rows", old))
+        self.c.post("/admin/dual-investment/refresh", data=dict(csrf=self.csrf()), base_url=HOST)
+
+    def test_dedupe_off_by_default_and_on_with_1(self):
+        self.dedupe_rows()
+        t = self.page()
+        self.assertEqual(re.findall(r"<td>(D\d)</td></tr>", t), ["D0", "D1", "D2", "D3", "D4"])
+        self.assertNotIn("dedupe hid", t)
+        self.assertIn("<input type=\"checkbox\" name=\"dedupe\" value=\"1\"> Only one listing per strike (keep highest APR)", t)
+        t = self.page("?dedupe=1")
+        self.assertEqual(re.findall(r"<td>(D\d)</td></tr>", t), ["D0", "D2", "D4"])
+        self.assertIn("3 of 5 listings match; dedupe hid 2;", t)
+        self.assertIn('name="dedupe" value="1" checked', t)
+        self.assertIn("<tr><td>3</td>", t)  # ranks re-numbered over the deduped list
+        self.assertNotIn("<tr><td>4</td>", t)
+
+    def test_dedupe_bad_values_mean_off(self):
+        self.dedupe_rows()
+        for qs in ("?dedupe=0", "?dedupe=yes", "?dedupe=", "?dedupe=true", "?dedupe=11"):
+            self.assertNotIn("dedupe hid", self.page(qs), qs)
+        self.assertIn("dedupe hid 2", self.page("?dedupe=0&dedupe=1"))
+
+    def test_dedupe_kept_in_links_form_and_redirect(self):
+        self.dedupe_rows()
+        t = self.page("?dedupe=1")
+        self.assertIn('href="/admin/dual-investment?dedupe=1&amp;show=top100"', t)
+        self.assertIn('<input type="hidden" name="dedupe" value="1">', t)  # Refresh form
+        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf(), dedupe="1"))
+        self.assertIn("dedupe=1", r.headers["Location"])
+        r = self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf(), dedupe="x"))
+        self.assertNotIn("dedupe", r.headers["Location"])
+
+    def test_dedupe_does_not_change_the_refresh_request(self):
+        self.dedupe_rows()
+        self.c.post("/admin/dual-investment/refresh", base_url=HOST, data=dict(csrf=self.csrf(), dedupe="1"))
+        self.assertEqual(self.kw, dict(types=[], invest=[], target=[]))
 
     def test_requires_login_with_params(self):
         self.c.get("/admin/logout", base_url=HOST)
