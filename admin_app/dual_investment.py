@@ -36,7 +36,7 @@ DEFAULT_BUDGET_S = 60.0
 WORKERS = 4
 PAGE_SIZE = 100
 REQUEST_TIMEOUT_S = 10
-MAX_PAGES = 50  # safety bound per query
+MAX_ROWS_SHOWN = 100  # the admin page shows at most this many listings
 ENV_FILE = "/root/axioma-analytics/.env"  # read-only fallback; only the two names below are parsed
 KEY_VAR, SECRET_VAR = "BINANCE_API_KEY", "BINANCE_API_SECRET"
 
@@ -115,33 +115,28 @@ def build_universe(exchange_info: dict, quotes=DEFAULT_QUOTES) -> list[tuple[str
     return sorted(out)
 
 
-def queries_for(pair: tuple[str, str]) -> list[dict]:
-    """The four product queries of a pair: CALL and PUT, each with both coin orientations."""
+def queries_for(pair: tuple[str, str], option_type: str = "") -> list[dict]:
+    """The product queries of a pair: CALL and PUT (or only `option_type`), each with both coin orientations."""
     base, quote = pair
     return [dict(optionType=o, exercisedCoin=e, investCoin=i)
-            for o in ("CALL", "PUT") for e, i in ((base, quote), (quote, base))]
+            for o in ((option_type,) if option_type in ("CALL", "PUT") else ("CALL", "PUT"))
+            for e, i in ((base, quote), (quote, base))]
 
 
-def fetch_listings(query: dict, get=http_get, base_url: str = BASE) -> list[dict]:
-    """All listings of one query, paginated until `total` is reached or a page is empty.
-    Raises RateLimited on 429/418 and RuntimeError on any other failed request."""
-    got: list[dict] = []
-    for page in range(1, MAX_PAGES + 1):
-        status, body = get(base_url + PRODUCT_LIST, dict(query, pageSize=PAGE_SIZE, pageIndex=page))
-        if status in (429, 418):
-            raise RateLimited(status)
-        if status != 200 or not isinstance(body, dict):
-            raise RuntimeError(f"http {status}")
-        code = body.get("code")
-        if isinstance(code, (int, float)) and code < 0:
-            raise RuntimeError(f"code {code}: {body.get('msg')}")
-        items = body.get("list") or []
-        if not items:
-            break
-        got.extend(items)
-        if len(got) >= int(body.get("total") or 0):
-            break
-    return got
+def fetch_listings(query: dict, get=http_get, base_url: str = BASE) -> tuple[list[dict], bool]:
+    """One batch only (pageSize 100, pageIndex 1; no pagination). Returns (listings, truncated) where truncated is
+    True when the response `total` is larger than the listings returned (the API's own order is not by APR, so a
+    higher-APR listing may be hidden). Raises RateLimited on 429/418 and RuntimeError on any other failed request."""
+    status, body = get(base_url + PRODUCT_LIST, dict(query, pageSize=PAGE_SIZE, pageIndex=1))
+    if status in (429, 418):
+        raise RateLimited(status)
+    if status != 200 or not isinstance(body, dict):
+        raise RuntimeError(f"http {status}")
+    code = body.get("code")
+    if isinstance(code, (int, float)) and code < 0:
+        raise RuntimeError(f"code {code}: {body.get('msg')}")
+    items = body.get("list") or []
+    return items, int(body.get("total") or 0) > len(items)
 
 
 def _utc(ms, fmt="%Y-%m-%d %H:%M") -> str:
@@ -179,24 +174,28 @@ def rank(listings: list[dict]) -> tuple[list[dict], int]:
 
 
 def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None, clock=time.monotonic,
-            base_url: str = BASE, workers: int = WORKERS) -> dict:
-    """One full refresh. Returns generated_utc, partial, pairs_total, pairs_done, failures,
+            base_url: str = BASE, workers: int = WORKERS, option_type: str = "", coin: str = "") -> dict:
+    """One refresh, one request per (pair, type, orientation). `option_type` (CALL|PUT) and `coin` restrict the
+    queries to that type and to pairs having that coin as base or quote; empty means all. Returns generated_utc,
+    partial, pairs_total, pairs_done, failures, truncated_pairs (requests whose total exceeded the batch of 100),
     excluded_not_purchasable and the ranked rows."""
     if get is None:
         get = signed_getter(*load_credentials())  # raises CredentialsError before any request
     t0 = clock()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     result = dict(generated_utc=now, partial=False, pairs_total=0, pairs_done=0, failures=0,
-                  excluded_not_purchasable=0, listings_total=0, failure_messages={}, rows=[])
+                  excluded_not_purchasable=0, truncated_pairs=0, listings_total=0, failure_messages={}, rows=[])
     status, info = get(base_url + EXCHANGE_INFO, None)
     if status != 200 or not isinstance(info, dict):
         result.update(partial=True, failures=1)
         return result
     pairs = build_universe(info, quotes)
+    if coin:
+        pairs = [p for p in pairs if coin.upper() in p]
     result["pairs_total"] = len(pairs)
     stop = threading.Event()
     lock = threading.Lock()
-    out = dict(done=0, failures=0, listings=[], msgs=Counter())
+    out = dict(done=0, failures=0, truncated=0, listings=[], msgs=Counter())
 
     def out_of_time() -> bool:
         if stop.is_set() or clock() - t0 >= budget_s:
@@ -204,12 +203,14 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
         return stop.is_set()
 
     def work(pair):
-        found, fails = [], 0
-        for q in queries_for(pair):
+        found, fails, trunc = [], 0, 0
+        for q in queries_for(pair, option_type):
             if out_of_time():
                 return  # pair left unfinished: not counted as done
             try:
-                found.extend(fetch_listings(q, get, base_url))
+                items, cut = fetch_listings(q, get, base_url)
+                found.extend(items)
+                trunc += cut
             except RateLimited:
                 stop.set()
                 return
@@ -220,13 +221,14 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None,
         with lock:
             out["done"] += 1
             out["failures"] += fails
+            out["truncated"] += trunc
             out["listings"].extend(found)
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(work, pairs))
     rows, excluded = rank(out["listings"])
     result.update(partial=stop.is_set() or out["done"] < len(pairs), pairs_done=out["done"],
-                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows,
+                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows, truncated_pairs=out["truncated"],
                   listings_total=len({x.get("id") for x in out["listings"]}),
                   failure_messages=dict(out["msgs"].most_common(5)))
     return result

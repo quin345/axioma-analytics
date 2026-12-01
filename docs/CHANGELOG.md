@@ -5,6 +5,12 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-01
 
+### Dual Investment: one batch per request, 100-row cap, per-filter refresh (branch `feat/dual-investment-cap100`, not merged)
+- Each product-list request asks one batch only (`pageSize=100`, `pageIndex=1`); the pagination loop is gone. The API returns listings in its own order, not by APR, so a request whose `total` exceeds the 100 returned may hide higher-APR listings: counted as `truncated_pairs` and shown as a note on the page (not fixed by paginating).
+- The page shows at most the top 100 purchasable listings by APR among those matching the filters ("showing top N of M matching"); ranks stay those of the full ranking. The top 10 / all toggle (`show`) is removed.
+- Refresh posts the page's filter values (optionType, coin, tenor, minapr). Only optionType and coin shape the requests (CALL or PUT only; only pairs having that coin as base or quote); tenor and minapr stay post-filters. The result is stored with the filters it was fetched for and the page shows "fetched for: type=..., coin=...". An unfiltered refresh makes 1 (exchangeInfo) + pairs x 4 requests (was up to several pages each). Budget 60 s, 4 workers, 429/418 stop, signing and failure counting unchanged.
+- Tests: `admin_app/tests/test_dual_investment.py` (32, no network); full `admin_app/tests` run before commit.
+
 ### Dual Investment page: filters and top 10 / all (branch `feat/dual-investment-apr`, not merged)
 - `GET /admin/dual-investment` filters the cached result server-side; query params `optionType` (CALL|PUT), `coin` (investCoin or exercisedCoin), `minapr` (percent, >= 0), `tenor` (duration days), `show` (`top10` default | `all`). Invalid or unknown values fall back to the default, never an error. Plain GET form with Apply and Clear; "N of M listings match" above the table; Show all / Show top 10 link keeps the filters. Rank # stays the position in the full ranking (not re-numbered after filtering), stated on the page. Refresh is still the only POST (CSRF).
 - The APR unit is confirmed by the owner as a decimal fraction shown as percent (live sweep: 862 pairs, 0 failures, 8348 purchasable listings).

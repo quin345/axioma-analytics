@@ -18,6 +18,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from functools import wraps
+from urllib.parse import urlencode
 
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
@@ -780,11 +781,14 @@ def create_app(config: dict | None = None) -> Flask:
     @login_required
     def dual_investment_refresh():
         csrf_or_403("dual investment refresh")
+        f = dual_investment_pages.parse_filters(request.form)
         try:
-            dual_cache["res"] = (cfg["dual_refresh"] or dual_investment.refresh)()
+            res = (cfg["dual_refresh"] or dual_investment.refresh)(option_type=f["optionType"], coin=f["coin"])
+            dual_cache["res"] = dict(res, fetched_for={k: f[k] for k in ("optionType", "coin", "tenor", "minapr")})
         except dual_investment.CredentialsError as e:
             return f"Refresh failed: {e}", 500
-        return redirect("/admin/dual-investment")
+        q = {k: f[k] for k in ("optionType", "coin", "minapr", "tenor") if f[k] not in ("", None)}
+        return redirect("/admin/dual-investment" + ("?" + urlencode(q) if q else ""))
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")

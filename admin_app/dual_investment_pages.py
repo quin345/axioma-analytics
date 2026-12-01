@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from urllib.parse import urlencode
 
-TOP_N = 10
+from admin_app.dual_investment import MAX_ROWS_SHOWN
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin - dual investment</title>
 <body style="font-family:sans-serif;max-width:96rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
@@ -17,7 +17,7 @@ def _page(body: str) -> str:
 
 def parse_filters(args) -> dict:
     """Query params -> filters; anything unknown or invalid falls back to its default (never raises).
-    Accepted: optionType (CALL|PUT), coin, minapr (>= 0, percent), tenor (days, integer), show (top10|all)."""
+    Accepted: optionType (CALL|PUT), coin, minapr (>= 0, percent), tenor (days, integer)."""
     opt = (args.get("optionType") or "").upper()
     try:
         minapr = float(args.get("minapr") or "")
@@ -29,7 +29,7 @@ def parse_filters(args) -> dict:
     except ValueError:
         tenor = None
     return dict(optionType=opt if opt in ("CALL", "PUT") else "", coin=(args.get("coin") or "").strip().upper()[:20],
-                minapr=minapr, tenor=tenor, show="all" if args.get("show") == "all" else "top10")
+                minapr=minapr, tenor=tenor)
 
 
 def view(res: dict | None, f: dict) -> dict:
@@ -48,32 +48,36 @@ def view(res: dict | None, f: dict) -> dict:
              and (f["minapr"] is None or r["apr_pct"] >= f["minapr"])
              and (f["tenor"] is None or r["duration_days"] == f["tenor"])]
 
-    def link(show):
-        q = {k: f[k] for k in ("optionType", "coin", "minapr", "tenor") if f[k] not in ("", None)}
-        return "/admin/dual-investment?" + urlencode(dict(q, show=show))
-    return dict(f=f, coins=coins, tenors=tenors, total=len(rows), n_match=len(match),
-                shown=match if f["show"] == "all" else match[:TOP_N], toggle_all=link("all"), toggle_top=link("top10"))
+    return dict(f=f, coins=coins, tenors=tenors, total=len(rows), n_match=len(match), shown=match[:MAX_ROWS_SHOWN],
+                cap=MAX_ROWS_SHOWN)
 
 
 PAGE_HTML = _page("""<h1>Binance Dual Investment - APR ranking</h1>
 <p>Purchasable listings (public Binance API) sorted by APR, ties by earlier settle date. Read-only: nothing is
 subscribed or ordered here.</p>
 <form method="post" action="/admin/dual-investment/refresh" style="display:inline">
-<input type="hidden" name="csrf" value="{{ csrf }}"><button>Refresh</button></form>
-<small>(takes up to about a minute)</small>
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="optionType" value="{{ v.f.optionType }}"><input type="hidden" name="coin" value="{{ v.f.coin }}">
+<input type="hidden" name="tenor" value="{{ v.f.tenor if v.f.tenor is not none else '' }}">
+<input type="hidden" name="minapr" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
+<button>Refresh</button></form>
+<small>(takes up to about a minute; fetches only the type and coin of the current filters)</small>
 {% if not res %}<p>Not loaded yet; press Refresh.</p>{% else %}
 <p>Generated {{ res.generated_utc }} UTC |
 {% if res.partial %}<b style="color:#b00">PARTIAL</b>{% else %}complete{% endif %}: pairs {{ res.pairs_done }}/{{ res.pairs_total }} |
+fetched for: type={{ res.fetched_for.optionType or "any" }}, coin={{ res.fetched_for.coin or "any" }}
+(tenor={{ res.fetched_for.tenor if res.fetched_for.tenor is not none else "any" }} and min APR={{ res.fetched_for.minapr if res.fetched_for.minapr is not none else "none" }} are applied to the result only) |
 failures {{ res.failures }} | not purchasable (excluded) {{ res.excluded_not_purchasable }} | ranked {{ res.rows|length }}</p>
 <form method="get" action="/admin/dual-investment">
 Type <select name="optionType"><option value="">any</option>{% for o in ("CALL", "PUT") %}<option{% if v.f.optionType == o %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
 Coin <select name="coin"><option value="">any</option>{% for c in v.coins %}<option{% if v.f.coin == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
 Min APR % <input name="minapr" size="6" value="{{ v.f.minapr if v.f.minapr is not none else '' }}">
 Tenor (days) <select name="tenor"><option value="">any</option>{% for t in v.tenors %}<option value="{{ t }}"{% if v.f.tenor == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
-<input type="hidden" name="show" value="{{ v.f.show }}"><button>Apply</button> <a href="/admin/dual-investment">Clear</a></form>
-<p>{{ v.n_match }} of {{ v.total }} listings match. Showing {{ v.shown|length }}
-{% if v.f.show == "top10" %}(top 10) - <a href="{{ v.toggle_all }}">Show all {{ v.n_match }}</a>{% else %}(all) - <a href="{{ v.toggle_top }}">Show top 10</a>{% endif %}.
+<button>Apply</button> <a href="/admin/dual-investment">Clear</a></form>
+<p>{{ v.n_match }} of {{ v.total }} listings match; showing top {{ v.shown|length }} of {{ v.n_match }} matching (cap {{ v.cap }}).
 <br><small>Rank # is the position in the full ranking, not re-numbered after filtering.</small></p>
+{% if res.truncated_pairs %}<p><b>Note:</b> {{ res.truncated_pairs }} requests had more listings than the 100 fetched (one batch per request, no
+pagination, the API order is not by APR), so some higher-APR listings may be missing.</p>{% endif %}
 <table border="1" cellpadding="4"><tr><th>#</th><th>Type</th><th>Invest</th><th>Target</th><th>Strike</th><th>APR %</th>
 <th>Days</th><th>Settle UTC</th><th>Min</th><th>Max</th><th>Purchase end UTC</th><th>Id</th></tr>
 {% for r in v.shown %}<tr><td>{{ r.rank }}</td><td>{{ r.optionType }}</td><td>{{ r.investCoin }}</td><td>{{ r.exercisedCoin }}</td>
