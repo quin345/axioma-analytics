@@ -779,7 +779,10 @@ def create_app(config: dict | None = None) -> Flask:
     @login_required
     def dual_investment_refresh():
         csrf_or_403("dual investment refresh")
-        dual_cache["res"] = (cfg["dual_refresh"] or dual_investment.refresh)()
+        try:
+            dual_cache["res"] = (cfg["dual_refresh"] or dual_investment.refresh)()
+        except dual_investment.CredentialsError as e:
+            return f"Refresh failed: {e}", 500
         return redirect("/admin/dual-investment")
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----

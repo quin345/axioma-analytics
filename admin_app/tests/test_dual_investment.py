@@ -98,6 +98,54 @@ class LogicTests(unittest.TestCase):
         self.assertLess(res["pairs_done"], res["pairs_total"])
 
 
+class SigningTests(unittest.TestCase):
+    DOC_SECRET = "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j"  # Binance docs example
+    DOC_QS = ("symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000"
+              "&timestamp=1499827319559")
+    DOC_SIG = "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71"
+
+    def test_known_signature(self):
+        params = dict(p.split("=") for p in self.DOC_QS.split("&"))
+        self.assertEqual(di.sign_query(params, self.DOC_SECRET), self.DOC_QS + "&signature=" + self.DOC_SIG)
+
+    def test_signed_getter_attaches_header_timestamp_signature(self):
+        seen = []
+        g = di.signed_getter("FAKEKEY", "fakesecret", now_ms=lambda: 1234, send=lambda u, h: seen.append((u, h)) or (200, {}))
+        g("https://x" + di.PRODUCT_LIST, dict(optionType="PUT", pageIndex=1))
+        url, headers = seen[0]
+        self.assertEqual(headers, {"X-MBX-APIKEY": "FAKEKEY"})
+        qs, sig = url.split("?")[1].rsplit("&signature=", 1)
+        self.assertEqual(qs, "optionType=PUT&pageIndex=1&timestamp=1234")
+        self.assertEqual(url.split("?")[1], di.sign_query(dict(optionType="PUT", pageIndex=1, timestamp=1234), "fakesecret"))
+        self.assertEqual(len(sig), 64)
+
+    def test_credentials_env_first_then_file_else_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "env"
+            f.write_text("OTHER=1\nBINANCE_API_KEY=filekey\nBINANCE_API_SECRET='filesecret'\n")
+            self.assertEqual(di.load_credentials({}, str(f)), ("filekey", "filesecret"))
+            self.assertEqual(di.load_credentials({"BINANCE_API_KEY": "ek", "BINANCE_API_SECRET": "es"}, str(f)), ("ek", "es"))
+            f.write_text("BINANCE_API_KEY=onlykey\n")
+            with self.assertRaises(di.CredentialsError) as cm:
+                di.load_credentials({}, str(f))
+            self.assertIn("BINANCE_API_SECRET", str(cm.exception))
+            self.assertNotIn("onlykey", str(cm.exception))
+            with self.assertRaises(di.CredentialsError):
+                di.load_credentials({}, str(Path(d) / "missing"))
+
+    def test_refresh_without_credentials_makes_no_call(self):
+        from unittest import mock
+        with mock.patch.object(di, "load_credentials", side_effect=di.CredentialsError("missing")), \
+                mock.patch.object(di.requests, "get") as rg:
+            with self.assertRaises(di.CredentialsError):
+                di.refresh(["USDT"])
+            rg.assert_not_called()
+
+    def test_failure_messages_reported(self):
+        res = di.refresh(["USDT"], get=Fake(fail=[("PUT", "BTC", "USDT")]))
+        self.assertIn("code -1002: nope", res["failure_messages"])
+
+
 FAKE_RESULT = dict(generated_utc="2026-12-01 10:00:00", partial=True, pairs_total=9, pairs_done=7, failures=3,
                    excluded_not_purchasable=5,
                    rows=di.rank([item("AAA111", 0.4321)])[0])

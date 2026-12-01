@@ -6,20 +6,25 @@ guessing). Listings are deduplicated by id; only canPurchase listings are ranked
 ascending.
 
 APR unit: assumed to be a decimal fraction (0.12 = 12 %) and shown as a percent (apr * 100, 2 decimals). It could not
-be verified against a real value: when this was written the endpoint answered {"code":-2014,"msg":"API-key format
-invalid."} without an API key, so every product request counts as a failure until Binance serves it keyless.
+be verified in the sandbox; the endpoint answers -2014 without a key and needs a signed request.
 
-A failing request (non-200, or a body with a negative "code") is counted, never fatal. HTTP 429/418 stops the run
+The request is signed (timestamp + HMAC-SHA256 signature, key in X-MBX-APIKEY); credentials come
+from the environment or the main checkout's .env and are never logged. A failing request (non-200, or a body with a negative "code") is counted, never fatal. HTTP 429/418 stops the run
 early and marks it partial. The run also stops when the time budget is used up (partial: pairs done / total)."""
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
+import os
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from urllib.parse import urlencode
 
 import requests
 
@@ -32,6 +37,58 @@ WORKERS = 4
 PAGE_SIZE = 100
 REQUEST_TIMEOUT_S = 10
 MAX_PAGES = 50  # safety bound per query
+ENV_FILE = "/root/axioma-analytics/.env"  # read-only fallback; only the two names below are parsed
+KEY_VAR, SECRET_VAR = "BINANCE_API_KEY", "BINANCE_API_SECRET"
+
+
+class CredentialsError(Exception):
+    """BINANCE_API_KEY / BINANCE_API_SECRET missing (the message never contains a value)."""
+
+
+def load_credentials(environ=None, env_file: str = ENV_FILE) -> tuple[str, str]:
+    """(key, secret) from the environment first, else from env_file (only those two names are read)."""
+    env = os.environ if environ is None else environ
+    vals = {k: (env.get(k) or "").strip() for k in (KEY_VAR, SECRET_VAR)}
+    if not all(vals.values()):
+        try:
+            with open(env_file) as f:
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    k = k.removeprefix("export ").strip()
+                    if sep and k in vals and not vals[k]:
+                        vals[k] = v.strip().strip("'\"")
+        except OSError:
+            pass
+    missing = [k for k in (KEY_VAR, SECRET_VAR) if not vals[k]]
+    if missing:
+        raise CredentialsError(f"missing {', '.join(missing)} (environment or {env_file}); "
+                               "the product list needs a signed request, not calling unsigned")
+    return vals[KEY_VAR], vals[SECRET_VAR]
+
+
+def sign_query(params: dict, secret: str) -> str:
+    """Query string in the order of params, plus signature = HMAC-SHA256 hex of that exact string."""
+    qs = urlencode(params)
+    return qs + "&signature=" + hmac.new(secret.encode(), qs.encode(), hashlib.sha256).hexdigest()
+
+
+def signed_getter(key: str, secret: str, now_ms=lambda: int(time.time() * 1000), send=None):
+    """Getter that signs product-list requests (timestamp, signature, X-MBX-APIKEY header); other URLs go unsigned.
+    `send(url, headers)` -> (status, body) is the transport (default: requests)."""
+    def default_send(url, headers):
+        r = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT_S)
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        return r.status_code, body
+
+    def get(url, params=None):
+        if not url.endswith(PRODUCT_LIST):
+            return http_get(url, params)
+        full = url + "?" + sign_query(dict(params or {}, timestamp=now_ms()), secret)
+        return (send or default_send)(full, {"X-MBX-APIKEY": key})
+    return get
 
 
 class RateLimited(Exception):
@@ -121,14 +178,16 @@ def rank(listings: list[dict]) -> tuple[list[dict], int]:
     return rows, excluded
 
 
-def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=http_get, clock=time.monotonic,
+def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=None, clock=time.monotonic,
             base_url: str = BASE, workers: int = WORKERS) -> dict:
     """One full refresh. Returns generated_utc, partial, pairs_total, pairs_done, failures,
     excluded_not_purchasable and the ranked rows."""
+    if get is None:
+        get = signed_getter(*load_credentials())  # raises CredentialsError before any request
     t0 = clock()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     result = dict(generated_utc=now, partial=False, pairs_total=0, pairs_done=0, failures=0,
-                  excluded_not_purchasable=0, rows=[])
+                  excluded_not_purchasable=0, listings_total=0, failure_messages={}, rows=[])
     status, info = get(base_url + EXCHANGE_INFO, None)
     if status != 200 or not isinstance(info, dict):
         result.update(partial=True, failures=1)
@@ -137,7 +196,7 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=http_
     result["pairs_total"] = len(pairs)
     stop = threading.Event()
     lock = threading.Lock()
-    out = dict(done=0, failures=0, listings=[])
+    out = dict(done=0, failures=0, listings=[], msgs=Counter())
 
     def out_of_time() -> bool:
         if stop.is_set() or clock() - t0 >= budget_s:
@@ -154,8 +213,10 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=http_
             except RateLimited:
                 stop.set()
                 return
-            except Exception:
+            except Exception as e:
                 fails += 1
+                with lock:
+                    out["msgs"][str(e)[:120]] += 1
         with lock:
             out["done"] += 1
             out["failures"] += fails
@@ -165,7 +226,9 @@ def refresh(quotes=DEFAULT_QUOTES, budget_s: float = DEFAULT_BUDGET_S, get=http_
         list(ex.map(work, pairs))
     rows, excluded = rank(out["listings"])
     result.update(partial=stop.is_set() or out["done"] < len(pairs), pairs_done=out["done"],
-                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows)
+                  failures=out["failures"], excluded_not_purchasable=excluded, rows=rows,
+                  listings_total=len({x.get("id") for x in out["listings"]}),
+                  failure_messages=dict(out["msgs"].most_common(5)))
     return result
 
 
@@ -192,7 +255,11 @@ def main(argv=None) -> int:
     ap.add_argument("--top", type=int, default=None, help="show only the best N rows")
     ap.add_argument("--json", action="store_true", help="print JSON instead of a table")
     a = ap.parse_args(argv)
-    res = refresh([q for q in a.quotes.split(",") if q], a.budget)
+    try:
+        res = refresh([q for q in a.quotes.split(",") if q], a.budget)
+    except CredentialsError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if a.top:
         res = dict(res, rows=res["rows"][:a.top])
     print(json.dumps(res, indent=1) if a.json else format_table(res))

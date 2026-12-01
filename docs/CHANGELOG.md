@@ -10,8 +10,8 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Pair universe: spot `exchangeInfo` symbols with status TRADING and quote asset in a configurable set (default USDT, USDC, FDUSD, BTC, ETH, BNB). Per pair 4 queries (CALL and PUT, each with both coin orientations, since the spec reads exercisedCoin / investCoin per product type), pageSize 100 until `total` or an empty page; 4 worker threads.
 - Ranking: dedupe by listing id, keep `canPurchase == true` (the rest is counted as excluded), sort by apr descending, ties by settleDate ascending; apr assumed a decimal fraction, shown as percent with 2 decimals.
 - Time budget 60 s per refresh (inside the gunicorn 90 s worker timeout); when it runs out, or on HTTP 429/418, the result is marked partial (pairs done / total). A failing request (non-200, negative `code`) is counted, not fatal.
-- Finding: on 2026-12-01 `/sapi/v1/dci/product/list` answered `{"code":-2014,"msg":"API-key format invalid."}` for a keyless request (all 2140 requests of a USDT-quote run failed), although the schema calls it public. The ranking stays empty until the endpoint is served keyless or an API key header is added (owner's decision); the apr unit is therefore unverified.
-- Tests: `admin_app/tests/test_dual_investment.py` (14, no network); full `admin_app/tests` 273 passed.
+- Signed requests: `/sapi/v1/dci/product/list` answers -2014 keyless (and -1002 with the key header only), so every request carries `timestamp` + HMAC-SHA256 `signature` and the `X-MBX-APIKEY` header. `BINANCE_API_KEY` / `BINANCE_API_SECRET` are read from the environment, else from the main checkout `.env` (read-only, only those two names); missing credentials fail with an error and never fall back to an unsigned call. Values are never logged or printed. APR unit still to be checked against the live sweep (a positions row shows "2.0941" for a 2-day PUT).
+- Tests: `admin_app/tests/test_dual_investment.py` (19, no network, no real secrets); full `admin_app/tests` 278 passed.
 
 ## 2026-11-28
 
