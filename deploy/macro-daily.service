@@ -1,0 +1,20 @@
+# Daily FRED sync into Fabric SQL: market.us_treasury_10y (DGS10) and market.vix_index (VIXCLS). Idempotent.
+# Started by macro-daily.timer. Run once by hand:  systemctl start macro-daily.service
+#
+#   install -m 0644 /root/axioma-analytics/deploy/macro-daily.service /root/axioma-analytics/deploy/macro-daily.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now macro-daily.timer
+
+[Unit]
+Description=FRED macro series (10y Treasury yield, VIX) -> Fabric SQL market.*
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/axioma-analytics
+ExecStart=/root/axioma-analytics/venv/bin/python -m tools.macro_daily
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Nice=5
+ProtectHome=read-only
+NoNewPrivileges=true
+PrivateTmp=true

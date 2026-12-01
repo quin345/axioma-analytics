@@ -7,10 +7,11 @@ from . import _vendor  # noqa: F401
 from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoHeartbeatEvent
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountAuthReq, ProtoOAApplicationAuthReq, ProtoOAGetTickDataReq,
-    ProtoOASymbolsListReq, ProtoOAVersionReq)
+    ProtoOAGetTrendbarsReq, ProtoOASymbolByIdReq, ProtoOASymbolsListReq, ProtoOAVersionReq)
 
 ALLOWED = (ProtoOAApplicationAuthReq, ProtoOAAccountAuthReq, ProtoOASymbolsListReq,
-           ProtoOAGetTickDataReq, ProtoOAVersionReq, ProtoHeartbeatEvent)
+           ProtoOASymbolByIdReq, ProtoOAGetTickDataReq, ProtoOAGetTrendbarsReq, ProtoOAVersionReq,
+           ProtoHeartbeatEvent)
 
 
 class ForbiddenMessage(RuntimeError):

@@ -1,0 +1,42 @@
+# Read-only cTrader trendbar (OHLCV) collector: acgmarkets 49208255, XAUUSD.pro, every period M1..MN1.
+# Writes Fabric SQL axioma-research: bars.ctrader_ohlcv (closed bars only) and bars.ctrader_ohlcv_progress.
+# Connection settings from /root/axioma-analytics/.env (ADONET-connection-string, service principal), as the loaders use.
+# Backfill walks each period back to the broker's first bar (M1 from 2024-02-19), then polls every 60 s for new bars.
+# Rate: one request per 0.5 s at most (ReadOnlySession MAX_RPS=2, below the 5 req/s historical-data limit);
+# REQUEST_FREQUENCY_EXCEEDED backs off 5 s / 20 s / 60 s. Any other error exits 1; Restart=on-failure brings it back.
+#
+#   install -m 0644 /root/axioma-analytics/deploy/ctrader-bars-acgmarkets-xauusd.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now ctrader-bars-acgmarkets-xauusd
+#   journalctl -u ctrader-bars-acgmarkets-xauusd -f
+
+[Unit]
+Description=cTrader OHLCV (trendbar) collector acgmarkets 49208255 XAUUSD.pro -> Fabric bars.ctrader_ohlcv
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/axioma-analytics
+ExecStart=/root/axioma-analytics/venv/bin/python -m tools.ctrader_bars --env-file /etc/ctrader-collector/disabled/acgmarkets-49208255-XAUUSD.env.disabled --periods all --cycle-s 60
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=60
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+Nice=5
+MemoryMax=512M
+CPUQuota=25%
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

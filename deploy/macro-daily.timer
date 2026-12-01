@@ -1,0 +1,11 @@
+# FRED publishes the previous day's VIX and yield in the morning; 08:30 UTC is after that.
+[Unit]
+Description=Daily FRED macro sync (08:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+Unit=macro-daily.service
+
+[Install]
+WantedBy=timers.target
