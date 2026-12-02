@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Binance 5-minute screen: run, UNDERPOWERED (branch `research/bn5m-screen`)
+- `research/run_screen_binance5m.py` on the 2026-11-20 to 12-02 window: exit 3, `UNDERPOWERED.md`; nothing ranked or confirmed. Full UTC days: BTCUSDT 10, ETHUSDT 10, XAUUSDT 11 (all met). XAUTUSDT 2 of 10: `binance-collector@XAUTUSDT` has been stopped since 2026-11-23 13:56 UTC (owner removed it from the admin page), so its days will not accumulate on their own.
+- The screen's stated earliest valid date (2026-12-11) assumes XAUTUSDT collection resumes. Options for the owner: re-enable the XAUTUSDT collector, or pre-register a screen without XAUTUSDT (a new screen with a recorded reason). No findings were written.
+
 ### Dual Investment positions: filters (branch `feat/dual-positions-filter`)
 - `/admin/dual-investment/positions` filters, as GET query params, applied to the cached read (no Binance call): status (active / settled), type (CALL / PUT), invest coin and target coin (repeatable), exercised (yes / no; matches settled positions only). Invalid values are ignored.
 - The summary tiles and the counts follow the filtered rows; the page shows "Showing N of M". Coin choices come from the full read, so a filter never hides its own options.
