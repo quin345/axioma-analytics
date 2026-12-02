@@ -2,6 +2,8 @@
 The only action is Refresh (re-reads the positions); nothing here subscribes, settles or transfers."""
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Axioma admin - dual investment positions</title>
 <body style="font-family:sans-serif;max-width:96rem;margin:2rem auto">{% block b %}{% endblock %}</body>"""
 
@@ -10,17 +12,83 @@ def _page(body: str) -> str:
     return _PAGE.replace("{% block b %}{% endblock %}", body)
 
 
-def view(res: dict | None) -> dict:
-    """Template context: summary and rows of the cached read (empty when not loaded)."""
-    return dict(res=res, rows=res["rows"] if res else [], s=res["summary"] if res else None)
+import re
+
+from admin_app import dual_positions as dp
+
+COIN_RE = re.compile(r"^[A-Z0-9]{1,20}$")
+STATUS = {"active": dp.ACTIVE, "settled": dp.SETTLED}
+EXERCISED = {"yes": True, "no": False}
+
+
+def _multi(args, name, ok) -> list[str]:
+    """Repeated query param -> sorted unique upper-case values accepted by `ok` (empty and invalid ones dropped)."""
+    out = {v.strip().upper() for v in args.getlist(name)}
+    return sorted(v for v in out if v and ok(v))
+
+
+def parse_filters(args) -> dict:
+    """Query params -> filters; anything unknown or invalid is ignored (never raises).
+    status: active | settled (anything else = all); optionType: CALL | PUT (repeatable); invest / target: coins
+    (repeatable); exercised: yes | no (anything else = all; active positions have no outcome, so they only match "all")."""
+    return dict(status=args.get("status") if args.get("status") in STATUS else "",
+                optionType=_multi(args, "optionType", lambda v: v in ("CALL", "PUT")),
+                invest=_multi(args, "invest", COIN_RE.match), target=_multi(args, "target", COIN_RE.match),
+                exercised=args.get("exercised") if args.get("exercised") in EXERCISED else "")
+
+
+def choices(res: dict | None) -> tuple[list[str], list[str]]:
+    """(invest coins, target coins) present in the cached positions."""
+    rows = res["rows"] if res else []
+    return sorted({r["investCoin"] for r in rows if r["investCoin"]}), sorted({r["exercisedCoin"] for r in rows if r["exercisedCoin"]})
+
+
+def _keep(r: dict, f: dict) -> bool:
+    if f["status"] and r["status"] not in STATUS[f["status"]]:
+        return False
+    if f["optionType"] and r["optionType"] not in f["optionType"]:
+        return False
+    if f["invest"] and r["investCoin"] not in f["invest"]:
+        return False
+    if f["target"] and r["exercisedCoin"] not in f["target"]:
+        return False
+    if f["exercised"] and r["exercised"] is not EXERCISED[f["exercised"]]:
+        return False
+    return True
+
+
+def view(res: dict | None, f: dict | None = None) -> dict:
+    """Template context: rows and summary after the filters (the summary is over the filtered rows only), the
+    counts before and after, and the choices offered by the cached read (empty when not loaded)."""
+    f = f or parse_filters({})
+    all_rows = res["rows"] if res else []
+    rows = [r for r in all_rows if _keep(r, f)]
+    inv, tgt = choices(res)
+    return dict(res=res, rows=rows, s=dp.summarise(rows) if res else None, f=f, total=len(all_rows),
+                n_shown=len(rows), invest_choices=inv, target_choices=tgt,
+                q=urlencode({k: v for k, v in dict(status=f["status"], optionType=f["optionType"], invest=f["invest"],
+                                                  target=f["target"], exercised=f["exercised"]).items() if v}, doseq=True))
 
 
 PAGE_HTML = _page("""<h1>Binance Dual Investment - my positions</h1>
 <p>Positions of this account (signed read of the Binance API). Read-only: nothing is subscribed, settled or moved here.
 APR is shown as the reported decimal x 100 (annual %). Est. interest = amount x APR x days / 365. Realised interest
 = settle amount - subscribed amount, for settled positions not exercised (settled in the invest coin).</p>
+<form method="get" action="/admin/dual-investment/positions">
+Status <select name="status"><option value="">all</option>
+<option value="active"{% if v.f.status == "active" %} selected{% endif %}>active (not yet settled)</option>
+<option value="settled"{% if v.f.status == "settled" %} selected{% endif %}>settled</option></select>
+Type <select name="optionType" multiple size="2">{% for o in ("CALL", "PUT") %}<option{% if o in v.f.optionType %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+Invest coin <select name="invest" multiple size="4">{% for c in v.invest_choices %}<option{% if c in v.f.invest %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+Target coin <select name="target" multiple size="4">{% for c in v.target_choices %}<option{% if c in v.f.target %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+Exercised <select name="exercised"><option value="">all</option>
+<option value="yes"{% if v.f.exercised == "yes" %} selected{% endif %}>yes</option>
+<option value="no"{% if v.f.exercised == "no" %} selected{% endif %}>no</option></select>
+<small>(none selected = all; Ctrl-click for several; "exercised" only matches settled positions)</small>
+<button>Apply</button> <a href="/admin/dual-investment/positions">Clear</a></form>
+<p>Showing {{ v.n_shown }} of {{ v.total }} positions{% if v.f.status or v.f.optionType or v.f.invest or v.f.target or v.f.exercised %} (filtered; summary below is for the filtered positions){% endif %}.</p>
 <form method="post" action="/admin/dual-investment/positions/refresh" style="display:inline">
-<input type="hidden" name="csrf" value="{{ csrf }}"><button>Refresh</button></form>
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="q" value="{{ v.q }}"><button>Refresh</button></form>
 {% if not res %}<p>Not loaded yet; press Refresh.</p>{% if error %}<p style="color:#b00">{{ error }}</p>{% endif %}
 {% else %}
 <p>Generated {{ res.generated_utc }} UTC | {{ s.count }} positions</p>
