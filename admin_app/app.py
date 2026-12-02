@@ -18,10 +18,11 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from functools import wraps
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
+from werkzeug.datastructures import MultiDict
 
 from . import (account_tokens, auth, binance_collectors, collector_guard, collectors, ctid_pages, ctid_store,
                ctrader_accounts, ctrader_oauth, deploy, deploy_pages, dual_investment, dual_investment_pages, dual_positions,
@@ -809,15 +810,18 @@ def create_app(config: dict | None = None) -> Flask:
     def dual_positions_page():
         if positions_cache["res"] is None and positions_cache["error"] is None:
             positions_load()  # first view reads once; later reads only on Refresh
+        ctx = dual_positions_pages.view(positions_cache["res"], dual_positions_pages.parse_filters(request.args))
         return render_template_string(dual_positions_pages.PAGE_HTML, csrf=csrf_token(), error=positions_cache["error"],
-                                      **dual_positions_pages.view(positions_cache["res"]))
+                                      v=ctx, **ctx)
 
     @app.post("/admin/dual-investment/positions/refresh")
     @login_required
     def dual_positions_refresh():
         csrf_or_403("dual investment positions refresh")
         positions_load()
-        return redirect("/admin/dual-investment/positions")
+        fargs = MultiDict(parse_qsl(request.form.get("q", "")))  # the filters the user had on the page
+        qs = dual_positions_pages.view(None, dual_positions_pages.parse_filters(fargs))["q"]
+        return redirect("/admin/dual-investment/positions" + ("?" + qs if qs else ""))
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")

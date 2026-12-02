@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-02
+
+### Dual Investment positions: filters (branch `feat/dual-positions-filter`)
+- `/admin/dual-investment/positions` filters, as GET query params, applied to the cached read (no Binance call): status (active / settled), type (CALL / PUT), invest coin and target coin (repeatable), exercised (yes / no; matches settled positions only). Invalid values are ignored.
+- The summary tiles and the counts follow the filtered rows; the page shows "Showing N of M". Coin choices come from the full read, so a filter never hides its own options.
+- Refresh keeps the filters the user had on the page (sent as a hidden query string, redirect back with the same query).
+- Tests: `admin_app/tests/test_dual_positions.py` (28 positions tests, including filter combinations, the summary over filtered rows, and refresh keeping the filters); full `admin_app/tests` run: 333 passed.
+
 ## 2026-12-01
 
 ### Dual Investment positions: APR x100, exercise outcome and realised interest (branch `feat/dual-positions-exercise`, not merged)

@@ -209,5 +209,93 @@ class RouteTests(_Base):
         self.assertIn('href="/admin/dual-investment/positions"', t)
 
 
+class FilterTests(unittest.TestCase):
+    def setUp(self):
+        from admin_app import dual_positions_pages as pg
+        self.pg = pg
+        self.res = dict(generated_utc="x", rows=dp.refresh(get=FakeGet([
+            raw(1, "SETTLED", 100, 0.02, 1, target="BTC", exercised=False),
+            raw(2, "SETTLED", 200, 0.03, 1, target="ETH", exercised=True, settle_asset="ETH", settle_amount=0.1),
+            raw(3, "PURCHASE_SUCCESS", 50, 0.02, 2, target="ETH"),
+            raw(4, "PURCHASE_SUCCESS", 70, 0.02, 2, target="SOL", invest="USDC"),
+        ]))["rows"])
+        self.res["summary"] = dp.summarise(self.res["rows"])
+
+    def ids(self, query):
+        from werkzeug.datastructures import MultiDict
+        from urllib.parse import parse_qsl
+        v = self.pg.view(self.res, self.pg.parse_filters(MultiDict(parse_qsl(query))))
+        return [r["id"] for r in v["rows"]], v
+
+    def test_no_filter_shows_all(self):
+        ids, v = self.ids("")
+        self.assertEqual(ids, ["3", "4", "1", "2"])  # active first, then settle date
+        self.assertEqual((v["total"], v["n_shown"]), (4, 4))
+
+    def test_status(self):
+        self.assertEqual(self.ids("status=active")[0], ["3", "4"])
+        self.assertEqual(self.ids("status=settled")[0], ["1", "2"])
+        self.assertEqual(self.ids("status=bogus")[0], ["3", "4", "1", "2"])  # invalid = all
+
+    def test_coin_filters_and_repeats(self):
+        self.assertEqual(self.ids("target=ETH")[0], ["3", "2"])
+        self.assertEqual(self.ids("target=ETH&target=SOL")[0], ["3", "4", "2"])
+        self.assertEqual(self.ids("invest=USDC")[0], ["4"])
+        self.assertEqual(self.ids("invest=usdt")[0], ["3", "1", "2"])  # case-insensitive
+
+    def test_exercised_matches_settled_only(self):
+        self.assertEqual(self.ids("exercised=yes")[0], ["2"])
+        self.assertEqual(self.ids("exercised=no")[0], ["1"])
+        self.assertEqual(self.ids("exercised=maybe")[0], ["3", "4", "1", "2"])
+
+    def test_type_and_combined(self):
+        self.assertEqual(self.ids("optionType=CALL")[0], [])
+        self.assertEqual(self.ids("optionType=PUT&status=settled&target=ETH")[0], ["2"])
+
+    def test_summary_is_over_filtered_rows(self):
+        _, v = self.ids("target=ETH")
+        self.assertEqual(v["s"]["count"], 2)
+        self.assertEqual(v["s"]["invested_total"], 250)
+        self.assertEqual(v["s"]["invested_settled"], 200)
+
+    def test_choices_come_from_full_read(self):
+        _, v = self.ids("target=ETH")
+        self.assertEqual(v["target_choices"], ["BTC", "ETH", "SOL"])
+        self.assertEqual(v["invest_choices"], ["USDC", "USDT"])
+
+    def test_query_string_round_trips(self):
+        _, v = self.ids("status=settled&target=ETH&target=BTC&exercised=yes")
+        from urllib.parse import parse_qsl
+        self.assertEqual(sorted(parse_qsl(v["q"])), sorted([("status", "settled"), ("target", "BTC"), ("target", "ETH"), ("exercised", "yes")]))
+
+    def test_not_loaded(self):
+        from werkzeug.datastructures import MultiDict
+        v = self.pg.view(None, self.pg.parse_filters(MultiDict()))
+        self.assertEqual((v["rows"], v["s"], v["total"]), ([], None, 0))
+
+
+class FilterRouteTests(_Base):
+    def test_filter_form_and_filtered_rows(self):
+        self.login()
+        t = self.c.get("/admin/dual-investment/positions?status=settled", base_url=HOST).get_data(as_text=True)
+        self.assertIn('<option value="settled" selected>', t)
+        self.assertIn("Showing 1 of 2 positions", t)
+        self.assertNotIn("PURCHASE_SUCCESS</td>", t)
+
+    def test_refresh_keeps_filters(self):
+        self.login()
+        tok = self.csrf()
+        r = self.c.post("/admin/dual-investment/positions/refresh",
+                        data=dict(csrf=tok, q="status=settled&target=BTC"), base_url=HOST)
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers["Location"], "/admin/dual-investment/positions?status=settled&target=BTC")
+
+    def test_refresh_without_filters_has_no_query(self):
+        self.login()
+        tok = self.csrf()
+        r = self.c.post("/admin/dual-investment/positions/refresh", data=dict(csrf=tok), base_url=HOST)
+        self.assertEqual(r.headers["Location"], "/admin/dual-investment/positions")
+
+
 if __name__ == "__main__":
     unittest.main()
