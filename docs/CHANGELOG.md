@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Hourly cross-market lead-lag into XAUUSD: no predictor supported (branch `research/xmarket-leadlag`)
+- Pre-registered first (`research/xmarket_leadlag/PREREGISTRATION.md`, 560e8d5). 13 predictors (last-hour returns of 12 other broker symbols and gold itself) x 2 targets (next hour, next 4 hours); 15,779 hourly rows.
+- Gate on 100 day-permutation null paths: 13% had a selection (limit 15%); passed. Real run: 0 selected at BH q 0.10 on train; nothing to confirm. Smallest train p 0.08 (USDJPY). See `FINDINGS.md`.
+
 ### XAUUSD predictors, v6 real-data run: no predictor supported (branch `research/xauusd-macro-factors`, not merged)
 - `vix_chg1 ~ fwd_ret_24h`: beta -0.00039, p 0.49; `ret_24h ~ fwd_ret_24h`: beta -0.00010, p 0.89. Neither significant at p < 0.025; VIX sign flips between halves (`FINDINGS_v6_RESULT.md`).
 - Samples were 543 and 402 points, below the 687 assumed in the pre-registration's power note.
