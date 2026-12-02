@@ -3,6 +3,13 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-02
+
+### XAUUSD predictors, option 1 (v5: Newey-West automatic lags): gate failed (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v5 (`PREREGISTRATION_v5.md`, committed before running): v4 with 6 Newey-West lags (the automatic rule at T about 687) instead of 2.
+- Gate on 200 random-walk paths: `vix_chg1 ~ fwd_absret_24h` still rejected in 5.5% (limit 5%); more lags did not change it. The real run was not executed (`FINDINGS_v5_GATE_FAILED.md`).
+- Result: no predictive factor established. The owner must choose between a v6 without the absolute-return target and stopping the study.
+
 ## 2026-12-01
 
 ### XAUUSD predictors, option 2 (fixed predictors, HAC regression): gate failed (branch `research/xauusd-macro-factors`, not merged)
