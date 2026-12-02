@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### XAUUSD predictors, v6 real-data run: no predictor supported (branch `research/xauusd-macro-factors`, not merged)
+- `vix_chg1 ~ fwd_ret_24h`: beta -0.00039, p 0.49; `ret_24h ~ fwd_ret_24h`: beta -0.00010, p 0.89. Neither significant at p < 0.025; VIX sign flips between halves (`FINDINGS_v6_RESULT.md`).
+- Samples were 543 and 402 points, below the 687 assumed in the pre-registration's power note.
+
 ### XAUUSD predictors, v6 gate (2 predictors x signed 24-hour return): passed (branch `research/xauusd-macro-factors`, not merged)
 - Gate on 200 random-walk paths (`PREREGISTRATION_v6.md`): `vix_chg1 ~ fwd_ret_24h` 4.5%, `ret_24h ~ fwd_ret_24h` 2.0%, both under the 5% limit. The real-data run has not been executed (`FINDINGS_v6_GATE_PASSED.md`).
 
