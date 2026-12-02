@@ -101,7 +101,7 @@ def live_period(session, store, symbol_id, period, now_ms):
 
 
 @defer.inlineCallbacks
-def run(session, store, symbol_name, periods, cycle_s=CYCLE_S):
+def run(session, store, symbol_name, periods, cycle_s=CYCLE_S, once=False):
     symbol_id = yield session.open(symbol_name)
     digits = yield session.symbol_digits(symbol_id)  # logged for the record; prices are scaled by 1e5 regardless
     log.info("symbol %s id=%s digits=%s periods=%s", symbol_name, symbol_id, digits, ",".join(periods))
@@ -111,4 +111,6 @@ def run(session, store, symbol_name, periods, cycle_s=CYCLE_S):
             yield backfill_period(session, store, symbol_id, period, now_ms)
             yield live_period(session, store, symbol_id, period, now_ms)
         log.info("cycle done")
+        if once:
+            return
         yield task.deferLater(reactor, cycle_s, lambda: None)

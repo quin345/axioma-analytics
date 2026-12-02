@@ -18,6 +18,7 @@ def main(argv=None):
     ap.add_argument("--store-symbol", default="XAUUSD", help="value of the symbol column in Fabric")
     ap.add_argument("--periods", default="all", help="comma list of M1,M5,H1,... or 'all'")
     ap.add_argument("--cycle-s", type=int, default=60)
+    ap.add_argument("--once", action="store_true", help="one backfill + live cycle, then exit")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     log = logging.getLogger("ctrader_bars")
@@ -48,7 +49,7 @@ def main(argv=None):
         log.error("ABORT: %s", f.getErrorMessage())
         rc["v"] = 1
 
-    d = run(session, store, symbol, periods, cycle_s=a.cycle_s)
+    d = run(session, store, symbol, periods, cycle_s=a.cycle_s, once=a.once)
     d.addErrback(fail)
     d.addBoth(lambda _: (session.close(), fab.close(), reactor.stop()))
     signal.signal(signal.SIGTERM, lambda *_: reactor.callFromThread(reactor.stop))
