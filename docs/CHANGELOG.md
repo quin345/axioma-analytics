@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Dual Investment positions: interest precision (branch `fix/dual-positions-interest`, not merged)
+- Estimated and realised interest were rounded to 4 decimals, so small positions showed 0.0000. They now use the same adaptive format as amounts (at least 2, at most 8 decimals). Applied to the table columns and the tiles.
+- Tests: `admin_app/tests/test_dual_positions.py` (30); full `admin_app/tests` run: 335 passed.
+
 ### Dual Investment positions: amount precision (branch `fix/dual-positions-amount`, not merged)
 - Amounts on `/admin/dual-investment/positions` were rounded to 2 decimals, so small CALL positions in ETH or BTC showed as 0.06 or 0.00. Amounts now show as many decimals as they need (at least 2, at most 8, trailing zeros dropped), in the table, the by-invest and by-target totals, and the settle amount. USDT totals in the tiles are unchanged.
 - Tests: `admin_app/tests/test_dual_positions.py` (30 positions tests, including the formatter and a rendered page with a small amount); full `admin_app/tests` run: 335 passed.

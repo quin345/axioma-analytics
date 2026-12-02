@@ -107,8 +107,8 @@ Exercised <select name="exercised"><option value="">all</option>
 <tr><th>Invested, all</th><th>Active (purchased, not yet settled)</th><th>Settled</th><th>Est. interest (all)</th>
 <th>Realised interest (settled, not exercised)</th><th>Settled: exercised / not exercised</th><th>Weighted APR % (by amount)</th></tr>
 <tr><td>{{ "%.2f"|format(s.invested_total) }} USDT</td><td>{{ "%.2f"|format(s.invested_active) }} USDT</td>
-<td>{{ "%.2f"|format(s.invested_settled) }} USDT</td><td>{{ "%.4f"|format(s.est_interest) }} USDT</td>
-<td>{{ "%.4f"|format(s.realised_interest) }} USDT</td><td>{{ s.exercised }} / {{ s.not_exercised }}</td>
+<td>{{ "%.2f"|format(s.invested_settled) }} USDT</td><td>{{ fmt(s.est_interest) }} USDT</td>
+<td>{{ fmt(s.realised_interest) }} USDT</td><td>{{ s.exercised }} / {{ s.not_exercised }}</td>
 <td>{% if s.weighted_apr_pct is not none %}{{ "%.2f"|format(s.weighted_apr_pct) }}{% else %}-{% endif %}</td></tr>
 </table>
 <p><b>By status:</b> {% for k, n in s.by_status.items() %}{{ k }} {{ n }}{% if not loop.last %} | {% endif %}{% endfor %}
@@ -120,11 +120,11 @@ Exercised <select name="exercised"><option value="">all</option>
 {% for r in rows %}<tr><td>{{ r.status }}</td><td>{{ r.optionType }}</td><td>{{ r.investCoin }}</td>
 <td>{{ fmt(r.amount) }}</td><td>{{ r.exercisedCoin }}</td><td>{{ r.strike }}</td>
 <td>{{ "%.2f"|format(r.apr_pct) if r.apr_pct is not none else "" }}</td><td>{{ r.duration_days }}</td>
-<td>{{ "%.4f"|format(r.est_interest) if r.est_interest is not none else "" }}</td>
+<td>{{ fmt(r.est_interest) }}</td>
 <td>{% if r.exercised is none %}{% else %}{{ "yes" if r.exercised else "no" }}{% endif %}</td>
 <td>{{ r.settle_price }}</td>
 <td>{% if r.settle_amount is not none %}{{ fmt(r.settle_amount) }} {{ r.settle_asset }}{% endif %}</td>
-<td>{{ "%.4f"|format(r.realised_interest) if r.realised_interest is not none else "" }}</td>
+<td>{{ fmt(r.realised_interest) }}</td>
 <td>{{ r.subscription_utc }}</td><td>{{ r.purchase_end_utc }}</td><td>{{ r.settle_utc }}</td><td>{{ r.id }}</td></tr>{% endfor %}</table>
 {% if not rows %}<p>No positions.</p>{% endif %}
 {% endif %}
