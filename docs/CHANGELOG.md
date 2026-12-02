@@ -3,6 +3,15 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-02
+
+### Research inputs collected into Fabric SQL (branch `feat/research-data`, not merged)
+- Broker bars: XAUUSD completed (all 14 periods, after the earlier bounded run) and 12 more acgmarkets symbols backfilled, all periods: XAGUSD, USOIL, UKOIL, US500, US30, NAS100, EURUSD, USDJPY, GBPUSD, AUDUSD, USDCAD, USDCHF. 32.6 M rows in `bars.ctrader_ohlcv`; 182 symbol-period backfills done; no OHLC violations. The broker has no US 10-year yield or dollar index.
+- FRED into `market.fred_daily`: DFII10 (from 2003), T10YIE (2003), DGS2 (1976), DFF (1954), DTWEXBGS (2006, last 27 Nov), GVZCLS (2008).
+- CFTC into `market.cftc_disagg_weekly` (2010 to date; gold 882 weeks, silver, WTI) and `market.cftc_tff_weekly` (2010 to date; UST 10Y, yen, euro, dollar index). The WTI market name changed in Feb 2022 (same code), so crude has a series break there.
+- Not collected: Dukascopy history (datafeed unreachable from this environment), GLD/IAU shares outstanding and World Gold Council purchases (no stable machine-readable source checked), economic calendar with timestamps (no source yet). CFTC answers Python's default HTTP client with 403, so the files are fetched with curl.
+- Local disk: nothing stored except logs and the existing parquet study cache.
+
 ## 2026-12-01
 
 ### Fabric SQL for the OHLCV collector; FRED 10-year Treasury yield and VIX into Fabric (branch `feat/ctrader-xauusd-bars`, not merged, not installed)
