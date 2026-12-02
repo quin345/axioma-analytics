@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Hourly lead-lag across all 43 acgmarkets instruments: none confirmed (branch `research/xmarket-all`)
+- H1 bars backfilled for the 30 instruments not yet collected at H1 (the 13 earlier ones were already in Fabric). Pre-registered first (`research/xmarket_all/PREREGISTRATION.md`, d13bf8e): 1,849 pairs (43 targets x 43 predictors, own-hour control included), next-hour target.
+- Gate on 100 day-permutation null paths: 10% had a selection (limit 15%). Real run: 4 pairs selected on train at BH q 0.10; 0 confirmed on holdout (threshold 0.0125). Closest: USDSGD own-hour reversal, holdout p 0.014. See `research/xmarket_all/FINDINGS.md`.
+
 ### Hourly cross-market lead-lag into XAUUSD: no predictor supported (branch `research/xmarket-leadlag`)
 - Pre-registered first (`research/xmarket_leadlag/PREREGISTRATION.md`, 560e8d5). 13 predictors (last-hour returns of 12 other broker symbols and gold itself) x 2 targets (next hour, next 4 hours); 15,779 hourly rows.
 - Gate on 100 day-permutation null paths: 13% had a selection (limit 15%); passed. Real run: 0 selected at BH q 0.10 on train; nothing to confirm. Smallest train p 0.08 (USDJPY). See `FINDINGS.md`.
