@@ -297,5 +297,34 @@ class FilterRouteTests(_Base):
         self.assertEqual(r.headers["Location"], "/admin/dual-investment/positions")
 
 
+class AmountFormatTests(unittest.TestCase):
+    def test_fmt_amount_keeps_precision(self):
+        from admin_app.dual_positions_pages import fmt_amount as f
+        self.assertEqual(f(100), "100.00")
+        self.assertEqual(f(0.06), "0.06")
+        self.assertEqual(f(0.0612), "0.0612")
+        self.assertEqual(f(0.00123456), "0.00123456")
+        self.assertEqual(f(0.05000001), "0.05000001")
+        self.assertEqual(f(0.0000000001), "0.00")  # below 8 decimals: rounded
+        self.assertEqual(f(None), "")
+
+    def test_page_shows_small_amounts(self):
+        from admin_app import dual_positions_pages as pg
+        from werkzeug.datastructures import MultiDict
+        from flask import Flask
+        res = dict(generated_utc="x", rows=dp.refresh(get=FakeGet([
+            raw(1, "PURCHASE_SUCCESS", 0.0612, 2.5, 1, target="BTC", invest="ETH"),
+        ]))["rows"])
+        res["summary"] = dp.summarise(res["rows"])
+        ctx = pg.view(res, pg.parse_filters(MultiDict()))
+        app = Flask(__name__)
+        with app.app_context():
+            from flask import render_template_string
+            html = render_template_string(pg.PAGE_HTML, csrf="t", error=None, v=ctx, **ctx)
+        self.assertIn("<td>0.0612</td>", html)
+        self.assertIn("ETH 0.0612", html)
+        self.assertNotIn("<td>0.06</td>", html)
+
+
 if __name__ == "__main__":
     unittest.main()

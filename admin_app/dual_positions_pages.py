@@ -57,6 +57,16 @@ def _keep(r: dict, f: dict) -> bool:
     return True
 
 
+def fmt_amount(v) -> str:
+    """Amount with as many decimals as it needs (at least 2, at most 8, trailing zeros dropped):
+    100 -> "100.00", 0.06 -> "0.06", 0.0612 -> "0.0612", 0.00123456 -> "0.00123456"."""
+    if v is None:
+        return ""
+    s = f"{float(v):.8f}".rstrip("0")
+    head, _, tail = s.partition(".")
+    return f"{head}.{tail.ljust(2, '0')}"
+
+
 def view(res: dict | None, f: dict | None = None) -> dict:
     """Template context: rows and summary after the filters (the summary is over the filtered rows only), the
     counts before and after, and the choices offered by the cached read (empty when not loaded)."""
@@ -64,7 +74,7 @@ def view(res: dict | None, f: dict | None = None) -> dict:
     all_rows = res["rows"] if res else []
     rows = [r for r in all_rows if _keep(r, f)]
     inv, tgt = choices(res)
-    return dict(res=res, rows=rows, s=dp.summarise(rows) if res else None, f=f, total=len(all_rows),
+    return dict(res=res, rows=rows, s=dp.summarise(rows) if res else None, f=f, total=len(all_rows), fmt=fmt_amount,
                 n_shown=len(rows), invest_choices=inv, target_choices=tgt,
                 q=urlencode({k: v for k, v in dict(status=f["status"], optionType=f["optionType"], invest=f["invest"],
                                                   target=f["target"], exercised=f["exercised"]).items() if v}, doseq=True))
@@ -102,18 +112,18 @@ Exercised <select name="exercised"><option value="">all</option>
 <td>{% if s.weighted_apr_pct is not none %}{{ "%.2f"|format(s.weighted_apr_pct) }}{% else %}-{% endif %}</td></tr>
 </table>
 <p><b>By status:</b> {% for k, n in s.by_status.items() %}{{ k }} {{ n }}{% if not loop.last %} | {% endif %}{% endfor %}
-&nbsp;&nbsp;<b>By invest coin:</b> {% for k, n in s.by_invest.items() %}{{ k }} {{ "%.2f"|format(n) }}{% if not loop.last %} | {% endif %}{% endfor %}
-&nbsp;&nbsp;<b>By target coin:</b> {% for k, n in s.by_target.items() %}{{ k }} {{ "%.2f"|format(n) }}{% if not loop.last %} | {% endif %}{% endfor %}</p>
+&nbsp;&nbsp;<b>By invest coin:</b> {% for k, n in s.by_invest.items() %}{{ k }} {{ fmt(n) }}{% if not loop.last %} | {% endif %}{% endfor %}
+&nbsp;&nbsp;<b>By target coin:</b> {% for k, n in s.by_target.items() %}{{ k }} {{ fmt(n) }}{% if not loop.last %} | {% endif %}{% endfor %}</p>
 <table border="1" cellpadding="4"><tr><th>Status</th><th>Type</th><th>Invest</th><th>Amount</th><th>Target</th><th>Strike</th>
 <th>APR %</th><th>Days</th><th>Est. interest</th><th>Exercised</th><th>Settle price</th><th>Settle amount</th><th>Realised USDT</th>
 <th>Subscribed UTC</th><th>Purchase end UTC</th><th>Settle UTC</th><th>Id</th></tr>
 {% for r in rows %}<tr><td>{{ r.status }}</td><td>{{ r.optionType }}</td><td>{{ r.investCoin }}</td>
-<td>{{ "%.2f"|format(r.amount) if r.amount is not none else "" }}</td><td>{{ r.exercisedCoin }}</td><td>{{ r.strike }}</td>
+<td>{{ fmt(r.amount) }}</td><td>{{ r.exercisedCoin }}</td><td>{{ r.strike }}</td>
 <td>{{ "%.2f"|format(r.apr_pct) if r.apr_pct is not none else "" }}</td><td>{{ r.duration_days }}</td>
 <td>{{ "%.4f"|format(r.est_interest) if r.est_interest is not none else "" }}</td>
 <td>{% if r.exercised is none %}{% else %}{{ "yes" if r.exercised else "no" }}{% endif %}</td>
 <td>{{ r.settle_price }}</td>
-<td>{% if r.settle_amount is not none %}{{ "%.6f"|format(r.settle_amount) }} {{ r.settle_asset }}{% endif %}</td>
+<td>{% if r.settle_amount is not none %}{{ fmt(r.settle_amount) }} {{ r.settle_asset }}{% endif %}</td>
 <td>{{ "%.4f"|format(r.realised_interest) if r.realised_interest is not none else "" }}</td>
 <td>{{ r.subscription_utc }}</td><td>{{ r.purchase_end_utc }}</td><td>{{ r.settle_utc }}</td><td>{{ r.id }}</td></tr>{% endfor %}</table>
 {% if not rows %}<p>No positions.</p>{% endif %}

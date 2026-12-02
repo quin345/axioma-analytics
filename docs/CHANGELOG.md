@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Dual Investment positions: amount precision (branch `fix/dual-positions-amount`, not merged)
+- Amounts on `/admin/dual-investment/positions` were rounded to 2 decimals, so small CALL positions in ETH or BTC showed as 0.06 or 0.00. Amounts now show as many decimals as they need (at least 2, at most 8, trailing zeros dropped), in the table, the by-invest and by-target totals, and the settle amount. USDT totals in the tiles are unchanged.
+- Tests: `admin_app/tests/test_dual_positions.py` (30 positions tests, including the formatter and a rendered page with a small amount); full `admin_app/tests` run: 335 passed.
+
 ### Dual Investment positions: filters (branch `feat/dual-positions-filter`)
 - `/admin/dual-investment/positions` filters, as GET query params, applied to the cached read (no Binance call): status (active / settled), type (CALL / PUT), invest coin and target coin (repeatable), exercised (yes / no; matches settled positions only). Invalid values are ignored.
 - The summary tiles and the counts follow the filtered rows; the page shows "Showing N of M". Coin choices come from the full read, so a filter never hides its own options.
