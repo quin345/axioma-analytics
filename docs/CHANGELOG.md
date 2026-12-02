@@ -5,6 +5,9 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### XAUUSD predictors, v6 gate (2 predictors x signed 24-hour return): passed (branch `research/xauusd-macro-factors`, not merged)
+- Gate on 200 random-walk paths (`PREREGISTRATION_v6.md`): `vix_chg1 ~ fwd_ret_24h` 4.5%, `ret_24h ~ fwd_ret_24h` 2.0%, both under the 5% limit. The real-data run has not been executed (`FINDINGS_v6_GATE_PASSED.md`).
+
 ### XAUUSD predictors, option 1 (v5: Newey-West automatic lags): gate failed (branch `research/xauusd-macro-factors`, not merged)
 - Pre-registered v5 (`PREREGISTRATION_v5.md`, committed before running): v4 with 6 Newey-West lags (the automatic rule at T about 687) instead of 2.
 - Gate on 200 random-walk paths: `vix_chg1 ~ fwd_absret_24h` still rejected in 5.5% (limit 5%); more lags did not change it. The real run was not executed (`FINDINGS_v5_GATE_FAILED.md`).
