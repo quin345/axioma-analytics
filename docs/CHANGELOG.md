@@ -5,6 +5,10 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### XAUTUSDT Binance collector re-created for the 5-minute screen (branch `research/bn5m-screen`)
+- Owner asked to activate what the screen needs. The screen was missing XAUTUSDT (not XAUUSDT, which already runs with 11 full days). `/etc/binance-collector/XAUTUSDT.env` had been removed when the instance was removed on 2026-11-23, so the unit failed on start. Re-created with `binance-collector-ctl create XAUTUSDT` (same env form as XAUUSDT, no secrets). Active since 03:02 UTC; rows arrive in QuestDB `bn_book_ticker`. Host load was about 10.5 on 8 cores; this collector uses about 1% of a core.
+- Earliest valid screen: 2026-12-11 00:00 UTC (8 more full UTC days). A reminder is set for 01:00 UTC that day to recheck coverage and run the screen if it has passed.
+
 ### Binance 5-minute screen: run, UNDERPOWERED (branch `research/bn5m-screen`)
 - `research/run_screen_binance5m.py` on the 2026-11-20 to 12-02 window: exit 3, `UNDERPOWERED.md`; nothing ranked or confirmed. Full UTC days: BTCUSDT 10, ETHUSDT 10, XAUUSDT 11 (all met). XAUTUSDT 2 of 10: `binance-collector@XAUTUSDT` has been stopped since 2026-11-23 13:56 UTC (owner removed it from the admin page), so its days will not accumulate on their own.
 - The screen's stated earliest valid date (2026-12-11) assumes XAUTUSDT collection resumes. Options for the owner: re-enable the XAUTUSDT collector, or pre-register a screen without XAUTUSDT (a new screen with a recorded reason). No findings were written.
