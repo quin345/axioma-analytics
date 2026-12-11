@@ -323,6 +323,8 @@ class AmountFormatTests(unittest.TestCase):
             html = render_template_string(pg.PAGE_HTML, csrf="t", error=None, v=ctx, **ctx)
         self.assertIn("<td>0.0612</td>", html)
         self.assertIn("ETH 0.0612", html)
+        est = 0.0612 * 2.5 * 1 / 365  # 0.00041918...: shown with 8 decimals, not 0.0004
+        self.assertIn(f"<td>{est:.8f}</td>", html)
         self.assertNotIn("<td>0.06</td>", html)
 
 
