@@ -3,6 +3,13 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-11
+
+### Binance 5-minute screen: powered run, verdicts invalid (branch `research/bn5m-screen`)
+- Recheck after XAUTUSDT was re-created (active since 2026-12-02 03:02 UTC): screen ran, exit 0, powered (BTCUSDT 19, ETHUSDT 19, XAUUSDT 20, XAUTUSDT 10 full UTC days). The XAUTUSDT count includes an 8-day gap (11-24 to 12-01).
+- Verdicts: `poc_reversion_4h_quote`, `range_reversal_1h`, `reversal_5m` marked "confirmed" with block IC 0.12 to 0.35. Not valid: on a random-walk price path the same statistic gives IC 0.25 and 0.10 for two of them, and pooled rank IC on holdout is about zero (-0.005 to -0.003). See `docs/findings-bn5m-screen.md`.
+- Lesson recorded: the block-IC statistic in `pipeline/screen.py` shares the artifact found in the gold study (`research/macro_factors/FINDINGS_v1_INVALID.md`). The screen is not changed here; any future screen needs a null gate before the real run.
+
 ## 2026-12-02
 
 ### XAUTUSDT Binance collector re-created for the 5-minute screen (branch `research/bn5m-screen`)

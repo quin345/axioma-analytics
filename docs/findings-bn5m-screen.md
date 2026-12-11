@@ -1,32 +1,51 @@
-# Findings: the Binance 5-minute hypothesis screen (DRAFT)
+# Findings: the Binance 5-minute hypothesis screen (run 2026-12-11, NOT VALID)
 
-**Status: not run.** It needs >= 10 full UTC days of collector data per symbol (pre-registered
-rule, `research/binance5m/hypotheses.py`). Collection started 2026-11-21 (BTCUSDT 08:39 UTC, ETHUSDT
-13:43 UTC; XAUUSDT and XAUTUSDT have Fabric rows from 2026-11-20), so the first full day for BTCUSDT
-and ETHUSDT is 2026-11-22 and the tenth is 2026-12-01. **Earliest valid run: 2026-12-02 00:00 UTC**,
-if collection stays complete (a day counts only with >= 283 of its 288 five-minute bars).
+**Status: the screen ran and passed its coverage rule. Its verdicts are not valid and are not a finding.** The three hypotheses
+it marked "confirmed" fail a random-walk null and show no pooled predictive content. Do not act on them.
 
-On 2026-11-22 03:15 UTC the runner reported: BTCUSDT 0, ETHUSDT 0, XAUUSDT 1, XAUTUSDT 1 full days;
-it wrote `UNDERPOWERED.md` and nothing else. A `--smoke` run proved the pipeline end to end
-(about 32 s, 1,182 bars); its numbers are not evidence and are not reported here.
+## Run
 
-## What will be tested
+`research/run_screen_binance5m.py --out research/output/screen_bn5m` (main checkout), exit 0, powered. Window 2026-11-20 to
+2026-12-11. Full UTC days: BTCUSDT 19, ETHUSDT 19, XAUUSDT 20, XAUTUSDT 10 (needs 10; its 10 are 11-21, 11-22, 12-03 to 12-10,
+with a gap 11-24 to 12-01 where no data was collected). Pre-registered rule met, as written.
 
-21 pre-registered hypotheses (20 eligible + the `vol_clustering` baseline): the 14 ideas of the
-cTrader screens with `tick_flow` replaced by real aggressor-signed flow and `tick_speed_predicts_vol`
-by trade activity, plus flow persistence, large-trade flow and share, 5-level book imbalance, mark
-basis reversion, funding, and the live ax5m-bn quote-weighted POC. Protocol `pipeline/screen.py`
-unchanged; windows as the cTrader `5m` preset. Registration commit: see the report of this branch
-(`research/binance-5m-screen`).
+## What the screen reported
 
-## Results
+| hypothesis | IC (discovery, block) | t | verdict |
+| --- | --- | --- | --- |
+| poc_reversion_4h_quote | 0.349 | 18.1 | confirmed |
+| range_reversal_1h | 0.259 | 14.8 | confirmed |
+| reversal_5m | 0.118 | 14.6 | confirmed |
 
-(To be written after the first valid run: picks, holdout verdicts, BTCUSDT net of 4.5 bp Binance
-taker fee each way and of the 0.91 bp ax5m-bn CFD round trip.)
+## Why these are not findings
 
-## Cautions, stated in advance
+1. **The statistic is the block IC the gold study showed to be invalid.** `pipeline/screen.py` takes a rank IC per 4-hour block
+   and a t-statistic across blocks. A feature that contains the price at t and a target that contains the price at t with the
+   opposite sign produce a large, systematic block correlation with no information. The gold study's v1 showed the same
+   artifact (`research/macro_factors/FINDINGS_v1_INVALID.md`).
+2. **Random-walk null (same features and timestamps, price path replaced by a random walk built from shuffled real returns):**
+   `range_reversal_1h` IC 0.250 (t 13.8) and `reversal_5m` IC 0.105 (t 12.7). These match the real-data values, so the
+   "signal" is produced by the statistic, not by the market.
+3. **Pooled rank IC does not support the three hypotheses** (rank correlation of signal and next-hour-ahead 12-bar return):
 
-- 10 days is the minimum, not plenty: about 24 four-hour blocks in holdout per symbol.
-- One market period; BTC/ETH and XAU/XAUT are two pairs of near-duplicates, so four symbols are
-  closer to two independent streams.
-- The CFD cost view uses Binance prices for a CFD trade (basis ~ +14 bp, different path).
+| hypothesis | discovery pooled | discovery non-overlap | holdout pooled | holdout non-overlap |
+| --- | --- | --- | --- | --- |
+| poc_reversion_4h_quote | +0.007 | -0.012 | -0.005 | -0.015 |
+| range_reversal_1h | +0.013 | +0.034 | -0.003 | -0.018 |
+| reversal_5m | +0.010 | +0.015 | -0.005 | -0.073 |
+
+The 12-bar forward return, 1-hour horizon. The holdout values are near zero or negative for all three.
+
+The random-walk null did not reproduce `poc_reversion_4h_quote`. Its anchor comes from real quote activity, so breaking the
+price path also breaks the anchor. The null is therefore not a clean test for that hypothesis, but the pooled IC (about zero on
+both samples) is.
+
+## Other caveats
+
+- XAUTUSDT meets the 10-day rule with exactly 10 full days and an 8-day gap, so its evidence is thin.
+- The screen's own pre-registration keeps `pipeline/screen.py` unchanged. Any new screen with a valid statistic needs a new
+  pre-registration, a null gate before the real run, and a recorded reason for the change.
+
+## Conclusion
+
+No Binance 5-minute hypothesis is supported. The screen's "confirmed" verdicts reflect the block-IC statistic, not the market.
