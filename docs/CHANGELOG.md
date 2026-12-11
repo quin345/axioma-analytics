@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-11
+
+### Factor mart, Portfolio Analytics System piece 1 (branch `feat/factor-mart`, not merged, not deployed)
+- New `factor_mart/`: loader for FRED (DGS10, DGS2, SOFR, €STR, SONIA) and Yahoo (URTH, EURUSD=X, GBPUSD=X) that keeps each file as received and inserts only new or changed values into DuckDB `raw.observations`, so revisions become vintages.
+- dbt project (DuckDB target, Snowflake target written but not run): vintages with known-from / known-to windows, first-release series, four factors (yield curve slope, global equity, momentum, carry) in `marts.fct_factor_daily` with `known_at`, `dim_factor_lineage`, and the `factors_as_of()` macro for backtests.
+- Tests: 42 dbt nodes pass on synthetic sample data (3 seeds, 9 models, 30 data tests); `factor_mart/tests` 8 passed. A planted forward-looking momentum window and a negative publication lag both fail the build.
+- Not run on real data: FRED and Yahoo were not reachable from the build environment. €STR and SONIA series ids unverified.
+
 ## 2026-12-02
 
 ### Dual Investment positions: interest precision (branch `fix/dual-positions-interest`, not merged)

@@ -1,0 +1,24 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: Loaded by `python -m factor_mart.ingest`. One row per new or changed value (a vintage), never updated.
+    tables:
+      - name: observations
+        config:
+          loaded_at_field: fetched_at
+          freshness:
+            warn_after: {count: 3, period: day}
+            error_after: {count: 7, period: day}
+        columns:
+          - name: source
+            tests: [not_null, {accepted_values: {arguments: {values: ['fred', 'yahoo']}}}]
+          - name: series_id
+            tests: [not_null]
+          - name: obs_date
+            tests: [not_null]
+          - name: value
+            tests: [not_null]
+          - name: fetched_at
+            tests: [not_null]

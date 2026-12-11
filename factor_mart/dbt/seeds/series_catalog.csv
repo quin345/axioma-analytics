@@ -1,0 +1,9 @@
+source,series_id,currency,unit,publication_lag_days,publish_hour_utc,day_count_basis,description
+fred,DGS10,USD,percent,1,21,,US Treasury 10-year constant maturity
+fred,DGS2,USD,percent,1,21,,US Treasury 2-year constant maturity
+fred,SOFR,USD,percent,1,13,360,Secured Overnight Financing Rate
+fred,ECBESTRVOLWGTTRMDMNRT,EUR,percent,1,7,360,Euro short-term rate
+fred,IUDSOIA,GBP,percent,1,10,365,SONIA
+yahoo,URTH,USD,price,0,22,,iShares MSCI World ETF adjusted close
+yahoo,EURUSD=X,USD,price,0,22,,EUR/USD spot
+yahoo,GBPUSD=X,USD,price,0,22,,GBP/USD spot

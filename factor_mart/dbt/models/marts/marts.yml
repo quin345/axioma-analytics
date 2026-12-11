@@ -1,0 +1,26 @@
+version: 2
+models:
+  - name: fct_factor_daily
+    description: >
+      The four risk factors, one row per factor, instrument and day, from first-release values.
+      known_at is when every input was public; read it through factors_as_of() in backtests.
+    tests:
+      - unique_combination: {arguments: {columns: [factor, instrument, factor_date]}}
+    columns:
+      - name: factor
+        tests:
+          - not_null
+          - accepted_values: {arguments: {values: ['yield_curve_slope', 'global_equity', 'momentum', 'carry']}}
+          - relationships: {arguments: {to: ref('factor_catalog'), field: factor}}
+      - name: value
+        tests:
+          - not_null
+          - within_range: {arguments: {min_value: -10, max_value: 10, row_filter: "factor = 'yield_curve_slope'"}}
+          - within_range: {arguments: {min_value: -0.5, max_value: 0.5, row_filter: "factor = 'global_equity'"}}
+      - name: known_at
+        tests: [not_null, {known_on_or_after: {arguments: {date_column: factor_date}}}]
+  - name: dim_factor_lineage
+    description: One row per factor with its definition, inputs, producing model and the last build's coverage.
+    columns:
+      - name: factor
+        tests: [unique, not_null]

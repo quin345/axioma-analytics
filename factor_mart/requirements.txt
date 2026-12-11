@@ -1,0 +1,6 @@
+# factor_mart: own virtualenv is fine (python -m venv .venv). Versions used for the first run on 2026-12-11.
+duckdb==2.0.1
+dbt-core==1.12.8
+dbt-duckdb==1.11.1
+# For the Snowflake target only:
+# dbt-snowflake (same minor as dbt-core)

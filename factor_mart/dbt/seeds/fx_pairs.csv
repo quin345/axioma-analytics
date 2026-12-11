@@ -1,0 +1,3 @@
+pair,base_ccy,quote_ccy,spot_series_id
+EURUSD,EUR,USD,EURUSD=X
+GBPUSD,GBP,USD,GBPUSD=X

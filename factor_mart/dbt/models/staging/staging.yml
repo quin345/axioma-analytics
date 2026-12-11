@@ -1,0 +1,11 @@
+version: 2
+models:
+  - name: stg_observations
+    description: Typed raw vintages.
+    tests:
+      - unique_combination:
+          arguments: {columns: [source, series_id, obs_date, fetched_at]}
+    columns:
+      - name: series_id
+        tests:
+          - relationships: {arguments: {to: ref('series_catalog'), field: series_id}}

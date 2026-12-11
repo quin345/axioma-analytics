@@ -1,0 +1,20 @@
+version: 2
+models:
+  - name: int_series_vintages
+    description: Every version of every observation with the time window it was the known value.
+    tests:
+      - unique_combination: {arguments: {columns: [series_id, obs_date, vintage_no]}}
+    columns:
+      - name: known_from
+        tests: [not_null, {known_on_or_after: {arguments: {date_column: obs_date}}}]
+  - name: int_series_first_release
+    tests:
+      - unique_combination: {arguments: {columns: [series_id, obs_date]}}
+  - name: int_series_latest
+    tests:
+      - unique_combination: {arguments: {columns: [series_id, obs_date]}}
+  - name: int_factor_carry
+    columns:
+      - name: value
+        description: Annualised, a fraction (0.02 = 2 % a year).
+        tests: [not_null, {within_range: {arguments: {min_value: -0.5, max_value: 0.5}}}]

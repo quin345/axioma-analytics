@@ -44,3 +44,9 @@ tools/ctrader_backfill/*.log
 
 # D10 frozen confirmation-window extract (data lives in the main checkout; FROZEN_MANIFEST.json is committed)
 research/binance_wide/frozen/
+
+# factor_mart local data and dbt build output
+factor_mart/data/
+factor_mart/dbt/target/
+factor_mart/dbt/logs/
+factor_mart/dbt/.user.yml

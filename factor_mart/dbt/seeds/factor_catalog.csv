@@ -1,0 +1,5 @@
+factor,definition,inputs,model
+yield_curve_slope,10-year minus 2-year US Treasury yield in percentage points,DGS10; DGS2,int_factor_yield_curve
+global_equity,Daily simple return of the MSCI World ETF (adjusted close),URTH,int_factor_equity_momentum
+momentum,12-month minus 6-month cumulative return of the MSCI World ETF,URTH,int_factor_equity_momentum
+carry,Annualised 3-month forward premium of the base currency against USD from spot and overnight rates,FX spot; overnight rates,int_factor_carry
