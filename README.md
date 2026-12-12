@@ -368,6 +368,8 @@ takes 5 to 10 s.
 
 Vercel's free Hobby plan is for non-commercial use; a site used for paying clients needs the Pro plan.
 
+The function runs on Python 3.12 (`.python-version`; Vercel reads it, the VM's venv ignores it).
+
 Local check of the Vercel build (needs the Vercel CLI): `vercel build`, then look in `.vercel/output/`.
 
 ## Tests
