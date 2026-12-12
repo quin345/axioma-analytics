@@ -44,3 +44,6 @@ tools/ctrader_backfill/*.log
 
 # D10 frozen confirmation-window extract (data lives in the main checkout; FROZEN_MANIFEST.json is committed)
 research/binance_wide/frozen/
+
+# --- Vercel CLI local state and build output ---
+.vercel/
