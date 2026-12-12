@@ -1,0 +1,8 @@
+# Python dependencies of the Vercel function (api/index.py). The VM keeps using the root requirements.txt.
+# Same versions as the VM, minus gunicorn (Vercel serves the WSGI app itself) and pyodbc (only the
+# VM's daily Fabric SQL mirror job needs it), plus mssql-python, which reads Fabric SQL history.
+Flask==3.1.3
+Werkzeug==3.1.9
+azure-identity==1.27.0
+azure-kusto-data==6.0.4
+mssql-python==1.19.0

@@ -12,6 +12,8 @@ the pilot login). What runs where is in [docs/SYSTEM_MAP.md](docs/SYSTEM_MAP.md)
 .
 ├── run.py              # Local dev launcher (Flask's built-in server)
 ├── gunicorn.conf.py    # Production server settings (gunicorn on 127.0.0.1:8000)
+├── vercel.json         # Vercel deployment (landing static + api/index.py), see "Deploying to Vercel"
+├── api/                # Vercel function entry (index.py runs webapp/app.py) and its requirements.txt
 ├── deploy/             # systemd units and drop-ins, cron files, logrotate, NATS container script, admin app install notes
 │                       #   (axioma.service is a reference unit: adjust User, paths and EnvironmentFile to the host)
 ├── dataplane/          # NATS JetStream bus tooling: streams, Python qdb-writer (OPS stream), fabric-shipper, QuestDB retention
@@ -261,7 +263,7 @@ is a copy: install it again after changing the repo file.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `KUSTO_CLUSTER_URI`, `KUSTO_DATABASE`, `KUSTO_TABLE` | yes | Legacy Kusto order-book source. Still required by `config.load_config` (`webapp/config.py:107`), but with `WEBAPP_RAW_SOURCE=platform` it is not queried; `build_vap.py` and `export_vap_run.py` still read it. Kusto holds history only and is to be retired by the owner once nothing reads it |
+| `KUSTO_CLUSTER_URI`, `KUSTO_DATABASE`, `KUSTO_TABLE` | unless `WEBAPP_RAW_SOURCE=platform` | Legacy Kusto order-book source. Optional with `WEBAPP_RAW_SOURCE=platform` (no Kusto reader is built then); required for every other source; `build_vap.py` and `export_vap_run.py` still read it. Kusto holds history only and is to be retired by the owner once nothing reads it |
 | `PRICE_SCALE` | yes | Integer price -> decimal divisor |
 | `TERMINAL_DIST` | yes | Path to `terminal/dist` (legacy name `FRONTEND_DIST` still accepted) |
 | `LANDING_DIST` | no | Path to `landing/dist` (defaults to `<repo>/landing/dist`) |
@@ -324,6 +326,49 @@ journalctl -u axioma -f                              # access and error logs
 
 Development servers: `pnpm dev` in `terminal/` (port 5173, proxies `/api` to
 :8000) and in `landing/` (port 5174).
+
+## Deploying to Vercel
+
+The public site can run on Vercel instead of the VM (`vercel.json`, `api/index.py`, `api/requirements.txt`,
+`.vercelignore`). What moves and what does not:
+
+| Part | On Vercel |
+| --- | --- |
+| Landing page (`/`, `/assets/*`, icons) | Static, from Vercel's CDN (`landing/dist`) |
+| Login, terminal (`/terminal/`), API (`/api/*`), `/research/`, `/analytics/` | One Python function (`api/index.py` runs `webapp/app.py`); every path that is not a landing file is rewritten to it, so the pilot login still gates the terminal and the API |
+| Market data | Fabric SQL `market.*` only (history). QuestDB, NATS, the collectors and the writers stay on the VM, so **no new data arrives once the VM is off** |
+| SQLite record store | `/tmp/axioma.db`, rebuilt on each cold start; `webapp/symbols_manual.csv` is loaded into it so instruments keep their names. Volume-at-price records are not kept between instances |
+| Research report, autotrader reports | Not in the repository, so `/research/` shows its "not published" page and `/analytics/` an empty list |
+| Cron jobs, autotrade bots, collectors, token refresh, admin app | Not hostable on Vercel (long-running processes, systemd, local disk); they stop with the VM |
+
+### Steps
+
+1. In Vercel, **Add New > Project**, import `quin345/axioma-analytics` and keep the **Root Directory** at the repo
+   root. `vercel.json` sets the install and build commands and the output directory, so leave the Framework
+   Preset on **Other** and the build settings as they are. Node 22 (Project Settings > Build and Deployment).
+2. Add the environment variables below (Project Settings > Environment Variables), then deploy.
+3. Point `axiomanalytics.info` (and `www.`, `app.`) at the project under Project Settings > Domains, and update
+   the DNS records there when you are ready to switch from the VM.
+
+| Variable | Needed | Value |
+| --- | --- | --- |
+| `PRICE_SCALE` | yes | Same as the VM's `.env` |
+| `TERMINAL_USERNAME`, `TERMINAL_PASSWORD` | for the login wall | Same as the VM's `.env` (both blank = no wall) |
+| `SECRET_KEY` | with the login | A long random string |
+| `MAINTENANCE_MODE` | recommended until Fabric is set up | `1` shows the holding page at `/terminal/` |
+| `FABRIC_SERVER`, `FABRIC_DATABASE` | for terminal data | The Fabric SQL endpoint host and database (`axioma-research`), as in `axioma.service.d/fabric.conf` |
+| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | for terminal data | The service principal from the VM's `.env` |
+| `QUESTDB_URL` | no | Only if a QuestDB stays reachable over the internet; otherwise leave unset |
+| `WEBAPP_RAW_SOURCE`, `DB_PATH`, `TERMINAL_DIST`, `LANDING_DIST` | no | Defaulted by `api/index.py` (`platform`, `/tmp/axioma.db`, the built apps) |
+
+Without the Fabric variables the site still serves the landing page and the login; the terminal lists only the
+Binance instruments with no data, which is why `MAINTENANCE_MODE=1` is the suggested start. Fabric capacity is
+billed by Azure separately from the VM. The function's time limit is 60 s (`vercel.json`); a cold Fabric read
+takes 5 to 10 s.
+
+Vercel's free Hobby plan is for non-commercial use; a site used for paying clients needs the Pro plan.
+
+Local check of the Vercel build (needs the Vercel CLI): `vercel build`, then look in `.vercel/output/`.
 
 ## Tests
 

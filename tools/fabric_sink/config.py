@@ -74,9 +74,10 @@ class FabricConfig:
 def load_config(env_path: Path | str = REPO_ENV) -> FabricConfig:
     try:
         env = parse_env(Path(env_path).read_text())
-    except PermissionError:
+    except (PermissionError, FileNotFoundError):
         # unprivileged runs (e.g. export_flat as user axioma): cron exports .env into the process
-        # environment, but the hyphenated ADONET key cannot be exported -> FABRIC_SERVER / FABRIC_DATABASE
+        # environment, but the hyphenated ADONET key cannot be exported -> FABRIC_SERVER / FABRIC_DATABASE.
+        # No .env at all (the Vercel deployment): the same environment variables, set in the Vercel project.
         env = dict(os.environ)
     raw = env.get(CONN_KEY) or os.environ.get(CONN_KEY, "")
     if raw:

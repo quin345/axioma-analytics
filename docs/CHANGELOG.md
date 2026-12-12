@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-12
+
+### Public site deployable on Vercel (branch `feat/vercel-deploy`, not merged, not deployed)
+- Reason: the VM budget has run out. `vercel.json` builds both Vite apps, serves `landing/dist` from the CDN and rewrites every other path to one Python function, `api/index.py`, which runs `webapp/app.py` unchanged behind its login wall; `terminal/dist`, `webapp/`, `tools/fabric_sink/` and `deploy/ctrader_streams.toml` are bundled into it. `.vercelignore` leaves out the VM-only code.
+- `api/index.py` defaults `WEBAPP_RAW_SOURCE=platform`, `DB_PATH=/tmp/axioma.db` and the dist paths, and loads `webapp/symbols_manual.csv` into the fresh record store on each cold start. `api/requirements.txt`: Flask, Werkzeug, azure-identity, azure-kusto-data (VM versions) and mssql-python 1.19.0.
+- `webapp/config.py`: `KUSTO_*` are optional when `WEBAPP_RAW_SOURCE=platform` (no `KustoReader` is built, `webapp/app.py`); any other source still requires them. `tools/fabric_sink/config.py`: with no `.env` file the Fabric settings come from the environment (`FABRIC_SERVER`, `FABRIC_DATABASE`, `AZURE_*`), as they already did when `.env` was unreadable.
+- Not movable to Vercel: QuestDB, NATS, collectors, writers, autotrade bots, cron jobs, token refresh, admin app. On Vercel the terminal reads Fabric history only and no new data arrives once the VM is off. Deploy steps and environment variables: README "Deploying to Vercel".
+
 ## 2026-12-02
 
 ### Dual Investment positions: interest precision (branch `fix/dual-positions-interest`, not merged)
