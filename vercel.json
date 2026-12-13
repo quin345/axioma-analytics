@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "pnpm --dir landing install --frozen-lockfile && pnpm --dir terminal install --frozen-lockfile",
+  "buildCommand": "pnpm --dir landing build && pnpm --dir terminal build",
+  "outputDirectory": "landing/dist",
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{webapp/**,tools/fabric_sink/**,deploy/ctrader_streams.toml,terminal/dist/**}",
+      "excludeFiles": "{webapp/tests/**,webapp/data/**}",
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/index" }
+  ]
+}

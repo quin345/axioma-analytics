@@ -45,7 +45,9 @@ BROKER_ALIASES = {
 }
 
 cfg = load_config()
-reader = KustoReader(cfg)
+# None when no Kusto cluster is configured, which load_config allows only with WEBAPP_RAW_SOURCE=platform
+# (that path never queries Kusto).
+reader = KustoReader(cfg) if cfg.cluster_uri else None
 # Raw market data for ranges within QuestDB's 47 h horizon (depth_source.QUESTDB_HORIZON_HOURS) (DATA_PLATFORM.md P7d). WEBAPP_RAW_SOURCE=questdb
 # serves /api/series (and every analytic built on it) and /api/tick-gaps from `ct_depth`; anything older, any
 # instrument QuestDB has no recent row for, and any QuestDB error falls back to Kusto. Default: kusto.

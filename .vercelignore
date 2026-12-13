@@ -1,0 +1,15 @@
+# Only the landing page, the terminal and the Flask API (webapp/ via api/index.py) are deployed to Vercel.
+# Everything that runs on the VM alone (collectors, bots, bus tooling, research, admin app) stays out.
+/rust
+/research
+/binance_collector
+/ctrader_collector
+/ctrader_autotrade
+/dataplane
+/admin_app
+/tools/ctrader_backfill
+/tools/trade_warehouse
+/webapp/tests
+/webapp/data
+/.claude
+.env

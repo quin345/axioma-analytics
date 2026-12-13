@@ -104,8 +104,25 @@ def _opt_float(name, default=None):
     return value if value > 0 else None
 
 
+def _kusto_required():
+    """Kusto settings are needed unless every read goes through the data platform.
+
+    WEBAPP_RAW_SOURCE=platform (production since 2026-11-23, and the Vercel deployment) never
+    queries Kusto, so KUSTO_CLUSTER_URI / KUSTO_DATABASE / KUSTO_TABLE may be left unset there.
+    Any other source still requires them, exactly as before.
+    """
+    return (os.environ.get("WEBAPP_RAW_SOURCE", "").strip().lower() or "kusto") != "platform"
+
+
 def load_config():
-    table = _require("KUSTO_TABLE")
+    if _kusto_required():
+        table = _require("KUSTO_TABLE")
+        cluster_uri = _require("KUSTO_CLUSTER_URI")
+        database = _require("KUSTO_DATABASE")
+    else:
+        table = os.environ.get("KUSTO_TABLE", "").strip() or "agg_dom"
+        cluster_uri = os.environ.get("KUSTO_CLUSTER_URI", "").strip()
+        database = os.environ.get("KUSTO_DATABASE", "").strip()
     if not NAME_PATTERN.match(table):
         raise RuntimeError("KUSTO_TABLE must be a plain table name, e.g. order_book_aggregate")
 
@@ -142,8 +159,8 @@ def load_config():
 
     username, password, secret = _auth()
     return Config(
-        cluster_uri=_require("KUSTO_CLUSTER_URI"),
-        database=_require("KUSTO_DATABASE"),
+        cluster_uri=cluster_uri,   # blank only when WEBAPP_RAW_SOURCE=platform (no Kusto reader is built)
+        database=database,
         table=table,
         price_scale=float(_require("PRICE_SCALE")),
         terminal_dist=_terminal_dist(),
