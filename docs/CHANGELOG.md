@@ -3,6 +3,14 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-14
+
+### Data model documentation set (branch `docs/data-model`, not merged)
+- New `docs/data-model/` with the three modelling levels: `CONCEPTUAL.md` (entities, relationships, diagram), `LOGICAL.md` (identifiers, grain, rules, entity-to-table mapping, relationship diagram) and `PHYSICAL.md` (engines, storage rules, retention, load paths), plus `README.md` (index and traceability).
+- `PHYSICAL_CATALOG.md` is generated from the live catalogs (Fabric `sys.*`, QuestDB `tables()` and `table_columns()`, SQLite) by `tools/datamodel/gen_physical.py`: 2,277 lines covering all tables and columns with row counts.
+- Findings recorded in `LOGICAL.md`, not fixed: no instrument, account or venue dimension; the account and symbol id types differ across tables (`bigint`, `varchar(32)`, `varchar(256)`); `bars.metrics_*` has `slot_end` as text in its primary key; Fabric declares no foreign keys or check constraints (only the embeddings store does); three tables are heaps without a primary key; `meta.datasets` does not list the newer tables.
+- All 23 QuestDB tables carry a 47-hour TTL, the `at_*` trading tables included.
+
 ## 2026-12-12
 
 ### Public site deployable on Vercel (branch `feat/vercel-deploy`, not merged, not deployed)
