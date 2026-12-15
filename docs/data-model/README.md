@@ -8,6 +8,7 @@ The data model of the Axioma platform, in three levels. Read them in order; each
 | Logical | [LOGICAL.md](LOGICAL.md) | Which attributes and identifiers does each entity have, at what grain, with which relationships and rules? Independent of the engine. | by hand |
 | Physical | [PHYSICAL.md](PHYSICAL.md) | Which engine holds each entity, how are tables keyed, partitioned, compressed and retained, and what loads them? | by hand |
 | Physical catalog | [PHYSICAL_CATALOG.md](PHYSICAL_CATALOG.md) | Every table and column as it exists now (Fabric SQL, QuestDB, SQLite). | **generated** |
+| Slice | [tick-analytics/](tick-analytics/README.md) | The same levels for the tick data analytics only (cTrader depth, spot, historical ticks, to the terminal panels), with requirements, data flow and quality. | by hand |
 
 ## Traceability
 
@@ -35,6 +36,7 @@ of that entry, then to the table in PHYSICAL_CATALOG.md.
 
 - Covered: market data (cTrader, Binance), derived bars and microstructure metrics, volume-at-price, reference series (FRED),
   positioning (CFTC), the trading warehouse (`at_*`), data-platform operations tables, and the news embeddings store.
+- Covered in depth in a separate folder: the tick data analytics slice, see [tick-analytics/](tick-analytics/README.md).
 - Not covered: the per-bot journals (`ctrader_autotrade/state/<instance>/autotrade.db`, mirrored into `trading.at_*`), the
   webapp's browser-side state, Kusto (history only, retired).
 - Some tables were added on branches that are not yet merged: `bars.ctrader_ohlcv`, `bars.ctrader_ohlcv_progress`

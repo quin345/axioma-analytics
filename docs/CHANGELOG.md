@@ -3,6 +3,13 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-15
+
+### Tick data analytics model (branch `docs/tick-data-model`, based on `docs/data-model`, uncommitted, not merged)
+- New `docs/data-model/tick-analytics/`: `README.md` (scope, index, process), `01-REQUIREMENTS.md` (questions mapped to route, function and panel), `02-CONCEPTUAL.md`, `03-LOGICAL.md`, `04-PHYSICAL.md` (QuestDB, Fabric, SQLite tables, logical-to-physical mapping), `05-DATA-FLOW.md` (flowchart, sequence, services and jobs, rates, stall behaviour), `06-QUALITY-AND-ISSUES.md`. Docs only; no code changed.
+- `docs/data-model/README.md` gains a row for the folder; `docs/data-model/PHYSICAL.md` load-path row for historical ticks now says the QuestDB `ct_tick` copy was dropped in P9 (`dataplane/p9.py:59`). The expected stale QuestDB `ct_tick` entry was not found there.
+- Findings (recorded, not fixed): `/etc/cron.d/axioma-ctrader-backfill` differs from `deploy/axioma-ctrader-backfill.cron` only in its three-line header comment (the live file still says "into QuestDB ct_tick"; it equals the repo file of commit `dfafce2`, the repo comment was rewritten by `2e7a915`); the schedule and command are identical and the target is set by `tools/ctrader_backfill/sinks.py`. The `valid` flag is constant `True` and read by nothing. `webapp/build_vap.py` (Kusto) and `webapp/export_vap_run.py` have no cron on this host. VAP responses carry `source: "kusto"` under `WEBAPP_RAW_SOURCE=platform`. `dataplane/check_p5.py` has no reference left. `deploy/axioma.service` differs from the live unit (user and paths). Details: `docs/data-model/tick-analytics/06-QUALITY-AND-ISSUES.md`.
+
 ## 2026-12-14
 
 ### Data model documentation set (branch `docs/data-model`, not merged)

@@ -53,7 +53,7 @@ the load paths. The reasoning behind the main decisions is in `docs/DATA_PLATFOR
 | --- | --- | --- |
 | cTrader depth, spot (live) | collector, then NATS, then writer to QuestDB; shipper from NATS to Fabric `market.ct_*` | `rust/ct-collector`, `dataplane`, fabric-shipper |
 | Binance market data (live) | collector, then NATS, then writer to QuestDB; shipper to Fabric `market.bn_*` | `rust/bn-collector`, `dataplane` |
-| cTrader historical ticks | read-only backfill from the Open API | `tools/ctrader_backfill` to `market.ct_tick`, `market.ct_backfill_log` |
+| cTrader historical ticks | read-only backfill from the Open API | `tools/ctrader_backfill` to `market.ct_tick`, `market.ct_backfill_log` (Fabric only: the QuestDB copy was dropped in P9, `dataplane/p9.py:59`) |
 | cTrader trendbars (bars) | read-only collector, closed bars only | `tools/ctrader_bars` to `bars.ctrader_ohlcv`, `bars.ctrader_ohlcv_progress` |
 | Metrics bars | flat export from QuestDB depth | `webapp/export_flat.py` to SQLite `metrics_*` and Fabric `bars.metrics_*` |
 | Trading warehouse | journals synced every 5 minutes | `tools/trade_warehouse` to QuestDB `at_*` and Fabric `trading.at_*` |
