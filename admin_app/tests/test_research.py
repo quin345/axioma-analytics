@@ -19,7 +19,7 @@ class ResearchTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cat = Path(self.tmp.name) / "cat"
-        shutil.copytree(REPO / "research" / "strategy_catalog", self.cat)
+        shutil.copytree(REPO / "research" / "archive" / "strategy_catalog", self.cat)
         users = Path(self.tmp.name) / "users.json"
         users.write_text(json.dumps(dict(admin=auth.make_record(PASSWORD))))
         self.app = create_app(dict(secret_key="test-key", token_dir=str(Path(self.tmp.name) / "tok"),

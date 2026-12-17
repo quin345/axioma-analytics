@@ -7,7 +7,7 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 * Pre-registration: PREREGISTRATION.md (prose) and registry.py (authority), pinned by prereg.lock
   (sf1m-v1.1). A real run refuses to start if either file changed.
 * Data inventory and history limits: docs/STRATEGY_FACTORY_DATA.md.
-* Catalog: research/strategy_catalog/INDEX.md. Also visible read-only in the admin app: /admin/research (list) and
+* Catalog: research/strategy_catalog/INDEX.md (the first three strategies had no edge and are in research/archive/strategy_catalog/). Also visible read-only in the admin app: /admin/research (list) and
   /admin/research/NAME (card, strategy.toml, a link to deploy it; admin_app/research_pages.py).
 * Output of a run: the card AND the strategy artifact strategy.toml (below); the owner deploys it at his own discretion
   on the admin page /admin/catalog, with its own parameters or others (docs/STRATEGY_ARTIFACTS.md).
@@ -25,7 +25,6 @@ both execution paths -> card in research/strategy_catalog/SYMBOL-strat-name/. Th
 | strategy.py | strategy spec from the top 3 and the role z-signals |
 | backtest.py | bot-like simulation (rollover, flip, time exit, stop, size, confirm, filter), Binance taker and cTrader CFD cost paths, metrics with day-block bootstrap, entry_z choice on discovery |
 | deploy.py | deployability gap against the live bot |
-| tp_study.py | research only: reproduces a recorded run and compares an opt-in take-profit (backtest.simulate tp_r / tp_mode / tp_first) with the registered exits; report research/output/tp2r_backtest.md |
 | catalog.py | naming, card.json / card.md / strategy.toml, INDEX.md / index.json, regenerate() |
 | run.py, __main__.py | one run; CLI |
 | inventory.py | data coverage counts |

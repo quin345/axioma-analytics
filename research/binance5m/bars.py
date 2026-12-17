@@ -7,7 +7,7 @@ bucketed rows come back to Python, never raw ticks:
             QuestDB last()), update count
     trd     bn_agg_trade per 5 min: trades, fills, qty, aggressor-buy qty (is_buyer_maker = false),
             notional, large-trade buy / sell qty (notional >= hypotheses.LARGE_NOTIONAL)
-    lvl     bn_agg_trade per 5 min x price level (price floored to hypotheses.PRICE_QUANTUM): qty
+    lvl     bn_agg_trade per 5 min x price level (price floored to constants.PRICE_QUANTUM): qty
     book    bn_book_l5 per 5 min: mean (bid_qty_sum_5 - ask_qty_sum_5) / (sum of both), change rows
     mark    bn_mark_price per 5 min: mean mark, index, funding rate
 
@@ -35,7 +35,7 @@ import pandas as pd
 
 from common import fabric as F
 
-from .hypotheses import LARGE_NOTIONAL, PRICE_QUANTUM, SYMBOLS, TF_BN5M, VENUE
+from .constants import LARGE_NOTIONAL, PRICE_QUANTUM, SYMBOLS, TF_BN5M, VENUE
 
 SLOT_S = 300
 BUCKET_S = 10

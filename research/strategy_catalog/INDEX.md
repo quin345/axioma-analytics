@@ -7,6 +7,4 @@ bot gaps are information; the owner decides what to deploy on the admin deploy p
 
 | Strategy | Symbol | Deploy status | Research verdict | Primary path | Test trades | Test net bp/trade | Top 3 (key:role) | Bot gaps | Run |
 |---|---|---|---|---|---|---|---|---|---|
-| [BTCUSDT-rev1-rng60](BTCUSDT-rev1-rng60/card.md) | BTCUSDT | DEPLOYABLE | no edge after costs | cfd | 1304 | -0.33 | C01:direction, C04:confirm, C05:journal | 1 | BTCUSDT-20261122T184007Z |
-| [ETHUSDT-rev1-rng60](ETHUSDT-rev1-rng60/card.md) | ETHUSDT | DEPLOYABLE | no edge after costs | binance | 1295 | -8.11 | C01:direction, C04:confirm, C05:journal | 1 | ETHUSDT-20261122T184943Z |
-| [XAUUSDT-rng60-rev1](XAUUSDT-rng60-rev1/card.md) | XAUUSDT | DEPLOYABLE | no edge after costs | cfd | 3161 | -1.16 | C04:direction, C01:confirm, C11:journal | 1 | XAUUSDT-20261122T184007Z |
+| (none yet) | | | | | | | | | |

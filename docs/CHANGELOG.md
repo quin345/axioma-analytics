@@ -3,6 +3,17 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-17
+
+### Research without a positive outcome archived (branch `chore/archive-negative-research`, not merged)
+- Moved to `research/archive/` (verdicts in its README): the lead-lag study, the Binance 5-minute screen, grid and martingale, the take-profit study, the gold macro and both cross-market studies, and the three factory strategies. Merged `research/xmarket-all` (which contains `research/xmarket-leadlag` and `research/xauusd-macro-factors`) and `research/bn5m-screen` to bring their results in.
+- Loaders and statistics that active code imports stay in `research/leadlag` and `research/binance5m` (`bars.py`, new `constants.py` with the values `bars.py` took from the pre-registration; a test checks that they agree).
+- The admin deploy page now lists only the five `poc_reversion_*` artifacts. Bots already deployed run from their own configs.
+
+### Dual Investment positions moved to the portfolio repo (same branch)
+- Removed `/admin/dual-investment/positions` (`admin_app/dual_positions.py`, `dual_positions_pages.py` and their tests). Personal positions belong to the portfolio dashboard: `crypto-quant-platform`, branch `feat/dual-investment-positions`.
+- The APR ranking `/admin/dual-investment` stays: it lists the products on offer, not personal positions.
+
 ## 2026-12-15
 
 ### Tick data analytics model (branch `docs/tick-data-model`, based on `docs/data-model`, uncommitted, not merged)

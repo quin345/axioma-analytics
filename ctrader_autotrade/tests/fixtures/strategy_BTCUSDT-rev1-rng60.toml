@@ -1,4 +1,4 @@
-# TEST FIXTURE, not a deploy config: research/strategy_catalog/BTCUSDT-rev1-rng60 (card.json "strategy") rendered
+# TEST FIXTURE, not a deploy config: research/archive/strategy_catalog/BTCUSDT-rev1-rng60 (card.json "strategy") rendered
 # for the 1-minute bot with the strategy-role keys (autotrade/roles.py, docs/STRATEGY_ARTIFACTS.md "Bot keys").
 # Verdict of the card: NOT DEPLOYABLE (test net -0.33 bp/trade on the CFD path). Loaded by tests/test_roles.py
 # (config.load and "autotrade check"); never installed as config.<name>.toml.

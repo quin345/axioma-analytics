@@ -318,7 +318,7 @@ class TestCatalog(unittest.TestCase):
         self.assertIsNone(D.artifact(self._card(roles=dict(), tradeable=False)))
 
     def test_write_card_emits_the_artifact_and_regenerate_keeps_the_results(self):
-        src = pathlib.Path(__file__).resolve().parents[2] / "strategy_catalog" / "XAUUSDT-rng60-rev1" / "card.json"
+        src = pathlib.Path(__file__).resolve().parents[2] / "archive" / "strategy_catalog" / "XAUUSDT-rng60-rev1" / "card.json"
         orig = json.loads(src.read_text())
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

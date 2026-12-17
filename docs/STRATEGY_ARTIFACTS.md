@@ -31,7 +31,9 @@ Deployed today (README of `ctrader_autotrade/`, "Deployed instances"): `BTCUSDT-
    as before). All artifacts, research and legacy, live in one place: `research/strategy_catalog/<name>/strategy.toml`
    (research folders also hold the card; the five legacy artifacts, named `poc_reversion_4h-5m`, `-15m`, `-30m`, `-1h`
    and `poc_reversion_1h-1m`, have no card). The admin loader (`ctrader_autotrade/ops/deploy_catalog.py`) reads
-   `<name>/strategy.toml`; a file with an unknown table, key or origin is not listed.
+   `<name>/strategy.toml`; a file with an unknown table, key or origin is not listed. The three factory strategies of
+   2026-11-22 had no edge after costs: they are in `research/archive/strategy_catalog/` and are no longer listed for
+   deploy. A bot already deployed from one runs from its own config and is not affected.
 3. **Deploy** (admin page `/admin/catalog`, then `/admin/deploy?strategy=<name>`): choose the instance name, execution
    account, symbols and a signal source per symbol; optionally change parameters. The deploy status
    (green `DEPLOYABLE`, "forward test / discretionary") is shown big; the research verdict and the bot gaps are shown
@@ -58,7 +60,7 @@ symbol = "XAUUSDT"                     # research: the Binance symbol; optional
 run_id = "XAUUSDT-20261122T184007Z"    # optional: run id, created, prereg_sha256, card (path of card.json)
 created = "2026-11-22T18:40:07Z"
 prereg_sha256 = "83e3f7e2..."
-card = "research/strategy_catalog/XAUUSDT-rng60-rev1/card.json"
+card = "research/strategy_catalog/XAUUSDT-rng60-rev1/card.json"   # now archived
 deploy_status = "DEPLOYABLE"           # every artifact; the loader refuses any other value
 deploy_purpose = "forward test / discretionary"
 research_grade = "no edge after costs" # the research verdict (information); legacy bots: "no factory verdict"

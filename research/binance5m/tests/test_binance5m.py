@@ -6,23 +6,16 @@ BN5M_LIVE=1 also runs one read-only check against the local QuestDB (SQL aggrega
 rows of a 10-minute window).
 """
 import importlib.util
-import json
 import math
 import os
 import pathlib
-import tempfile
 import unittest
 
 import numpy as np
 import pandas as pd
 
 from binance5m import bars as B
-from binance5m import coverage as C
-from binance5m import features as BF
-from binance5m import hypotheses as H
-from pipeline.hypotheses import evaluate_signal
-
-import run_screen_binance5m as R
+from binance5m import constants as H
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 T0 = int(pd.Timestamp("2026-11-21T00:00:00Z").timestamp())
@@ -69,49 +62,6 @@ def synthetic_frames(symbol, days=1.0, seed=0, t0=T0, source="questdb"):
 def synthetic_bars(symbols=("BTCUSDT", "ETHUSDT"), days=3.0, seed=0):
     return pd.concat([B.build_bars(synthetic_frames(s, days, seed + i), s) for i, s in enumerate(symbols)],
                      ignore_index=True)
-
-
-class Registration(unittest.TestCase):
-    def test_every_hypothesis_is_complete(self):
-        keys = [h.key for h in H.HYPOTHESES]
-        self.assertEqual(len(keys), len(set(keys)))
-        self.assertEqual(len(H.HYPOTHESES), 21)
-        for h in H.HYPOTHESES:
-            self.assertIn(h.target, ("ret", "vol"), h.key)
-            self.assertTrue(h.statement.strip() and h.mechanism.strip(), h.key)
-            self.assertTrue(callable(h.signal), h.key)
-            if h.target == "vol" and not h.baseline:
-                self.assertEqual(h.control, "realised_vol_pct", h.key)
-        self.assertEqual([h.key for h in H.HYPOTHESES if h.baseline], ["vol_clustering"])
-
-    def test_the_fourteen_ideas_and_the_binance_ones_are_registered(self):
-        for k in ("reversal_5m", "momentum_15m", "momentum_1h", "signed_flow", "range_reversal_1h",
-                  "poc_reversion_1h", "poc_reversion_4h", "wide_spread_reversal", "micro_trend_continuation",
-                  "cross_asset_lead", "vol_clustering", "spread_predicts_vol", "activity_predicts_vol",
-                  "trade_activity_predicts_vol", "poc_reversion_4h_quote", "flow_persistence", "large_trade_flow",
-                  "large_trade_share_predicts_vol", "book_imbalance_5", "mark_basis_reversion",
-                  "funding_contrarian"):
-            self.assertIn(k, H.BY_KEY)
-
-    def test_constants_cover_every_symbol_and_the_protocol(self):
-        for s in H.SYMBOLS:
-            self.assertGreater(H.LARGE_NOTIONAL[s], 0)
-            self.assertGreater(H.PRICE_QUANTUM[s], 0)
-        tf = H.TF_BN5M
-        self.assertGreaterEqual(tf.embargo_bars, max(tf.horizons))
-        self.assertEqual((tf.slot_minutes, tf.poc_windows, tf.zwindow, tf.block_hours, tf.horizons),
-                         (5, (60, 120, 240), 48, 4, (1, 3, 6, 12)))
-        self.assertEqual(H.BINANCE_TAKER_FEE_BP, 4.5)
-        self.assertEqual(H.MIN_FULL_DAYS, 10)
-
-    def test_every_signal_evaluates_on_the_feature_frame(self):
-        f = BF.build_features(synthetic_bars(days=1.5))
-        for c in H.SIGNAL_INPUTS:
-            self.assertIn(c, f.columns, c)
-        for h in H.HYPOTHESES:
-            s = evaluate_signal(h, f)
-            self.assertEqual(len(s), len(f), h.key)
-            self.assertGreater(int(s.notna().sum()), 0, h.key)
 
 
 def _questdb_answer(kind, rows):
@@ -297,55 +247,6 @@ class SourceMerge(unittest.TestCase):
         self.assertIn("is_buyer_maker = 0", B.fabric_sql("trd", "BTCUSDT", a, b))
         with self.assertRaises(ValueError):
             B.questdb_sql("trd", "BTC'; DROP", a, b)
-
-
-class PowerRule(unittest.TestCase):
-    def test_refuses_to_rank_when_underpowered(self):
-        bars = synthetic_bars(days=3.0)
-        with tempfile.TemporaryDirectory() as d:
-            r = R.run(start="2026-11-21", end="2026-11-24", symbols=("BTCUSDT", "ETHUSDT"), out=d,
-                      bars=bars, log=lambda *a: None)
-            self.assertEqual(r["status"], "underpowered")
-            files = sorted(p.name for p in pathlib.Path(d).iterdir())
-            self.assertEqual(files, ["UNDERPOWERED.md", "bars.parquet", "coverage.json", "coverage_daily.csv"])
-            text = (pathlib.Path(d) / "UNDERPOWERED.md").read_text()
-            self.assertIn("UNDERPOWERED: 3 full UTC days of 10 needed", text)
-            cov = json.loads((pathlib.Path(d) / "coverage.json").read_text())
-            self.assertFalse(cov["powered"])
-
-    def test_smoke_runs_the_machinery_and_is_labelled(self):
-        bars = synthetic_bars(days=3.0)
-        with tempfile.TemporaryDirectory() as d:
-            r = R.run(start="2026-11-21", end="2026-11-24", symbols=("BTCUSDT", "ETHUSDT"), out=d,
-                      bars=bars, smoke=True, log=lambda *a: None)
-            self.assertEqual(r["status"], "smoke")
-            sm = pathlib.Path(d) / "smoke"
-            self.assertTrue((sm / "SMOKE_report.md").read_text().count(R.SMOKE_BANNER) >= 2)
-            self.assertEqual(json.loads((sm / "SMOKE_top_hypotheses.json").read_text())["mode"], "SMOKE")
-            self.assertTrue((pd.read_csv(sm / "SMOKE_ranking.csv")["mode"] == "SMOKE").all())
-            self.assertFalse((pathlib.Path(d) / "report.md").exists())
-
-    def test_powered_run_screens(self):
-        bars = synthetic_bars(days=11.0)
-        with tempfile.TemporaryDirectory() as d:
-            r = R.run(start="2026-11-21", end="2026-12-02", symbols=("BTCUSDT", "ETHUSDT"), out=d,
-                      bars=bars, log=lambda *a: None)
-            self.assertEqual(r["status"], "screened")
-            for name in ("report.md", "ranking.csv", "discovery_scores.csv", "top_hypotheses.json", "net_costs.csv"):
-                self.assertTrue((pathlib.Path(d) / name).exists(), name)
-            self.assertNotIn("SMOKE", (pathlib.Path(d) / "report.md").read_text())
-            self.assertEqual(len(r["ranked"]), 20)                   # every eligible hypothesis ranked
-
-    def test_full_days_and_ready_date(self):
-        idx = pd.date_range("2026-11-21T08:40Z", "2026-11-22T03:00Z", freq="5min", inclusive="left")
-        bars = pd.DataFrame({"symbol_id": "BTCUSDT", "slot_start": idx, "has_data": True})
-        end = pd.Timestamp("2026-11-22T03:00Z")
-        t = C.daily(bars, end)
-        self.assertEqual(t["full"].tolist(), [False, False])             # 11-21 started 08:40, 11-22 not over
-        pw = C.power(t, ["BTCUSDT"], end)
-        self.assertFalse(pw.ok)
-        self.assertEqual(pw.ready_at, pd.Timestamp("2026-12-02T00:00Z"))
-        self.assertIn("0 full UTC days of 10", pw.notice())
 
 
 @unittest.skipUnless(os.environ.get("BN5M_LIVE") == "1", "set BN5M_LIVE=1 to check against the local QuestDB")

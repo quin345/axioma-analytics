@@ -36,7 +36,7 @@ from autotrade.qdb_binance_source import QdbRequest, QuestDBReader, parse_bucket
 from autotrade.timeframe import TF_1M                             # noqa: E402
 
 MIN_MS = 60_000
-# catalog strategies (research/strategy_catalog/<name>/card.json "strategy"): direction, confirm, entry_z
+# catalog strategies (research/archive/strategy_catalog/<name>/card.json "strategy"): direction, confirm, entry_z
 STRATEGIES = dict(
     XAUUSDT=("XAUUSDT-rng60-rev1", "f_range_rev_60", "f_rev_1", 1.0),
     BTCUSDT=("BTCUSDT-rev1-rng60", "f_rev_1", "f_range_rev_60", 2.5),

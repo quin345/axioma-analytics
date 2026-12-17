@@ -295,7 +295,7 @@ def test_legacy_journal_gets_no_role_schema(tmp_path):
 
 @pytest.mark.parametrize("name", CATALOG)
 def test_catalog_strategy_fixture_loads_and_matches_its_card(make_env, name, capsys):
-    card = json.loads((config.ROOT.parent / "research" / "strategy_catalog" / name / "card.json").read_text())
+    card = json.loads((config.ROOT.parent / "research" / "archive" / "strategy_catalog" / name / "card.json").read_text())
     sp = card["strategy"]
     path = FIXTURES / f"strategy_{name}.toml"
     s = config.load(make_env(), path)

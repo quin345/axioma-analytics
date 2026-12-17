@@ -18,12 +18,32 @@ from admin_app.tests.test_instances import CONFIG_BN, CONFIG_DEFAULT, FakeRun, R
 HOST = "https://admin.axiomanalytics.info"
 PASSWORD = "correct horse battery"
 REPO = Path(__file__).resolve().parents[2]
-CATALOG = REPO / "research" / "strategy_catalog"
+SHIPPED = REPO / "research" / "strategy_catalog"
+ARCHIVED = REPO / "research" / "archive" / "strategy_catalog"
 GOLDEN = Path(__file__).resolve().parent / "golden"
 LEGACY = ["poc_reversion_1h-1m", "poc_reversion_4h-5m", "poc_reversion_4h-15m", "poc_reversion_4h-30m",
           "poc_reversion_4h-1h"]
 RESEARCH = ["XAUUSDT-rng60-rev1", "BTCUSDT-rev1-rng60", "ETHUSDT-rev1-rng60"]
 dc = deploy.dc()
+# The factory strategies are archived (no edge after costs) and no longer offered for deploy. They stay the test data of
+# the research-artifact path: the tests run on a temp catalog with the shipped artifacts plus these three.
+_CATALOG_TMP = tempfile.TemporaryDirectory()
+CATALOG = Path(_CATALOG_TMP.name) / "strategy_catalog"
+_SHIPPED_DIR = dc.CATALOG_DIR
+
+
+def setUpModule():
+    shutil.copytree(SHIPPED, CATALOG)
+    for name in RESEARCH:
+        shutil.copytree(ARCHIVED / name, CATALOG / name)
+    dc.CATALOG_DIR = CATALOG
+
+
+def tearDownModule():
+    dc.CATALOG_DIR = _SHIPPED_DIR
+    _CATALOG_TMP.cleanup()
+
+
 DEMO, LIVE = "48664595", "48449283"
 ICM = "icmarketssc"
 STREAMS = dict([((ICM, DEMO, 41), "XAUUSD"), ((ICM, DEMO, 10026), "BTCUSD"), ((ICM, LIVE, 41), "XAUUSD"),
@@ -73,6 +93,10 @@ class CatalogTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         write_account(Path(self.tmp.name) / "tok", DEMO, False)
+
+    def test_archived_strategies_are_not_offered(self):
+        self.assertEqual([t.id for t in dc.list_templates(SHIPPED)], LEGACY)
+        self.assertEqual(_SHIPPED_DIR, SHIPPED)
 
     def test_shipped_artifacts(self):
         ts = dc.list_templates()
