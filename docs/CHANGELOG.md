@@ -29,6 +29,26 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-02
 
+### Hourly lead-lag across all 43 acgmarkets instruments: none confirmed (branch `research/xmarket-all`)
+- H1 bars backfilled for the 30 instruments not yet collected at H1 (the 13 earlier ones were already in Fabric). Pre-registered first (`research/xmarket_all/PREREGISTRATION.md`, d13bf8e): 1,849 pairs (43 targets x 43 predictors, own-hour control included), next-hour target.
+- Gate on 100 day-permutation null paths: 10% had a selection (limit 15%). Real run: 4 pairs selected on train at BH q 0.10; 0 confirmed on holdout (threshold 0.0125). Closest: USDSGD own-hour reversal, holdout p 0.014. See `research/xmarket_all/FINDINGS.md`.
+
+### Hourly cross-market lead-lag into XAUUSD: no predictor supported (branch `research/xmarket-leadlag`)
+- Pre-registered first (`research/xmarket_leadlag/PREREGISTRATION.md`, 560e8d5). 13 predictors (last-hour returns of 12 other broker symbols and gold itself) x 2 targets (next hour, next 4 hours); 15,779 hourly rows.
+- Gate on 100 day-permutation null paths: 13% had a selection (limit 15%); passed. Real run: 0 selected at BH q 0.10 on train; nothing to confirm. Smallest train p 0.08 (USDJPY). See `FINDINGS.md`.
+
+### XAUUSD predictors, v6 real-data run: no predictor supported (branch `research/xauusd-macro-factors`, not merged)
+- `vix_chg1 ~ fwd_ret_24h`: beta -0.00039, p 0.49; `ret_24h ~ fwd_ret_24h`: beta -0.00010, p 0.89. Neither significant at p < 0.025; VIX sign flips between halves (`FINDINGS_v6_RESULT.md`).
+- Samples were 543 and 402 points, below the 687 assumed in the pre-registration's power note.
+
+### XAUUSD predictors, v6 gate (2 predictors x signed 24-hour return): passed (branch `research/xauusd-macro-factors`, not merged)
+- Gate on 200 random-walk paths (`PREREGISTRATION_v6.md`): `vix_chg1 ~ fwd_ret_24h` 4.5%, `ret_24h ~ fwd_ret_24h` 2.0%, both under the 5% limit. The real-data run has not been executed (`FINDINGS_v6_GATE_PASSED.md`).
+
+### XAUUSD predictors, option 1 (v5: Newey-West automatic lags): gate failed (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v5 (`PREREGISTRATION_v5.md`, committed before running): v4 with 6 Newey-West lags (the automatic rule at T about 687) instead of 2.
+- Gate on 200 random-walk paths: `vix_chg1 ~ fwd_absret_24h` still rejected in 5.5% (limit 5%); more lags did not change it. The real run was not executed (`FINDINGS_v5_GATE_FAILED.md`).
+- Result: no predictive factor established. The owner must choose between a v6 without the absolute-return target and stopping the study.
+
 ### Dual Investment positions: interest precision (branch `fix/dual-positions-interest`, not merged)
 - Estimated and realised interest were rounded to 4 decimals, so small positions showed 0.0000. They now use the same adaptive format as amounts (at least 2, at most 8 decimals). Applied to the table columns and the tiles.
 - Tests: `admin_app/tests/test_dual_positions.py` (30); full `admin_app/tests` run: 335 passed.
@@ -44,6 +64,17 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Tests: `admin_app/tests/test_dual_positions.py` (28 positions tests, including filter combinations, the summary over filtered rows, and refresh keeping the filters); full `admin_app/tests` run: 333 passed.
 
 ## 2026-12-01
+
+### XAUUSD predictors, option 2 (fixed predictors, HAC regression): gate failed (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v4 (`PREREGISTRATION_v4.md`, committed before running): two fixed predictors (VIX daily change, 24-hour XAUUSD return), two targets (forward 24-hour return and absolute return), standardised OLS with Newey-West 2 lags, gate on 200 random-walk paths.
+- Gate: three of four tests within the 5% limit; `vix_chg1 ~ fwd_absret_24h` rejected in 5.5% of random paths (expected about 1.25%). The real run was not executed (`FINDINGS_v4_GATE_FAILED.md`).
+- Result: no predictive factor established. Next step needs a new pre-registration (candidate fixes listed in the findings).
+
+### XAUUSD macro and multi-timeframe predictors: three protocols, none passes its null check (branch `research/xauusd-macro-factors`, not merged)
+- Pre-registered v1 (`research/macro_factors/PREREGISTRATION.md`, committed before any return was computed), then ran it on Fabric data. It selected 30 of 68 tests, and 15 "confirmed", with block t up to about -11. A null check on random-walk price paths gave the same effect, so v1 is invalid (`FINDINGS_v1_INVALID.md`). Cause: weekly-block IC with a price-level feature and a forward return that share the price at t.
+- v2 (`PREREGISTRATION_v2.md`): time-shift null, one decision per 24 hourly rows. Gate on random paths failed (1 of 5 runs selected 2; `FINDINGS_v2_GATE_FAILED.md`). The null generator was also fixed to use one random path for all price series; protocol unchanged.
+- v3 (`PREREGISTRATION_v3.md`): family-wise calibration of the threshold. Calibration: 26 of 100 random paths reach the p floor (0.0005); gate: 7 of 20 fresh random paths select a test (limit 3). Failed; the real run was not executed (`FINDINGS_v3_GATE_FAILED.md`).
+- Result: no predictive factor is established. The time-shift null, used by v2 and v3, is anti-conservative for these features. Next step needs a new pre-registration and an owner decision (options in the findings file).
 
 ### Dual Investment positions: APR x100, exercise outcome and realised interest (branch `feat/dual-positions-exercise`, not merged)
 - APR units corrected: the positions endpoint's `apr` is a decimal fraction, shown as apr x 100 (2.2074 = 220.74 % p.a.). Checked on a settled position: 114 USDT at 220.74 % for 1 day gives an estimate of 0.689 USDT; the settled amount was 114.684 USDT (0.684 realised).
@@ -102,6 +133,15 @@ Dated record of changes, decisions and findings, newest first. The current state
 - dataplane: types, JSON schemas, goldens, adapters (`binance_extra_from_ws`, `binance_book_l20`; `binance_from_ws` unchanged), `p9.BN_TABLES` (+3), fabric-shipper `NOT_SHIPPED_YET` (acks and skips the three types until their Fabric tables exist; without it the shipper would fail the batch). The Python rollback collector does not produce the new types.
 - Evidence: existing goldens and parity fixtures unchanged; new parity fixtures `extra_parity_*`; `tools/equivalence.py` EQUIVALENT (Rust vs Python collector, default settings); `tests/extra.rs::default_levels_stored_output_is_unchanged`.
 
+## 2026-11-26
+
+### Gate follow-up: P4 catch-up passes, qdb-check on the signal account, XAUUSD feed silent (status only)
+- **P4 forced-stop catch-up** (`check_p4 --since 2026-11-25T12:00Z`): PASS. Every minute of the bn_* tables matches between QuestDB and Fabric for 2026-11-25 12:00 UTC to 2026-11-26 20:39 UTC (the window starts after the accepted 2026-11-23 15:00-16:00 mismatch). MD_BINANCE shipping is within 300 s of the window end.
+- **qdb-check** (`--hours 40 --symbol-ids 41` on `config.xauusd-bot.toml`): now reads the signal account. Header: `account 48449283 ([signal] account)`. Fix merged 2026-11-25 (`64f16de`); verified on the live config.
+- **P5**: still vacuous for account 48449283 (no agg_dom rows), as recorded on 2026-11-24.
+- **XAUUSD feed silent**: the depth and spot streams for 48449283/41 stopped at 2026-11-26 19:29:58 UTC. The collector process stayed connected and subscribed, while the other streams on the same account kept flowing. Restarted `ctrader-collector@icmarketssc-48449283-XAUUSD` at 20:43 UTC; after the restart it logged `XAUUSD: no spot timestamp yet, skipping depth event`, so the broker is not sending gold prices. The acgmarkets streams (49208255) have also had no rows since 17:59:59 UTC. Cause not established (broker halt or schedule not verifiable from the repo). The bot's `qdb_stale` gate is the protection while the feed is silent; recheck the feed later and confirm against the broker's XAUUSD trading hours.
+- Owner decisions in force, unchanged: no bot source switch, no es-forwarder retirement, no Eventhouse change without owner approval.
+
 ## 2026-11-25
 
 ### Grid + martingale with a $500 kill switch: research-only backtest and cards (branch `research/grid-killswitch`, not merged)
@@ -117,15 +157,6 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Pre-registration gm-v1 (`research/grid_martingale/PREREGISTRATION.md`, sha256 `b7545a13024b`), fixed before the run: in-sample 2025-12-11 .. 2026-07-31, embargo 08-01, held-out 08-02 .. 11-19, forward sealed; spacing {25..400 bp} x factor {1.3, 1.6, 2.0} chosen on in-sample by return / max drawdown among non-ruined cells; ruin = equity <= 0.5 % of gross notional; Binance taker costs (4.5 bp/side + half spread + delay) and funding prints; CFD costs and a 5 bp fee as sensitivities.
 - Data choice: all three on Binance perp 1m klines. ETHUSD has no cTrader price series (Fabric `market.ct_tick` is XAUUSD only; no ETHUSD stream in `market.ct_depth` or QuestDB `ct_depth`); BTCUSD cTrader depth covers only 2026-11-07 .. 11-23.
 - Result: no claimable edge on any symbol. Headline (no stop, no cap), held-out: BTCUSD (100 bp, x2) ruined 2026-08-21 after 19 days, ETHUSD (100 bp, x1.6) ruined 2026-11-08 after 99 days, XAUUSD (100 bp, x1.6) +6.4 % with max DD 3.8 % but 20 % of bootstrap 90-day paths ruined. In-sample, 9 / 9 / 10 of 15 cells (XAU / BTC / ETH) were ruined on the single path. Ceiling variant (<= 5x equity per basket, still no stop): XAUUSD -0.6 %, BTCUSD +0.5 %, ETHUSD ruined 2026-08-21.
-
-## 2026-11-26
-
-### Gate follow-up: P4 catch-up passes, qdb-check on the signal account, XAUUSD feed silent (status only)
-- **P4 forced-stop catch-up** (`check_p4 --since 2026-11-25T12:00Z`): PASS. Every minute of the bn_* tables matches between QuestDB and Fabric for 2026-11-25 12:00 UTC to 2026-11-26 20:39 UTC (the window starts after the accepted 2026-11-23 15:00-16:00 mismatch). MD_BINANCE shipping is within 300 s of the window end.
-- **qdb-check** (`--hours 40 --symbol-ids 41` on `config.xauusd-bot.toml`): now reads the signal account. Header: `account 48449283 ([signal] account)`. Fix merged 2026-11-25 (`64f16de`); verified on the live config.
-- **P5**: still vacuous for account 48449283 (no agg_dom rows), as recorded on 2026-11-24.
-- **XAUUSD feed silent**: the depth and spot streams for 48449283/41 stopped at 2026-11-26 19:29:58 UTC. The collector process stayed connected and subscribed, while the other streams on the same account kept flowing. Restarted `ctrader-collector@icmarketssc-48449283-XAUUSD` at 20:43 UTC; after the restart it logged `XAUUSD: no spot timestamp yet, skipping depth event`, so the broker is not sending gold prices. The acgmarkets streams (49208255) have also had no rows since 17:59:59 UTC. Cause not established (broker halt or schedule not verifiable from the repo). The bot's `qdb_stale` gate is the protection while the feed is silent; recheck the feed later and confirm against the broker's XAUUSD trading hours.
-- Owner decisions in force, unchanged: no bot source switch, no es-forwarder retirement, no Eventhouse change without owner approval.
 
 ## 2026-11-24
 
@@ -237,6 +268,7 @@ name = "NAS100.pro"
 - Interruption: each restarted collector lost its feed for about a minute, and each restart starts new run ids and eventSeq bases (as any restart does). The owner accepted data loss for minutes during the cutover.
 - Found while checking: no `ctrader-collector@icmarketssc-48449283-BTCUSD` unit exists on the host (the system map listed it as running); it was not restarted by this cutover. Status recorded in `docs/SYSTEM_MAP.md`.
 - Rollback (either side): exclude MD_CTRADER back on the Python writer and restart it, then `systemctl disable --now dataplane-ct-writer`; for collectors remove `rust.conf` (instance or template), daemon-reload, restart.
+
 ### Ship MD_BINANCE to Fabric again (branch `feat/ship-binance-fabric`, merged, deploy pending)
 - Owner request: all market data that lands in QuestDB also in Fabric (analytics and backup). MD_BINANCE shipping was switched off 2026-11-23 14:13 UTC and its `fabric_shipper` durable deleted 16:43; the live env is `SHIP_STREAMS=OPS,MD_CTRADER`.
 - State measured (read-only): `meta.ship_offset` MD_BINANCE `last_seq` 227 657 336 (recv 14:04:07, written 14:12:42); the stream was at 334.5 M at 00:46 UTC 11-24, so about 107 M messages (about 10.5 h) are unshipped and still on the bus (retained from 2026-11-21 16:14, 162 GB of the 200 GiB cap). Hourly counts of QuestDB and Fabric are equal for every `bn_*`, `ct_depth` and `ct_spot` hour 2026-11-22 03:00 -> 11-23 14:00 (0 mismatches).
@@ -254,6 +286,7 @@ name = "NAS100.pro"
 ### Autotrade instances page: Start action and broker-symbol signal label
 - A stopped bot had no Start button (only the shell could restart it). New `autotrade-ctl start <name>` (helper) and a Start button on `/admin/instances` for every bot that is not running and has a unit. The helper does `systemctl start` only: it is a no-op when the unit already runs and refuses without a unit, when the instance lock is held outside the unit, and when `state/KILL` exists (a bot with KILL exits at once; the helper never removes KILL). PAUSE is kept (a paused bot starts paused). Needs a re-install of `/usr/local/sbin/autotrade-ctl` and a restart of `axioma-admin`.
 - The "Signal source" column of a `[signal]` bot now reads `<broker>-<symbol>` (e.g. `icmarketssc-BTCUSD`, `binance-BTCUSDT`) instead of `signal: BTCUSD`. The broker of a cTrader signal comes from the optional `broker` key of the collected-stream table (`deploy/ctrader_streams.toml` plus `/etc/axioma/ctrader_streams.local.toml`) by (account, symbol_id); with no row the label is `?-<symbol> (account <a> id <sid>)`. The four repo stream rows now carry `broker = "icmarketssc"`.
+
 ### Finding: a 2R take-profit makes the 1m bots worse (research only, nothing deployed)
 - Backtest of a take-profit at 2 x the stop distance against the current exits (stop 4 sigma, hold 15, rollover, flip) on the strategy-factory simulator, after reproducing the BTCUSD / ETHUSD / XAUUSD verdict runs trade for trade. Opt-in `tp_r` / `tp_mode` / `tp_first` in `research/strategy_factory/backtest.py` (default off = registered simulation), driver `research/strategy_factory/tp_study.py`.
 - Primary-path net bp/trade, 2R minus current (paired day-block 5-95 %): BTCUSD validation -0.36 [-0.57, -0.16], test -0.20 [-0.42, +0.03] (worse); XAUUSD -0.18 [-0.29, -0.07] / -0.19 [-0.26, -0.12] (worse); ETHUSD -0.25 / -0.31, intervals cross 0 (inconclusive, leaning worse). TP-first and close-only fills do not change the sign consistently. All verdicts stay "no edge after costs".
@@ -269,6 +302,7 @@ name = "NAS100.pro"
 - Default off: the deployed MD_BINANCE writer is unchanged (dump, batch bodies and DDL byte-identical to the deployed binary on 54 043 Binance messages in three configurations; hot path about 5-10 % slower from the larger payload struct).
 - Tests: Rust/Python parity on 3 020 ct cases from the goldens, `golden_cases` and synthetic edge values (`tests/fixtures/ct_parity_*`, `tests/ct_parity.rs`, live `tests/parity/test_parity.py`); loop tests for a ct instance; end to end on a throwaway QuestDB 10.1.0 + NATS (`tests/parity/e2e_ct.py`): same columns, DEDUP keys and rows as the Python writer.
 - Known differences: an object inside the levels is a bad message (never sent by the collector); the order of the per-table requests inside one batch can differ from Python when the first message of a table is bad or QDB_SKIP-dropped (pre-existing, also on MD_BINANCE; rows and bodies unchanged).
+
 ### Rust cTrader collector `ct-collector` (branch `feat/rust-ctrader-collector`, not merged, not deployed)
 - New standalone crate `rust/ct-collector` (binary `ct-collector`), a drop-in for `ctrader_collector/collector/main.py` with `SINK=bus`, laid out like `rust/bn-collector` (its `bus.rs`, `nats.rs`, `log.rs`, `pyjson.rs` copied): same subjects on MD_CTRADER, `Nats-Msg-Id`, envelope v1 bytes, payloads, two publishers (`ctrader-collector@<instance>` and `.../spot`, own run id and pseq each), same env contract, token rules (`token_source.py` ported: store under shared flock, read-only, env fallback, 10 min watch, exit 0 onto a fresher token before expiry), session flow, 5 msg/s send queue, heartbeats, stall check and exit codes (0 SIGTERM / planned restart, 1 every fatal incl. messages left unsent at exit). `SINK=eventhub`/`both` (and an unset SINK) exit 78: Event Hub is not ported. The protocol types come from the FileDescriptorProtos embedded in the vendored `*_pb2.py` (`tools/gen_descriptors.py` -> `proto/openapi.fds` -> prost-build, no protoc). Deploy drop-in `deploy/ctrader-collector-rust.conf` (canary one instance; rollback = remove it). The Python collector is unchanged.
 - Parity: `ctrader.depth`/`ctrader.spot` envelopes byte-identical to `dataplane/tests/golden/`; `tools/equivalence.py` feeds about 60 k synthetic cTrader frames (handshake, depth/spot edge cases incl. empty/one-sided books and sizes up to 2^63, every fatal/token message, unknown and corrupt payloads, stall checks) to the real Python session/collector/BusSink and to the Rust core: 48 037 output lines (requests, fatal reasons, bus messages) all byte-identical; 200 000 random int true divisions identical to Python; 20 token-store cases identical. End to end on a throwaway JetStream (port 14223) with a fake cTrader server: Rust and the unchanged Python collector each published 3 000 messages, all valid (`Envelope.validate`, `qdb_rows`, Msg-Id header, contiguous pseq), identical after normalising the clock-derived seq bases; both exited 0 on SIGTERM.
@@ -409,7 +443,6 @@ name = "NAS100.pro"
 - 05:01:30 started all 8 bots. CFD bots log "trade 48664595 XAUUSD, signal ctrader 48449283 id 41" and decide with `data=qdb`; 0 restarts, no `qdb_stale`/`qdb_gap`/Kusto errors by 05:06; ax1m entered at 05:05. The warm-up line still says "KQL buckets" (a legacy label in the shared installer, `runner._install_kql`); the source is QuestDB `ct_depth`.
 - Post-check: `ct_depth_history --since 2026-11-05 --until 2026-11-24 --verify-only` → 19 days, 0 with a gap (incl. 11-23 up to the collector stop: 48664595-10026 44,683 = 44,683, -41 44,174 = 44,174). Bus consumers pending 0.
 - Merged `chore/check-p5-skip-no-reference` (harmless; the P5 gate is moot). Kusto `agg_dom`, `dom_book_snapshot`, `metrics_5m` keep their history and get nothing new; deleting the Eventhouse/Eventstream stays an owner decision.
-
 
 ### cTrader source = account 48449283 only; Eventhouse retired (branch `feat/ct-source-48449283`)
 - **Owner decision:** "We will be retiring Eventstream anyway. Just use that 48449283 for data source. All cTrader accounts can be both a data source or trade. This time, just use that to ingest data to QuestDB. I don't care about the transition as long as those data are in KQL; you may also stop the Event Hub ingestion once all are migrated." Follow-up: all bots may be stopped for the switch (data and strategy artifacts kept); merge all once done.
