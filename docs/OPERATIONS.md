@@ -1,5 +1,7 @@
 # Operations runbook: collectors, bots and tokens
 
+> The host this runbook describes was removed (2026-12-17). Nothing is running; use it again once a new host exists.
+
 How to add a symbol to a collector, switch a trading bot off, change the symbol a bot trades, retire a data source
 and check the cTrader access tokens. Every command runs as root on the host. The current list of services is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md). Never print or copy `.env` or `/etc/ctrader-collector/*.env` (they hold secrets):

@@ -18,7 +18,7 @@ pre-registration, findings and code, so a result can be checked and nobody tests
 
 | Kept in `research/` | Reason |
 | --- | --- |
-| `binance1m/`, `binance_wide/` | One confirmed effect: Binance activity predicts the CFD's next-minute volatility. Its sealed confirmation is due on or after 2027-01-08 |
+| `binance1m/`, `binance_wide/` | One confirmed effect: Binance activity predicts the CFD's next-minute volatility. Its sealed confirmation (2027-01-08) can no longer run as registered, because collection stopped |
 | `studies/` | Two of its three ideas were rejected, but order-flow momentum is "promising, not proven" |
 | `pipeline/`, `strategy_factory/` | Machinery that the bots import |
 | `leadlag/`, `binance5m/bars.py` | Only the loaders and statistics that active code imports |

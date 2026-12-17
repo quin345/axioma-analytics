@@ -5,6 +5,11 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-17
 
+### The Vultr VM is gone
+- The owner reported the VM removed and treats it as a loss. No collector, bot, store or job is running. `SYSTEM_MAP.md` §1 to §5 rewritten; the former setup moved to the new `REBUILD_REFERENCE.md`; `MIGRATION_PLAN.md` marked superseded.
+- Fabric SQL is now the only copy of the tick history and was not checked since the removal.
+- The sealed confirmation planned for 2027-01-08 cannot run as registered: its CFD source ended 2026-11-23 and collection stopped before its window closed.
+
 ### Research without a positive outcome archived (branch `chore/archive-negative-research`, not merged)
 - Moved to `research/archive/` (verdicts in its README): the lead-lag study, the Binance 5-minute screen, grid and martingale, the take-profit study, the gold macro and both cross-market studies, and the three factory strategies. Merged `research/xmarket-all` (which contains `research/xmarket-leadlag` and `research/xauusd-macro-factors`) and `research/bn5m-screen` to bring their results in.
 - Loaders and statistics that active code imports stay in `research/leadlag` and `research/binance5m` (`bars.py`, new `constants.py` with the values `bars.py` took from the pre-registration; a test checks that they agree).

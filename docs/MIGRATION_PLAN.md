@@ -1,5 +1,8 @@
 # Migration plan: prototype workstation to a production host
 
+> **Superseded 2026-12-17.** The source VM is gone, so this is a rebuild, not a migration: phases that copy from or run
+> beside the old host no longer apply. Start from [REBUILD_REFERENCE.md](REBUILD_REFERENCE.md).
+
 Status: plan, last reviewed 2026-11-24. **No migration phase has been executed** (phases 1 to 5: not started; phase 0:
 partly done, see its status table). It describes how to move the whole system off the
 current single Vultr VM (8 vCPU, 30 GB RAM, 600 GB disk) to a production environment with no data gap and
