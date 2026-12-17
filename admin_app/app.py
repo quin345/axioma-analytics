@@ -18,15 +18,14 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from functools import wraps
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import urlencode
 
 from flask import (Flask, abort, jsonify, redirect, render_template_string, request, send_from_directory,
                    session, url_for)
-from werkzeug.datastructures import MultiDict
 
 from . import (account_tokens, auth, binance_collectors, collector_guard, collectors, ctid_pages, ctid_store,
-               ctrader_accounts, ctrader_oauth, deploy, deploy_pages, dual_investment, dual_investment_pages, dual_positions,
-               dual_positions_pages, instances, research_pages, token_store)
+               ctrader_accounts, ctrader_oauth, deploy, deploy_pages, dual_investment, dual_investment_pages,
+               instances, research_pages, token_store)
 
 log = logging.getLogger("axioma_admin")
 STATE_MAX_AGE_S = 600
@@ -118,7 +117,6 @@ def create_app(config: dict | None = None) -> Flask:
         "streams": None,              # default: deploy/ctrader_streams.toml
         "research_dir": None,         # default: research/strategy_catalog of the repo (read-only pages)
         "dual_refresh": None,         # dual_investment.refresh stand-in (tests)
-        "dual_positions_refresh": None,  # dual_positions.refresh stand-in (tests)
     }
     cfg.update(config or {})
     app = Flask(__name__)
@@ -794,34 +792,6 @@ def create_app(config: dict | None = None) -> Flask:
         if f["show"] == "top100":
             q["show"] = "top100"
         return redirect("/admin/dual-investment" + ("?" + urlencode(q, doseq=True) if q else ""))
-
-    # ---- Binance Dual Investment positions of this account (dual_positions.py; signed read, refresh is the only action) ----
-    positions_cache: dict = {"res": None, "error": None}
-
-    def positions_load():
-        try:
-            positions_cache["res"] = (cfg["dual_positions_refresh"] or dual_positions.refresh)()
-            positions_cache["error"] = None
-        except (dual_positions.PositionsError, dual_investment.CredentialsError) as e:
-            positions_cache["error"] = str(e)[:300]
-
-    @app.get("/admin/dual-investment/positions")
-    @login_required
-    def dual_positions_page():
-        if positions_cache["res"] is None and positions_cache["error"] is None:
-            positions_load()  # first view reads once; later reads only on Refresh
-        ctx = dual_positions_pages.view(positions_cache["res"], dual_positions_pages.parse_filters(request.args))
-        return render_template_string(dual_positions_pages.PAGE_HTML, csrf=csrf_token(), error=positions_cache["error"],
-                                      v=ctx, **ctx)
-
-    @app.post("/admin/dual-investment/positions/refresh")
-    @login_required
-    def dual_positions_refresh():
-        csrf_or_403("dual investment positions refresh")
-        positions_load()
-        fargs = MultiDict(parse_qsl(request.form.get("q", "")))  # the filters the user had on the page
-        qs = dual_positions_pages.view(None, dual_positions_pages.parse_filters(fargs))["q"]
-        return redirect("/admin/dual-investment/positions" + ("?" + qs if qs else ""))
 
     # ---- research strategy catalog (research_pages.py; read-only; deploying goes through the deploy page) ----
     @app.get("/admin/research")
