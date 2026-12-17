@@ -27,7 +27,22 @@ Dated record of changes, decisions and findings, newest first. The current state
 - Not movable to Vercel: QuestDB, NATS, collectors, writers, autotrade bots, cron jobs, token refresh, admin app. On Vercel the terminal reads Fabric history only and no new data arrives once the VM is off. Deploy steps and environment variables: README "Deploying to Vercel".
 - Checked 2026-12-12: `vercel build` (CLI, Python 3.12, pinned in `.python-version`) succeeds; `terminal/dist` and `webapp/` are in the function bundle (about 116 MB unzipped). The entry run without `.env`, QuestDB or Fabric: login wall holds (`/terminal/` 302, `/api/*` 401), sign-in works, `/api/symbols` lists 12 instruments with names from the CSV, `MAINTENANCE_MODE=1` gives the 503 holding page. Without Fabric a cTrader series request answers 500 (the same as on the VM when both stores fail). `webapp/tests/test_backend.py`: 169 tests, the same 4 fail on `main` (date-bound trades-report checks and the pyodbc login test), none new.
 
+## 2026-12-11
+
+### Binance 5-minute screen: powered run, verdicts invalid (branch `research/bn5m-screen`)
+- Recheck after XAUTUSDT was re-created (active since 2026-12-02 03:02 UTC): screen ran, exit 0, powered (BTCUSDT 19, ETHUSDT 19, XAUUSDT 20, XAUTUSDT 10 full UTC days). The XAUTUSDT count includes an 8-day gap (11-24 to 12-01).
+- Verdicts: `poc_reversion_4h_quote`, `range_reversal_1h`, `reversal_5m` marked "confirmed" with block IC 0.12 to 0.35. Not valid: on a random-walk price path the same statistic gives IC 0.25 and 0.10 for two of them, and pooled rank IC on holdout is about zero (-0.005 to -0.003). See `docs/findings-bn5m-screen.md`.
+- Lesson recorded: the block-IC statistic in `pipeline/screen.py` shares the artifact found in the gold study (`research/macro_factors/FINDINGS_v1_INVALID.md`). The screen is not changed here; any future screen needs a null gate before the real run.
+
 ## 2026-12-02
+
+### XAUTUSDT Binance collector re-created for the 5-minute screen (branch `research/bn5m-screen`)
+- Owner asked to activate what the screen needs. The screen was missing XAUTUSDT (not XAUUSDT, which already runs with 11 full days). `/etc/binance-collector/XAUTUSDT.env` had been removed when the instance was removed on 2026-11-23, so the unit failed on start. Re-created with `binance-collector-ctl create XAUTUSDT` (same env form as XAUUSDT, no secrets). Active since 03:02 UTC; rows arrive in QuestDB `bn_book_ticker`. Host load was about 10.5 on 8 cores; this collector uses about 1% of a core.
+- Earliest valid screen: 2026-12-11 00:00 UTC (8 more full UTC days). A reminder is set for 01:00 UTC that day to recheck coverage and run the screen if it has passed.
+
+### Binance 5-minute screen: run, UNDERPOWERED (branch `research/bn5m-screen`)
+- `research/run_screen_binance5m.py` on the 2026-11-20 to 12-02 window: exit 3, `UNDERPOWERED.md`; nothing ranked or confirmed. Full UTC days: BTCUSDT 10, ETHUSDT 10, XAUUSDT 11 (all met). XAUTUSDT 2 of 10: `binance-collector@XAUTUSDT` has been stopped since 2026-11-23 13:56 UTC (owner removed it from the admin page), so its days will not accumulate on their own.
+- The screen's stated earliest valid date (2026-12-11) assumes XAUTUSDT collection resumes. Options for the owner: re-enable the XAUTUSDT collector, or pre-register a screen without XAUTUSDT (a new screen with a recorded reason). No findings were written.
 
 ### Hourly lead-lag across all 43 acgmarkets instruments: none confirmed (branch `research/xmarket-all`)
 - H1 bars backfilled for the 30 instruments not yet collected at H1 (the 13 earlier ones were already in Fabric). Pre-registered first (`research/xmarket_all/PREREGISTRATION.md`, d13bf8e): 1,849 pairs (43 targets x 43 predictors, own-hour control included), next-hour target.
