@@ -335,7 +335,8 @@ The public site can run on Vercel instead of the VM (`vercel.json`, `api/index.p
 | Part | On Vercel |
 | --- | --- |
 | Landing page (`/`, `/assets/*`, icons) | Static, from Vercel's CDN (`landing/dist`) |
-| Login, terminal (`/terminal/`), API (`/api/*`), `/research/`, `/analytics/` | One Python function (`api/index.py` runs `webapp/app.py`); every path that is not a landing file is rewritten to it, so the pilot login still gates the terminal and the API |
+| Terminal (`/terminal/`) | Static, from Vercel's CDN: the build copies `terminal/dist` to `landing/dist/terminal`, so the pilot login and `MAINTENANCE_MODE` do not apply to it on Vercel |
+| Login, API (`/api/*`), `/research/`, `/analytics/` | One Python function (`api/index.py` runs `webapp/app.py`); every path that is not a landing file is rewritten to it, so the pilot login still gates the API |
 | Market data | Fabric SQL `market.*` only (history). QuestDB, NATS, the collectors and the writers stay on the VM, so **no new data arrives once the VM is off** |
 | SQLite record store | `/tmp/axioma.db`, rebuilt on each cold start; `webapp/symbols_manual.csv` is loaded into it so instruments keep their names. Volume-at-price records are not kept between instances |
 | Research report, autotrader reports | Not in the repository, so `/research/` shows its "not published" page and `/analytics/` an empty list |
@@ -355,14 +356,14 @@ The public site can run on Vercel instead of the VM (`vercel.json`, `api/index.p
 | `PRICE_SCALE` | yes | Same as the VM's `.env` |
 | `TERMINAL_USERNAME`, `TERMINAL_PASSWORD` | for the login wall | Same as the VM's `.env` (both blank = no wall) |
 | `SECRET_KEY` | with the login | A long random string |
-| `MAINTENANCE_MODE` | recommended until Fabric is set up | `1` shows the holding page at `/terminal/` |
+| `MAINTENANCE_MODE` | no | Has no effect on Vercel, where `/terminal/` is static |
 | `FABRIC_SERVER`, `FABRIC_DATABASE` | for terminal data | The Fabric SQL endpoint host and database (`axioma-research`), as in `axioma.service.d/fabric.conf` |
 | `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | for terminal data | The service principal from the VM's `.env` |
 | `QUESTDB_URL` | no | Only if a QuestDB stays reachable over the internet; otherwise leave unset |
 | `WEBAPP_RAW_SOURCE`, `DB_PATH`, `TERMINAL_DIST`, `LANDING_DIST` | no | Defaulted by `api/index.py` (`platform`, `/tmp/axioma.db`, the built apps) |
 
 Without the Fabric variables the site still serves the landing page and the login; the terminal lists only the
-Binance instruments with no data, which is why `MAINTENANCE_MODE=1` is the suggested start. Fabric capacity is
+Binance instruments with no data, so the Fabric variables are needed for the terminal to show data. Fabric capacity is
 billed by Azure separately from the VM. The function's time limit is 60 s (`vercel.json`); a cold Fabric read
 takes 5 to 10 s.
 
