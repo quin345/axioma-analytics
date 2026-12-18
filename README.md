@@ -357,8 +357,8 @@ The public site can run on Vercel instead of the VM (`vercel.json`, `api/index.p
 | `TERMINAL_USERNAME`, `TERMINAL_PASSWORD` | for the login wall | Same as the VM's `.env` (both blank = no wall) |
 | `SECRET_KEY` | with the login | A long random string |
 | `MAINTENANCE_MODE` | no | Has no effect on Vercel, where `/terminal/` is static |
-| `FABRIC_SERVER`, `FABRIC_DATABASE` | for terminal data | The Fabric SQL endpoint host and database (`axioma-research`), as in `axioma.service.d/fabric.conf` |
-| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | for terminal data | The service principal from the VM's `.env` |
+| `FABRIC_SERVER`, `FABRIC_DATABASE` | for terminal data | The Fabric SQL endpoint host and the full database name (`axioma-research-<id>`), as in the connection string's Data Source and Initial Catalog |
+| `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | for terminal data | The service principal from the VM's `.env`. With the tenant id set, the token comes from `azure-identity` and goes to the driver as an access token (`tools/fabric_sink/config.py` `connect`) |
 | `QUESTDB_URL` | no | Only if a QuestDB stays reachable over the internet; otherwise leave unset |
 | `WEBAPP_RAW_SOURCE`, `DB_PATH`, `TERMINAL_DIST`, `LANDING_DIST` | no | Defaulted by `api/index.py` (`platform`, `/tmp/axioma.db`, the built apps) |
 
@@ -366,6 +366,11 @@ Without the Fabric variables the site still serves the landing page and the logi
 Binance instruments with no data, so the Fabric variables are needed for the terminal to show data. Fabric capacity is
 billed by Azure separately from the VM. The function's time limit is 60 s (`vercel.json`); a cold Fabric read
 takes 5 to 10 s.
+
+Fabric SQL is read with `mssql-python` and the Microsoft ODBC Driver 18 it installs. That driver needs libltdl and
+MIT Kerberos, which Vercel's Python runtime does not have, so `native/linux-x86_64/` carries copies and
+`api/index.py` loads them at cold start when the runtime has none (the log then shows "loaded bundled ...").
+Sources and licenses: `native/linux-x86_64/README.md`.
 
 Vercel's free Hobby plan is for non-commercial use; a site used for paying clients needs the Pro plan.
 

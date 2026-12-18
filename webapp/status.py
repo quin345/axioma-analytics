@@ -315,8 +315,8 @@ def fabric_query(sql, timeout=FABRIC_TIMEOUT_S):
 
     def go():
         try:
-            import mssql_python
-            conn = mssql_python.connect(conf.connection_string(), autocommit=True)
+            import mssql_python  # noqa: F401  (ImportError here: no Fabric client in this environment)
+            conn = fabric_config.connect(conf, autocommit=True)
         except ImportError as exc:
             raise FabricUnavailable("mssql-python not installed") from exc
         try:
