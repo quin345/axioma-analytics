@@ -5,6 +5,16 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-18
 
+### Vercel: serve the terminal as static files (branch `fix/vercel-terminal-static`)
+
+- `/terminal/` on the Vercel deployment returned Flask's "Not Found": the Python function could not find
+  `terminal/dist/index.html` in its bundle.
+- `vercel.json` now copies `terminal/dist` into `landing/dist/terminal` after the build, and rewrites `/terminal`
+  and `/terminal/` to `/terminal/index.html`, so the terminal and its assets come from Vercel's CDN. `/api/*` still
+  goes to the function.
+- On Vercel the pilot login and `MAINTENANCE_MODE` no longer cover `/terminal/` (the login is off there anyway).
+  The VM setup is unchanged. README "Deploying to Vercel" updated.
+
 ### Vercel build: pin pnpm 10 (branch `fix/vercel-pnpm-version`)
 - The first Vercel deploy failed at install: Vercel's default pnpm ignored the `lockfileVersion: '9.0'` lockfiles ("Ignoring not compatible lockfile", then "Headless installation requires a pnpm-lock.yaml file"). `vercel.json` install and build commands now run `npx -y pnpm@10.28.0`, the version that wrote the lockfiles. Checked in a clean clone of `main`: both installs and both builds pass.
 
