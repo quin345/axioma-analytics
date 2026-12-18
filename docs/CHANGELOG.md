@@ -3,6 +3,11 @@
 Dated record of changes, decisions and findings, newest first. The current state is in
 [SYSTEM_MAP.md](SYSTEM_MAP.md); this file is append-only.
 
+## 2026-12-18
+
+### Vercel build: pin pnpm 10 (branch `fix/vercel-pnpm-version`)
+- The first Vercel deploy failed at install: Vercel's default pnpm ignored the `lockfileVersion: '9.0'` lockfiles ("Ignoring not compatible lockfile", then "Headless installation requires a pnpm-lock.yaml file"). `vercel.json` install and build commands now run `npx -y pnpm@10.28.0`, the version that wrote the lockfiles. Checked in a clean clone of `main`: both installs and both builds pass.
+
 ## 2026-12-15
 
 ### Tick data analytics model (branch `docs/tick-data-model`, based on `docs/data-model`, uncommitted, not merged)
