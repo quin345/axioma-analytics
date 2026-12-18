@@ -65,6 +65,10 @@ class FabricConfig:
         return (f"Server={self.server},1433;Database={self.database};Encrypt=yes;TrustServerCertificate=no;"
                 f"Authentication=ActiveDirectoryServicePrincipal;UID={self.client_id};PWD={self.secret}")
 
+    def token_connection_string(self) -> str:
+        """ODBC string for an access-token sign-in: no Authentication, UID or PWD, so no secret in it."""
+        return f"Server={self.server},1433;Database={self.database};Encrypt=yes;TrustServerCertificate=no"
+
     def redacted(self) -> str:
         return f"{self.server} / {self.database} (service principal {self.client_id[:8]}..., secret hidden)"
 
@@ -95,3 +99,17 @@ def load_config(env_path: Path | str = REPO_ENV) -> FabricConfig:
         raise ConfigError(f"missing in .env: {', '.join(missing)}")
     return FabricConfig(server=server, database=db, client_id=env["AZURE_CLIENT_ID"],
                         secret=env["AZURE_CLIENT_SECRET"], tenant_id=env.get("AZURE_TENANT_ID", ""))
+
+
+def connect(conf: FabricConfig, **kwargs):
+    """One mssql-python connection to Fabric SQL.
+
+    With a tenant id the Entra token comes from azure-identity (pure Python) and reaches the driver as an
+    access token, so the ODBC driver never runs its own sign-in (on Vercel that would need system libraries
+    the runtime may lack). Without one the driver signs in itself (ActiveDirectoryServicePrincipal)."""
+    import mssql_python
+    if conf.tenant_id:
+        from azure.identity import ClientSecretCredential
+        credential = ClientSecretCredential(conf.tenant_id, conf.client_id, conf.secret)
+        return mssql_python.connect(conf.token_connection_string(), token_provider=credential, **kwargs)
+    return mssql_python.connect(conf.connection_string(), **kwargs)

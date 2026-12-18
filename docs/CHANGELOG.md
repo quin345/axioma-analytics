@@ -5,6 +5,20 @@ Dated record of changes, decisions and findings, newest first. The current state
 
 ## 2026-12-18
 
+### Vercel: make the Fabric SQL driver load (branch `fix/vercel-fabric-driver`)
+
+- On Vercel every Fabric read failed with `OperationalError: ... DDBC Error: Failed to load the driver`: the Microsoft ODBC
+  Driver 18 that `mssql-python-odbc` ships needs `libltdl.so.7` and MIT Kerberos (`libkrb5.so.3`, `libgssapi_krb5.so.2`),
+  which Vercel's Python runtime lacks. Reproduced locally by hiding those libraries; the same error.
+- New `native/linux-x86_64/`: a small `libltdl.so.7` stand-in (`ltdl_shim.c`, the `lt_dl*` calls `libodbcinst.so.2`
+  imports) and MIT Kerberos with its helpers from the psycopg2-binary 2.9.13 wheel, renamed to their standard names
+  (`rename_libs.py`). `api/index.py` loads each group at cold start only when the runtime cannot load its own copy;
+  `vercel.json` adds them to the function. With the system copies hidden, the driver now loads and reaches TCP.
+- `tools/fabric_sink/config.py` gains `connect()`: with `AZURE_TENANT_ID` set, `azure-identity` gets the token and
+  `mssql-python` passes it to the driver (`token_provider`), so the driver's own Entra sign-in is not used.
+  `webapp/depth_source.py`, `webapp/binance_source.py` and `webapp/status.py` connect through it. The VM's
+  `tools/fabric_sink/db.py` and `tools/trade_warehouse/fabric.py` are unchanged.
+
 ### Vercel: serve the terminal as static files (branch `fix/vercel-terminal-static`)
 
 - `/terminal/` on the Vercel deployment returned Flask's "Not Found": the Python function could not find

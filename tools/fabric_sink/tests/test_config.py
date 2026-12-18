@@ -65,3 +65,41 @@ def test_error_messages_carry_no_secret(tmp_path):
         load_config(write(tmp_path, ENV.replace("Initial Catalog=axioma-research-65ad;", "")))
     except ConfigError as e:
         assert "s3cr3t" not in str(e)
+
+
+def test_token_connection_string_has_no_secret(tmp_path):
+    cfg = load_config(write(tmp_path))
+    cs = cfg.token_connection_string()
+    assert cs.startswith("Server=srv123.database.fabric.microsoft.com,1433;Database=axioma-research-65ad;")
+    assert "Encrypt=yes" in cs
+    for word in ("Authentication", "UID", "PWD", "s3cr3t"):
+        assert word not in cs
+
+
+def test_connect_uses_token_with_tenant(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from tools.fabric_sink import config as fabric_config
+
+    calls = []
+    fake_sql = types.SimpleNamespace(connect=lambda cs, **kw: calls.append((cs, kw)) or "conn")
+    made = []
+
+    class FakeCredential:
+        def __init__(self, tenant, client, secret):
+            made.append((tenant, client, secret))
+
+    monkeypatch.setitem(sys.modules, "mssql_python", fake_sql)
+    monkeypatch.setitem(sys.modules, "azure.identity", types.SimpleNamespace(ClientSecretCredential=FakeCredential))
+    cfg = load_config(write(tmp_path))
+    assert fabric_config.connect(cfg, autocommit=True) == "conn"
+    cs, kw = calls[0]
+    assert "PWD" not in cs and isinstance(kw["token_provider"], FakeCredential) and kw["autocommit"] is True
+    assert made == [("tenant-guid", "11111111-2222-3333-4444-555555555555", "s3cr3t~value=with=equals")]
+
+    calls.clear()
+    no_tenant = load_config(write(tmp_path, ENV.replace('AZURE_TENANT_ID="tenant-guid"\n', "")))
+    fabric_config.connect(no_tenant, autocommit=True)
+    cs, kw = calls[0]
+    assert "Authentication=ActiveDirectoryServicePrincipal" in cs and "token_provider" not in kw

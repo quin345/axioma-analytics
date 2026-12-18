@@ -249,11 +249,11 @@ def _fabric_connect(attempts=3):
     repo = str(Path(__file__).resolve().parent.parent)
     if repo not in sys.path:
         sys.path.append(repo)
-    import mssql_python
+    import mssql_python  # noqa: F401  (ImportError here: no Fabric client in this environment)
     from tools.fabric_sink import config as fabric_config
     from tools.fabric_sink.db import retry
-    conn_str = fabric_config.load_config().connection_string()
-    return retry(lambda: mssql_python.connect(conn_str, autocommit=True),
+    conf = fabric_config.load_config()
+    return retry(lambda: fabric_config.connect(conf, autocommit=True),
                  attempts=attempts, base=1.0, cap=10.0, what="fabric connect")
 
 

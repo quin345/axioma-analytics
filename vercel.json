@@ -6,7 +6,7 @@
   "outputDirectory": "landing/dist",
   "functions": {
     "api/index.py": {
-      "includeFiles": "{webapp/**,tools/fabric_sink/**,deploy/ctrader_streams.toml,terminal/dist/**}",
+      "includeFiles": "{webapp/**,tools/fabric_sink/**,deploy/ctrader_streams.toml,terminal/dist/**,native/linux-x86_64/*.so.*}",
       "excludeFiles": "{webapp/tests/**,webapp/data/**}",
       "maxDuration": 60
     }
