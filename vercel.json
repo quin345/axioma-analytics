@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "pnpm --dir landing install --frozen-lockfile && pnpm --dir terminal install --frozen-lockfile",
-  "buildCommand": "pnpm --dir landing build && pnpm --dir terminal build",
+  "installCommand": "npx -y pnpm@10.28.0 --dir landing install --frozen-lockfile && npx -y pnpm@10.28.0 --dir terminal install --frozen-lockfile",
+  "buildCommand": "npx -y pnpm@10.28.0 --dir landing build && npx -y pnpm@10.28.0 --dir terminal build",
   "outputDirectory": "landing/dist",
   "functions": {
     "api/index.py": {
@@ -12,6 +12,9 @@
     }
   },
   "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index" }
+    {
+      "source": "/(.*)",
+      "destination": "/api/index"
+    }
   ]
 }
